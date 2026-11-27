@@ -228,17 +228,40 @@ pub fn render_plain_table(
     if force {
         area = area.scroll_offset(egui::vec2(shared_x, 0.0));
     }
+    // A long table is drawn through a window: only the rows in sight. That
+    // needs every row the same height, and the columns as wide as their widest
+    // cell whether or not that cell is one of the rows drawn — a grid sizes
+    // itself by what it is given, and would otherwise shift as it scrolled.
+    const GAP: f32 = 4.0;
+    let shape = (rows.len() > WINDOWED_FROM)
+        .then(|| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            measured(ui, id.with("limen_table_widths"), columns, rows, ncols, &font)
+        })
+        .filter(|s| s.single_line);
     let out = area.show(ui, |ui| {
         egui::Grid::new(id)
             .striped(true)
             .num_columns(ncols)
-            .spacing([16.0, 4.0])
+            .spacing([16.0, GAP])
             .show(ui, |ui| {
-                for c in columns {
-                    ui.label(egui::RichText::new(c).strong());
+                for (c, col) in columns.iter().enumerate() {
+                    match &shape {
+                        Some(s) => {
+                            let w = s.widths.get(c).copied().unwrap_or(0.0);
+                            ui.scope(|ui| {
+                                ui.set_min_width(w);
+                                ui.label(egui::RichText::new(col).strong());
+                            });
+                        }
+                        None => {
+                            ui.label(egui::RichText::new(col).strong());
+                        }
+                    }
                 }
                 ui.end_row();
-                for (r, row) in rows.iter().enumerate() {
+                let one = |ui: &mut egui::Ui, r: usize| {
+                    let row = &rows[r];
                     let t = row_reveal(ui, columns, rows.len(), r);
                     // A Grid paints no row band of its own, so there is nothing
                     // to wash here the way the interactive table does. The text
@@ -254,13 +277,124 @@ pub fn render_plain_table(
                         });
                     }
                     ui.end_row();
+                };
+                let n = rows.len();
+                if shape.is_none() {
+                    for r in 0..n {
+                        one(ui, r);
+                    }
+                    return;
                 }
+                // The first two rows are always drawn: the distance between
+                // them is how tall a row is, measured rather than assumed.
+                let y0 = ui.cursor().top();
+                one(ui, 0);
+                let pitch = ui.cursor().top() - y0;
+                one(ui, 1);
+                if pitch <= GAP {
+                    for r in 2..n {
+                        one(ui, r);
+                    }
+                    return;
+                }
+                let clip = ui.clip_rect();
+                let index = |y: f32| ((y - y0) / pitch).max(0.0);
+                let first = (index(clip.top()).floor() as usize).clamp(2, n);
+                let last = (index(clip.bottom()).ceil() as usize).clamp(first, n);
+                skip_rows(ui, first - 2, pitch, GAP);
+                for r in first..last {
+                    one(ui, r);
+                }
+                skip_rows(ui, n - last, pitch, GAP);
             });
     });
 
     // Whether this table had anywhere to scroll to — see `keep_hscroll`.
     let can_scroll = out.content_size.x - out.inner_rect.width() > 1.0;
     keep_hscroll(ui, hkey, id, shared_x, out.state.offset.x, can_scroll, force);
+}
+
+/// The column widths of a table, and what they were measured from.
+#[derive(Clone)]
+struct ColumnWidths {
+    print: u64,
+    widths: std::sync::Arc<Vec<f32>>,
+    /// Whether every cell is one line, and so every row the same height.
+    single_line: bool,
+}
+
+/// How wide each column of a table is: the widest of its header and its cells.
+///
+/// Measured when the table changes, not every frame: measuring is a lookup per
+/// cell, and a table of twenty thousand rows has a hundred thousand of them.
+/// What it is kept by is everything a width depends on — the words, the font
+/// and how many pixels a point is — so a table that says something else, or is
+/// zoomed, is measured again.
+fn measured(
+    ui: &egui::Ui,
+    slot: egui::Id,
+    columns: &[String],
+    rows: &[Vec<String>],
+    ncols: usize,
+    font: &egui::FontId,
+) -> ColumnWidths {
+    let print = egui::util::hash((
+        columns,
+        rows,
+        font.size.to_bits(),
+        &font.family,
+        ui.ctx().pixels_per_point().to_bits(),
+    ));
+    if let Some(kept) = ui.data(|d| d.get_temp::<ColumnWidths>(slot))
+        && kept.print == print
+        && kept.widths.len() == ncols
+    {
+        return kept;
+    }
+    let mut widths = vec![0f32; ncols];
+    let mut single_line = true;
+    ui.fonts(|f| {
+        let mut take = |c: usize, s: &String| {
+            single_line &= !s.contains('\n');
+            let w = f.layout_no_wrap(s.clone(), font.clone(), color::TEXT).size().x;
+            widths[c] = widths[c].max(w);
+        };
+        for (c, col) in columns.iter().enumerate() {
+            take(c, col);
+        }
+        for row in rows {
+            for (c, cell) in row.iter().enumerate() {
+                take(c, cell);
+            }
+        }
+    });
+    let now = ColumnWidths {
+        print,
+        widths: std::sync::Arc::new(widths),
+        single_line,
+    };
+    ui.data_mut(|d| d.insert_temp(slot, now.clone()));
+    now
+}
+
+/// How many rows a read-only table has before only the ones in sight are
+/// drawn. Below it the whole table is laid out as it always was.
+const WINDOWED_FROM: usize = 64;
+
+/// Stand in for `count` rows of a grid that are out of sight.
+///
+/// One empty row as tall as all of them — or two, when that is what keeps the
+/// rows after it striped as they would have been.
+fn skip_rows(ui: &mut egui::Ui, count: usize, pitch: f32, gap: f32) {
+    if count == 0 {
+        return;
+    }
+    let parts = if count.is_multiple_of(2) { 2 } else { 1 };
+    let each = pitch * count as f32 / parts as f32 - gap;
+    for _ in 0..parts {
+        ui.allocate_exact_size(egui::vec2(0.0, each.max(0.0)), egui::Sense::hover());
+        ui.end_row();
+    }
 }
 
 /// An interactive table: each row is one full-width clickable band that zebra-
@@ -286,22 +420,8 @@ pub fn render_interactive_table(
     let pad_y = 5.0;
 
     // Column widths = the widest of the header and every cell in that column.
-    let measure = |ui: &egui::Ui, s: &str| -> f32 {
-        ui.fonts(|f| {
-            f.layout_no_wrap(s.to_owned(), font.clone(), color::TEXT)
-                .size()
-                .x
-        })
-    };
-    let mut widths = vec![0f32; ncols];
-    for (c, col) in columns.iter().enumerate() {
-        widths[c] = widths[c].max(measure(ui, col));
-    }
-    for row in rows {
-        for (c, cell) in row.iter().enumerate() {
-            widths[c] = widths[c].max(measure(ui, cell));
-        }
-    }
+    let widths_slot = ui.auto_id_with(("limen_itable_widths", ncols));
+    let widths = measured(ui, widths_slot, columns, rows, ncols, &font).widths;
     // Nothing is cut unless the table would otherwise not fit: a table with
     // room to spare shows its cells whole, which is the common case and the one
     // a fixed cap got wrong — it shortened every cell on a wide screen and left
@@ -385,12 +505,12 @@ pub fn render_interactive_table(
         // down by a whole gap before it had grown a pixel. Put above the band
         // rather than below it, which is where a layout's own spacing falls:
         // after the header, between the rows, and not after the last one.
-        for item in &lane.rows {
+        let mut draw = |ui: &mut egui::Ui, slot: egui::Rect, item: &rows::Row| {
             let grow = item.grow.clamp(0.0, 1.0);
             let cells: &[String] = match (&item.ghost, item.at) {
                 (Some(ghost), _) => ghost,
                 (None, Some(r)) => &rows[r],
-                (None, None) => continue,
+                (None, None) => return,
             };
             // A live row senses clicks from the moment it exists; a row on its
             // way out must not, or the last thing somebody removed can be
@@ -399,10 +519,6 @@ pub fn render_interactive_table(
                 Some(_) => egui::Sense::click(),
                 None => egui::Sense::hover(),
             };
-            let (slot, _) = ui.allocate_exact_size(
-                egui::vec2(table_w, (row_h + gap) * grow),
-                egui::Sense::hover(),
-            );
             let rect = egui::Rect::from_min_size(
                 slot.min + egui::vec2(0.0, gap * grow),
                 egui::vec2(table_w, row_h * grow),
@@ -468,7 +584,7 @@ pub fn render_interactive_table(
                 x += widths.get(c).copied().unwrap_or(0.0) + col_gap;
             }
 
-            let Some(r) = item.at else { continue };
+            let Some(r) = item.at else { return };
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -490,6 +606,39 @@ pub fn render_interactive_table(
                     args,
                     open_in_tab: act.open_in_tab,
                 });
+            }
+        };
+
+        let pitch = row_h + gap;
+        if lane.rows.iter().all(rows::Row::settled) {
+            // Nothing is moving, so every row is the same height and where each
+            // one is can be worked out rather than laid out. The room for all
+            // of them is taken at once, and only the rows that can be seen are
+            // drawn: a table of twenty thousand rows costs what the thirty on
+            // the screen cost.
+            let n = lane.rows.len();
+            let (block, _) = ui.allocate_exact_size(
+                egui::vec2(table_w, pitch * n as f32),
+                egui::Sense::hover(),
+            );
+            let clip = ui.clip_rect();
+            let index = |y: f32| ((y - block.top()) / pitch).max(0.0);
+            let first = (index(clip.top()).floor() as usize).min(n);
+            let last = (index(clip.bottom()).ceil() as usize).min(n);
+            for r in first..last {
+                let slot = egui::Rect::from_min_size(
+                    block.min + egui::vec2(0.0, pitch * r as f32),
+                    egui::vec2(table_w, pitch),
+                );
+                draw(ui, slot, &lane.rows[r]);
+            }
+        } else {
+            for item in &lane.rows {
+                let (slot, _) = ui.allocate_exact_size(
+                    egui::vec2(table_w, pitch * item.grow.clamp(0.0, 1.0)),
+                    egui::Sense::hover(),
+                );
+                draw(ui, slot, item);
             }
         }
 

@@ -111,7 +111,9 @@ fn keys(rows: &[Vec<String>], row_ids: &[String]) -> Vec<String> {
 pub(crate) fn lane(ui: &egui::Ui, id: egui::Id, rows: &[Vec<String>], row_ids: &[String]) -> Lane {
     let now = ui.input(|i| i.time);
     let key = id.with("limen_row_lane");
-    let was: Option<Roster> = ui.data(|d| d.get_temp(key));
+    // Taken out rather than copied — it holds last frame's cells — and put
+    // back on every way out.
+    let was: Option<Roster> = ui.data_mut(|d| d.remove_temp(key));
 
     // Too long to follow, and too long to copy every frame.
     if rows.len() > TRACK_MAX || !animations_enabled() {
@@ -143,11 +145,14 @@ pub(crate) fn lane(ui: &egui::Ui, id: egui::Id, rows: &[Vec<String>], row_ids: &
     let arrived: Vec<usize> = (0..rows.len())
         .filter(|&r| !roster.seen.contains_key(&now_keys[r]))
         .collect();
+    // Looked up rather than searched: asking a list of two hundred whether it
+    // holds each of two hundred is forty thousand comparisons a frame.
+    let here: std::collections::HashSet<&str> = now_keys.iter().map(String::as_str).collect();
     let departed: Vec<(usize, &(String, Vec<String>))> = roster
         .last
         .iter()
         .enumerate()
-        .filter(|(_, (k, _))| !now_keys.contains(k))
+        .filter(|(_, (k, _))| !here.contains(k.as_str()))
         .collect();
 
     // A different table rather than an edited one: start again, and let the
@@ -180,7 +185,7 @@ pub(crate) fn lane(ui: &egui::Ui, id: egui::Id, rows: &[Vec<String>], row_ids: &
     }
     // And rows that came back while they were still collapsing stop going.
     roster.going.retain(|(k, _, _, left)| {
-        !now_keys.contains(k) && (now - *left) < OUT
+        !here.contains(k.as_str()) && (now - *left) < OUT
     });
 
     for (r, k) in now_keys.iter().enumerate() {
@@ -191,7 +196,7 @@ pub(crate) fn lane(ui: &egui::Ui, id: egui::Id, rows: &[Vec<String>], row_ids: &
     // the life of the window.
     roster
         .seen
-        .retain(|k, _| now_keys.contains(k) || roster.going.iter().any(|(g, _, _, _)| g == k));
+        .retain(|k, _| here.contains(k.as_str()) || roster.going.iter().any(|(g, _, _, _)| g == k));
 
     // The live rows, each as far into its arrival as its own clock says.
     let mut out: Vec<Row> = now_keys
