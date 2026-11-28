@@ -67,6 +67,31 @@ pub fn dropdown(
     value: &mut String,
     options: &[String],
 ) -> egui::Response {
+    dropdown_padded(ui, id_source, value, options, 7.0)
+}
+
+/// A [`dropdown`] as tall as a [`chip`], for a bar that holds both: the same
+/// field and the same menu, with less space above and below what it says.
+///
+/// `value` need not be one of the `options`. It is drawn whatever it is, and
+/// then no option is marked — which is how a menu of places says that where
+/// you are is none of them.
+pub fn dropdown_slim(
+    ui: &mut egui::Ui,
+    id_source: impl std::hash::Hash,
+    value: &mut String,
+    options: &[String],
+) -> egui::Response {
+    dropdown_padded(ui, id_source, value, options, 5.0)
+}
+
+fn dropdown_padded(
+    ui: &mut egui::Ui,
+    id_source: impl std::hash::Hash,
+    value: &mut String,
+    options: &[String],
+    pad_y: f32,
+) -> egui::Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let measure = |s: &str| {
         ui.fonts(|f| {
@@ -79,7 +104,7 @@ pub fn dropdown(
         .iter()
         .map(|o| measure(o))
         .fold(measure(value), f32::max);
-    let pad = egui::vec2(10.0, 7.0);
+    let pad = egui::vec2(10.0, pad_y);
     let chevron = 16.0;
     let size = egui::vec2(text_w + pad.x * 2.0 + chevron, font.size + pad.y * 2.0);
     let (rect, resp) = ui.allocate_at_least(size, egui::Sense::click());
