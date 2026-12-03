@@ -191,6 +191,7 @@ impl Host {
             let who = spec.name.clone();
             Arc::new(move |method: &str, params: Value| match method {
                 "host.module_dir" => Ok(json!(dir.to_string_lossy())),
+                "host.data_dir" => crate::data::host_data_dir(&limen_home(), &who),
                 "host.elevate" => host_elevate(params, may_elevate, &log, &who),
                 "host.can_elevate" => Ok(host_can_elevate()),
                 "host.elevate_status" => host_elevate_status(params),

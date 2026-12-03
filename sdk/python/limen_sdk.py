@@ -656,6 +656,17 @@ class Host:
             params["user_id"] = identity["user_id"]
         return self._m._request("host.gpg_sign_file", params)
 
+    def data_dir(self):
+        """A folder of this module's own that outlives it being updated: what
+        the user made or chose. The module's own directory is replaced whole on
+        an update; this — `state/modules/<name>` under Limen's folder — is not.
+        Made if it is not there yet. Limen never reads what is in it: treat
+        what is found there as input. None where there is none."""
+        try:
+            return self._m._request("host.data_dir", None) or None
+        except Exception:
+            return None
+
     def verify_team_signature(self, path, signature):
         """Whether the file at `path` was signed by the team: `signature` is
         the path of its detached OpenPGP signature (armored or binary), checked

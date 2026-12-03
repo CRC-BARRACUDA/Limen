@@ -177,6 +177,22 @@ impl Host {
             .filter(|s| !s.is_empty())
     }
 
+    /// A folder of this module's own that outlives it being updated: what the
+    /// user made or chose — rules of their own, a list, a saved layout.
+    ///
+    /// [`Host::module_dir`] is replaced whole when the module is updated, and
+    /// its `tools/` with it; this is not. It is `state/modules/<name>` under
+    /// Limen's own folder, so it travels with a portable Limen, and it is
+    /// made if it is not there yet. Limen never reads what is in it and it is
+    /// not part of what the user trusted: treat what is found there as input.
+    /// `None` on a Limen from before there was one, or where it cannot be made.
+    pub fn data_dir(&self) -> Option<String> {
+        self.raw("host.data_dir", Value::Null)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .filter(|s| !s.is_empty())
+    }
+
     /// Raise a desktop notification on the machine running Limen.
     ///
     /// For work the user is not watching — a long scan finishing, an install
