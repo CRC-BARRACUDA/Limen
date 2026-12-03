@@ -84,6 +84,19 @@ pub struct GpgSigned {
     pub user_id: String,
 }
 
+/// Who signed a file the team signed (see [`Host::verify_team_signature`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamSigner {
+    /// The key's name in Limen's list: "CRC-BARRACUDA".
+    pub name: String,
+    /// The key's fingerprint, 40 hex digits.
+    pub fingerprint: String,
+    /// When the signature says it was made: seconds since 1970.
+    pub signed_at: Option<u64>,
+    /// A key the team no longer signs with; what it signed is still theirs.
+    pub retired: bool,
+}
+
 impl Host {
     /// Call `method` on whichever module provides `capability`.
     pub fn call(
@@ -159,6 +172,22 @@ impl Host {
     /// can require a different tool version.
     pub fn module_dir(&self) -> Option<String> {
         self.raw("host.module_dir", Value::Null)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .filter(|s| !s.is_empty())
+    }
+
+    /// A folder of this module's own that outlives it being updated: what the
+    /// user made or chose — rules of their own, a list, a saved layout.
+    ///
+    /// [`Host::module_dir`] is replaced whole when the module is updated, and
+    /// its `tools/` with it; this is not. It is `state/modules/<name>` under
+    /// Limen's own folder, so it travels with a portable Limen, and it is
+    /// made if it is not there yet. Limen never reads what is in it and it is
+    /// not part of what the user trusted: treat what is found there as input.
+    /// `None` on a Limen from before there was one, or where it cannot be made.
+    pub fn data_dir(&self) -> Option<String> {
+        self.raw("host.data_dir", Value::Null)
             .ok()
             .and_then(|v| v.as_str().map(String::from))
             .filter(|s| !s.is_empty())
@@ -388,6 +417,31 @@ impl Host {
         let v = self.raw("host.gpg_sign_file", params)?;
         let text = |key: &str| v.get(key).and_then(|x| x.as_str()).unwrap_or_default().to_string();
         Ok(GpgSigned { signature: text("signature"), fingerprint: text("fingerprint"), user_id: text("user_id") })
+    }
+
+    /// Whether the file at `path` was signed by the team: `signature` is the
+    /// path of its detached OpenPGP signature (armored or binary), and it is
+    /// checked against the team's keys built into Limen — the ones its OpenPGP
+    /// page lists. For data a module fetches for itself — rules, lists — to
+    /// be checked before it is used. Needs no permission; the user is asked
+    /// nothing.
+    ///
+    /// `Ok`: the team's, and by which key. `Err`: not the team's — unsigned, a
+    /// stranger's key, a signature of other bytes — or a file that could not
+    /// be read; the message says which, for the user to read. On a Limen that
+    /// predates this call the error's code is [`rpc::METHOD_NOT_FOUND`].
+    pub fn verify_team_signature(&self, path: &str, signature: &str) -> Result<TeamSigner, RpcError> {
+        let v = self.raw("host.verify_team_signature", json!({ "path": path, "signature": signature }))?;
+        let text = |key: &str| v.get(key).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+        if text("verdict") != "valid" {
+            return Err(RpcError::new(rpc::INVALID_REQUEST, text("reason")));
+        }
+        Ok(TeamSigner {
+            name: text("name"),
+            fingerprint: text("fingerprint"),
+            signed_at: v.get("signed_at").and_then(|x| x.as_u64()),
+            retired: v.get("retired").and_then(|x| x.as_bool()).unwrap_or(false),
+        })
     }
 
     /// The user's active UI language code (e.g. `"en"`, `"uk"`). Query this while

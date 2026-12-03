@@ -45,6 +45,36 @@ const BAR_SECS: f32 = 0.2;
 /// How wide the left panel is: what the title bar held, then the tabs.
 const DRAWER_W: f32 = 248.0;
 
+/// Limen's own pages, in the order the menu lists them.
+fn nav_pages() -> Vec<(String, Tab)> {
+    vec![
+        (i18n::t("nav.about"), Tab::About),
+        (i18n::t("nav.modules"), Tab::Modules),
+        (i18n::t("nav.categories"), Tab::Categories),
+        (i18n::t("nav.vault"), Tab::Vault),
+        (i18n::t("nav.openpgp"), Tab::OpenPgp),
+    ]
+}
+
+/// What the menu of pages says while it is shut: the page that is open.
+///
+/// The pages reached by their own buttons are named as well, so the bar says
+/// where you are wherever that is. A module's tab is not one of Limen's pages
+/// and is named by the tabs; over one of those the menu is just a menu.
+fn nav_shown(pages: &[(String, Tab)], active: Option<&Tab>) -> String {
+    match active {
+        Some(Tab::Settings) => i18n::t("nav.settings"),
+        Some(Tab::Developer) => i18n::t("nav.developer"),
+        Some(Tab::Update) => i18n::t("nav.update_available"),
+        Some(tab) => pages
+            .iter()
+            .find(|(_, page)| page == tab)
+            .map(|(label, _)| label.clone())
+            .unwrap_or_else(|| i18n::t("nav.menu")),
+        None => i18n::t("nav.menu"),
+    }
+}
+
 /// Whether the title bar goes compact: its row has `avail`, and showing
 /// everything `needs` this much (0: not measured yet, so it is tried in
 /// full). Once compact it takes a little more room to go back, so a window
@@ -270,27 +300,18 @@ impl eframe::App for LimenApp {
                                 clip.max.x = clip.max.x.min(row_right - self.bar_right_w - 8.0);
                                 ui.set_clip_rect(clip);
                             }
-                                if ui::chip(ui, &i18n::t("nav.about"), active == Some(Tab::About)).clicked() {
-                                    open_tab = Some(Tab::About);
-                                }
-                                if ui::chip(ui, &i18n::t("nav.modules"), active == Some(Tab::Modules)).clicked()
+                                // Limen's own pages, as one menu that says
+                                // which of them is open — five words across the
+                                // bar were most of what made it too wide.
+                                let pages = nav_pages();
+                                let shown = nav_shown(&pages, active.as_ref());
+                                let options: Vec<String> = pages.iter().map(|(label, _)| label.clone()).collect();
+                                let mut picked = shown.clone();
+                                ui::dropdown_slim(ui, "nav_pages", &mut picked, &options);
+                                if picked != shown
+                                    && let Some((_, tab)) = pages.into_iter().find(|(label, _)| *label == picked)
                                 {
-                                    open_tab = Some(Tab::Modules);
-                                }
-                                if ui::chip(
-                                    ui,
-                                    &i18n::t("nav.categories"),
-                                    active == Some(Tab::Categories),
-                                )
-                                .clicked()
-                                {
-                                    open_tab = Some(Tab::Categories);
-                                }
-                                if ui::chip(ui, &i18n::t("nav.vault"), active == Some(Tab::Vault)).clicked() {
-                                    open_tab = Some(Tab::Vault);
-                                }
-                                if ui::chip(ui, &i18n::t("nav.openpgp"), active == Some(Tab::OpenPgp)).clicked() {
-                                    open_tab = Some(Tab::OpenPgp);
+                                    open_tab = Some(tab);
                                 }
                                 // "Update available" pill, next to Modules.
                                 if self.update.is_some() {
@@ -1621,6 +1642,25 @@ mod tests {
         assert!(bar_goes_compact(false, 870.0, 880.0), "it does not");
         assert!(bar_goes_compact(true, 890.0, 880.0), "compact, and only just fitting: stays");
         assert!(!bar_goes_compact(true, 910.0, 880.0), "room to spare: back in full");
+    }
+
+    #[test]
+    fn the_menu_of_pages_says_where_you_are() {
+        let pages = nav_pages();
+        assert_eq!(pages.len(), 5);
+        for (label, tab) in &pages {
+            assert_eq!(&nav_shown(&pages, Some(tab)), label);
+        }
+        // The pages reached by their own buttons are named too.
+        assert_eq!(nav_shown(&pages, Some(&Tab::Settings)), i18n::t("nav.settings"));
+        assert_eq!(nav_shown(&pages, Some(&Tab::Developer)), i18n::t("nav.developer"));
+        assert_eq!(nav_shown(&pages, Some(&Tab::Update)), i18n::t("nav.update_available"));
+        // A module's tab is none of Limen's pages, and the menu does not
+        // pretend it is one.
+        let menu = i18n::t("nav.menu");
+        assert_eq!(nav_shown(&pages, Some(&Tab::Module("loki".into()))), menu);
+        assert_eq!(nav_shown(&pages, None), menu);
+        assert!(pages.iter().all(|(label, _)| *label != menu));
     }
 
     /// The measure the title bar takes of itself — what is left of the gap,

@@ -265,7 +265,10 @@ fn align(old: &[String], new: &[String]) -> Vec<Option<usize>> {
 pub(crate) fn flow(ui: &egui::Ui, id: egui::Id, widgets: &[Widget]) -> Flow {
     let now = ui.input(|i| i.time);
     let slot = id.with("limen_view_flow");
-    let was: Option<Roster> = ui.data(|d| d.get_temp(slot));
+    // Taken out, not read: reading copies it, and it holds a copy of every
+    // widget on the screen — a table of five thousand rows among them. Every
+    // way out of this function puts it back.
+    let was: Option<Roster> = ui.data_mut(|d| d.remove_temp(slot));
     let first_sight = was.is_none();
     let mut roster = was.unwrap_or(Roster {
         shown: now,
@@ -423,12 +426,13 @@ pub(crate) fn flow(ui: &egui::Ui, id: egui::Id, widgets: &[Widget]) -> Flow {
 /// departure to open and close against.
 pub(crate) fn remember(ui: &egui::Ui, id: egui::Id, token: u64, size: egui::Vec2) {
     let slot = id.with("limen_view_flow");
+    // Moved out and back rather than copied: this runs once for every widget
+    // on the screen, every frame, and the roster holds all of them.
     ui.data_mut(|d| {
-        if let Some(mut r) = d.get_temp::<Roster>(slot) {
-            if r.high.get(&token).is_some_and(|h| (*h - size).length() < 0.5) {
-                return;
+        if let Some(mut r) = d.remove_temp::<Roster>(slot) {
+            if !r.high.get(&token).is_some_and(|h| (*h - size).length() < 0.5) {
+                r.high.insert(token, size);
             }
-            r.high.insert(token, size);
             d.insert_temp(slot, r);
         }
     });

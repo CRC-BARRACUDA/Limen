@@ -16,12 +16,14 @@
 
 mod broker;
 mod connection;
+mod data;
 mod host;
 mod elevate;
 mod files;
 mod gpg;
 mod notify;
 mod secrets;
+mod signature;
 mod sdk;
 mod spec;
 mod supervisor;

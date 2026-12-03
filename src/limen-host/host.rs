@@ -191,6 +191,7 @@ impl Host {
             let who = spec.name.clone();
             Arc::new(move |method: &str, params: Value| match method {
                 "host.module_dir" => Ok(json!(dir.to_string_lossy())),
+                "host.data_dir" => crate::data::host_data_dir(&limen_home(), &who),
                 "host.elevate" => host_elevate(params, may_elevate, &log, &who),
                 "host.can_elevate" => Ok(host_can_elevate()),
                 "host.elevate_status" => host_elevate_status(params),
@@ -199,6 +200,7 @@ impl Host {
                     crate::secrets::host_secret(method, params, may_secrets, &log, &who)
                 }
                 "host.gpg_sign_file" | "host.gpg_identities" => crate::gpg::host_gpg(method, params, may_gpg, &log, &who),
+                "host.verify_team_signature" => crate::signature::host_verify(params, &log, &who),
                 // The save dialog is everyone's, but whose dialog chose a file
                 // is remembered: it is what that module may have signed.
                 "host.save_file" => {
