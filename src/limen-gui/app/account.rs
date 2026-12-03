@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use limen_core::account::{self, Account, Platform, SignIn, Tokens};
@@ -19,6 +19,11 @@ use crate::i18n;
 
 /// How long the browser has to come back before the sign-in gives up.
 const SIGN_IN_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// How long after the platform could not be reached it is tried again, the
+/// first time; each time after waits twice as long, up to [`RETRY_AT_MOST`].
+const RETRY_FIRST: Duration = Duration::from_secs(15);
+const RETRY_AT_MOST: Duration = Duration::from_secs(5 * 60);
 
 /// Where the account stands, as the Settings page shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +84,13 @@ pub(crate) struct AccountUi {
     asking_sign_out: bool,
     /// Who it asks about, kept while the window closes so it does not blink empty.
     sign_out_subject: String,
+    /// The session is being checked with the platform right now.
+    checking: bool,
+    /// The platform could not be reached: when to try it again, and how long
+    /// to wait if that fails too. A network that was down at start comes
+    /// back, and "could not be reached" must not stay on screen after it has.
+    retry_at: Option<Instant>,
+    retry_wait: Duration,
 }
 
 impl AccountUi {
@@ -101,28 +113,45 @@ impl AccountUi {
             look_for: None,
             asking_sign_out: false,
             sign_out_subject: String::new(),
+            checking: false,
+            retry_at: None,
+            retry_wait: RETRY_FIRST,
         };
-        if let Some(p) = me.platform.clone() {
+        if me.platform.is_some() {
             me.state = AccountState::Restoring { who: cfg.account.clone() };
             // Who it was is known already: show them while the session is checked.
             if let Some(who) = &cfg.account {
                 me.load_look(who);
             }
-            me.spawn(move || match account::restore(&p) {
-                Ok(found) => Done::Restored(found),
-                // Refused outright: the session is over. A server error or no
-                // network is not that — keep showing who it was.
-                Err(e)
-                    if e
-                        .downcast_ref::<account::PlatformSaid>()
-                        .is_some_and(|s| (400..500).contains(&s.status)) =>
-                {
-                    Done::Restored(None)
-                }
-                Err(e) => Done::Unreachable(e.to_string()),
-            });
+            me.check_session();
         }
         me
+    }
+
+    /// Ask the platform whether the remembered session still holds: at start,
+    /// and again later if it could not be reached then.
+    fn check_session(&mut self) {
+        let Some(p) = self.platform.clone() else { return };
+        self.checking = true;
+        self.retry_at = None;
+        self.spawn(move || match account::restore(&p) {
+            Ok(found) => Done::Restored(found),
+            // Refused outright: the session is over. A server error or no
+            // network is not that — keep showing who it was.
+            Err(e)
+                if e
+                    .downcast_ref::<account::PlatformSaid>()
+                    .is_some_and(|s| (400..500).contains(&s.status)) =>
+            {
+                Done::Restored(None)
+            }
+            Err(e) => Done::Unreachable(e.to_string()),
+        });
+    }
+
+    /// Whether the account is shown with "the platform could not be reached".
+    fn unreached(&self) -> bool {
+        matches!(self.state, AccountState::SignedIn { note: Some(_), .. })
     }
 
     fn spawn(&self, work: impl FnOnce() -> Done + Send + 'static) {
@@ -268,15 +297,20 @@ impl AccountUi {
                     self.state = AccountState::SignedIn { who, remembered, note: None };
                 }
                 Done::Restored(Some((t, who))) => {
+                    self.checking = false;
+                    self.retry_wait = RETRY_FIRST;
                     save_account(Some(&who));
                     self.load_look(&who);
                     self.tokens = Some(t);
                     self.state = AccountState::SignedIn { who, remembered: true, note: None };
                 }
                 Done::Restored(None) => {
-                    // Nothing remembered, or the platform no longer takes it.
-                    // Not over a sign-in started meanwhile.
-                    if matches!(self.state, AccountState::Restoring { .. }) {
+                    // Nothing remembered, or the platform no longer takes it —
+                    // at start, or on a later try after it could not be
+                    // reached. Not over a sign-in started meanwhile.
+                    let was_checking = std::mem::take(&mut self.checking);
+                    if matches!(self.state, AccountState::Restoring { .. }) || (was_checking && self.unreached()) {
+                        self.tokens = None;
                         save_account(None);
                         self.look = None;
                         self.look_for = None;
@@ -284,11 +318,21 @@ impl AccountUi {
                     }
                 }
                 Done::Unreachable(why) => {
+                    self.checking = false;
                     if let AccountState::Restoring { who } = &self.state {
                         self.state = match who.clone() {
                             Some(who) => AccountState::SignedIn { who, remembered: true, note: Some(why) },
                             None => AccountState::Failed(why),
                         };
+                    } else if let AccountState::SignedIn { note: note @ Some(_), .. } = &mut self.state {
+                        // Still not: say why in the latest words.
+                        *note = Some(why);
+                    }
+                    // Tried again later, a little less eagerly each time.
+                    if self.unreached() {
+                        self.retry_at = Some(Instant::now() + self.retry_wait);
+                        self.ctx.request_repaint_after(self.retry_wait);
+                        self.retry_wait = (self.retry_wait * 2).min(RETRY_AT_MOST);
                     }
                 }
                 Done::Failed(why) => {
@@ -307,6 +351,10 @@ impl AccountUi {
                     }
                 }
             }
+        }
+        // The platform could not be reached, and it is time to try it again.
+        if !self.checking && self.unreached() && self.retry_at.is_some_and(|at| at <= Instant::now()) {
+            self.check_session();
         }
     }
 
