@@ -656,6 +656,20 @@ class Host:
             params["user_id"] = identity["user_id"]
         return self._m._request("host.gpg_sign_file", params)
 
+    def verify_team_signature(self, path, signature):
+        """Whether the file at `path` was signed by the team: `signature` is
+        the path of its detached OpenPGP signature (armored or binary), checked
+        against the team's keys built into Limen. For data a module fetches for
+        itself — rules, lists — to be checked before it is used. Needs no
+        permission; the user is asked nothing.
+
+        Returns {"verdict": "valid", "name": ..., "fingerprint": ...,
+        "signed_at": seconds or None, "retired": bool} when it is the team's;
+        otherwise {"verdict": "unsigned" | "unknown_signer" | "bad",
+        "reason": ...}. Raises RuntimeError when a file cannot be read."""
+        return self._m._request("host.verify_team_signature",
+                                {"path": str(path), "signature": str(signature)})
+
 
 # --------------------------------------------------------------------------- #
 # Catalog — per-language strings, the same contract as the Rust SDK's.

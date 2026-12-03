@@ -199,6 +199,7 @@ impl Host {
                     crate::secrets::host_secret(method, params, may_secrets, &log, &who)
                 }
                 "host.gpg_sign_file" | "host.gpg_identities" => crate::gpg::host_gpg(method, params, may_gpg, &log, &who),
+                "host.verify_team_signature" => crate::signature::host_verify(params, &log, &who),
                 // The save dialog is everyone's, but whose dialog chose a file
                 // is remembered: it is what that module may have signed.
                 "host.save_file" => {

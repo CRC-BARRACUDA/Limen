@@ -22,6 +22,7 @@ mod files;
 mod gpg;
 mod notify;
 mod secrets;
+mod signature;
 mod sdk;
 mod spec;
 mod supervisor;
