@@ -124,6 +124,7 @@ impl AutoAction {
         Invoke {
             dismiss: false,
             confirm: None,
+            needs: Vec::new(),
             action: Action {
                 capability: self.capability,
                 method: self.method,
@@ -199,6 +200,10 @@ pub struct Invoke {
     pub dismiss: bool,
     /// Ask this before running it. The host handles the asking.
     pub confirm: Option<Confirm>,
+    /// Optional capabilities this was pressed without: what the button needs
+    /// and is not loaded. Empty for everything that can simply be run. The
+    /// host offers to install them, and runs this once they are there.
+    pub needs: Vec<String>,
 }
 
 /// One pane of a [`Widget::Commander`].
@@ -445,6 +450,14 @@ pub enum Widget {
         /// would get an empty box on every machine.
         #[serde(default)]
         icon: String,
+        /// Optional capabilities this button cannot work without.
+        ///
+        /// The button is drawn either way. While one of these is not loaded it
+        /// is drawn as an offer, and pressing it asks the user to install the
+        /// module that provides it — from the `[optional.dependencies]` of the
+        /// module's manifest — and then does what the button does.
+        #[serde(default)]
+        needs: Vec<String>,
     },
     Separator,
     /// Inside a [`Widget::Row`], pushes everything after it to the right edge.
@@ -976,6 +989,7 @@ pub fn render_widget(
                     open_in_tab: false,
                     dismiss: false,
                     confirm: None,
+                    needs: Vec::new(),
                 });
             }
         }
@@ -1011,6 +1025,7 @@ pub fn render_widget(
                     open_in_tab: false,
                     dismiss: false,
                     confirm: None,
+                    needs: Vec::new(),
                 });
             }
         }
@@ -1080,8 +1095,12 @@ pub fn render_widget(
             dismiss,
             confirm,
             icon,
+            needs,
         } => {
             let running = busy == Some(action);
+            let missing: Vec<String> =
+                crate::unmet(ui.ctx(), needs).into_iter().cloned().collect();
+            let offered = !missing.is_empty();
             // Module buttons use the shared animated widgets, so a module's UI
             // animates just like the host's chrome.
             let draw = |ui: &mut egui::Ui| {
@@ -1089,8 +1108,15 @@ pub fn render_widget(
                     if !icon.is_empty() {
                         // The label becomes the tooltip: an icon with no name
                         // is a guess, and this one deletes things.
-                        return icon_button(ui, icon, matches!(style, ButtonStyle::Danger))
-                            .on_hover_text(text);
+                        let resp = icon_button(ui, icon, matches!(style, ButtonStyle::Danger));
+                        if offered {
+                            offer_halo(ui, resp.rect);
+                        }
+                        return resp.on_hover_text(text);
+                    }
+                    if offered {
+                        return offer_button(ui, text, egui::Vec2::ZERO)
+                            .on_hover_text(tr("optional.hint"));
                     }
                     match style {
                         ButtonStyle::Primary => primary_button(ui, text, egui::Vec2::ZERO),
@@ -1123,6 +1149,7 @@ pub fn render_widget(
                     open_in_tab: *open_in_tab,
                     dismiss: *dismiss,
                     confirm: confirm.clone(),
+                    needs: missing,
                 });
             }
         }

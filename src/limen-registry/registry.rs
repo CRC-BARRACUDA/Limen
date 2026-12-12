@@ -166,6 +166,12 @@ impl Registry {
         self.install_from(root)
     }
 
+    /// Install a module (and its dependency graph) from a source already
+    /// worked out — a manifest's own entry, which is not a ref to be parsed.
+    pub fn add_source(&self, source: SourceSpec) -> Result<InstallReport> {
+        self.install_from(source)
+    }
+
     /// List the currently locked (installed) modules.
     pub fn list(&self) -> Result<Vec<LockEntry>> {
         Ok(Lockfile::load(&self.lock_path())?.modules)

@@ -32,6 +32,7 @@ mod openpgp;
 mod vault;
 mod brand;
 mod dialogs;
+mod optional;
 // Nothing to re-export: it holds the `eframe::App` impl and no names of its
 // own.
 mod frame;
@@ -41,6 +42,7 @@ mod tabs;
 
 pub use brand::*;
 pub(crate) use dialogs::*;
+pub use optional::*;
 pub(crate) use pages::*;
 pub use search::*;
 pub use tabs::*;
@@ -124,6 +126,18 @@ pub struct LimenApp {
     /// answer: what to send again, and what the dialog says of it.
     pub(crate) pending_unsigned: Option<crate::worker::HeldInstall>,
     pub(crate) unsigned_subject: Option<String>,
+    /// A button pressed without the optional module it needs, held while the
+    /// user is offered the install — and the copy of it that is drawn, kept
+    /// while the window animates shut.
+    pub(crate) optional_offer: Option<OptionalOffer>,
+    pub(crate) optional_showing: Option<OptionalOffer>,
+    /// An offer's function, to be run now that what it needed is installed.
+    pub(crate) optional_resume: Option<ui::Invoke>,
+    /// Every capability a running module provides.
+    pub(crate) loaded: HashSet<String>,
+    /// What each module's views may count on, by module name ("" for a view
+    /// that is no module's). Emptied whenever the modules change.
+    pub(crate) met_cache: HashMap<String, std::sync::Arc<HashSet<String>>>,
     /// The name shown in the confirmation, kept while it animates closed.
     pub(crate) confirm_subject: Option<String>,
 
@@ -366,6 +380,11 @@ impl LimenApp {
             pending_remove: None,
             pending_unsigned: None,
             unsigned_subject: None,
+            optional_offer: None,
+            optional_showing: None,
+            optional_resume: None,
+            loaded: HashSet::new(),
+            met_cache: HashMap::new(),
             confirm_subject: None,
             detail_tabs: HashMap::new(),
             next_detail_id: 0,
@@ -1021,6 +1040,8 @@ impl LimenApp {
                     self.failed = snap.failed;
                     // Trust was digested on the worker thread — just take the result.
                     self.trusted = snap.trusted.into_iter().collect();
+                    self.loaded = snap.loaded.into_iter().collect();
+                    self.met_cache.clear();
                     // A reload follows a completed install/remove — clear the spinner.
                     self.installing = None;
                     self.status = format!("{} module(s) loaded", self.modules.len());
@@ -1037,6 +1058,15 @@ impl LimenApp {
                     self.push_log(format!("[modules] held back, not signed by the Limen team: {}", lines.join("; ")));
                     self.unsigned_subject = Some(format!("{}\n\n{}", lines.join("\n"), i18n::t("confirm.unsigned_hint")));
                     self.pending_unsigned = Some(what);
+                }
+                Event::OptionalDone { restarted, error } => {
+                    if let Some(e) = &error {
+                        self.status = format!("install failed: {e}");
+                        self.push_log(format!("[modules] optional install failed: {e}"));
+                    }
+                    // Run from the frame, where every other pressed button is:
+                    // it may still have a question or a consent to ask.
+                    self.optional_resume = self.optional_done(&restarted, error);
                 }
                 Event::ModuleUpdates(map) => {
                     self.available_updates = map;

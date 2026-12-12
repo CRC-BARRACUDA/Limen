@@ -715,6 +715,14 @@ impl eframe::App for LimenApp {
 
         // Central content for the active tab (split-borrow to mutate inputs etc).
         let mut action: Option<ui::Invoke> = None;
+        // Which optional capabilities the view about to be drawn may count on:
+        // what its buttons are marked by.
+        let owner = match self.active_tab() {
+            Some(Tab::Module(name)) => Some(name),
+            _ => None,
+        };
+        let met = self.met_capabilities(owner.as_deref());
+        ui::set_met_capabilities(ctx, Some(met));
         let mut open_module: Option<String> = None;
         let mut remove_module: Option<String> = None;
         // Set by the one button an inactive module has — on its tab, or on its
@@ -1195,6 +1203,8 @@ impl eframe::App for LimenApp {
                 update_module = Some(name);
                 accept_unsigned = true;
             }
+            // The offer is still open behind the question: send it again.
+            Some(crate::worker::HeldInstall::Optional) => self.optional_install(true),
             None => {}
         }
         if let Some(reference) = add_module {
@@ -1228,6 +1238,21 @@ impl eframe::App for LimenApp {
             // over a module that has forgotten it was ever open.
             self.module_pages.clear();
         }
+        // A button that needs an optional module which is not there is not
+        // run: the module is offered, and the button runs when it is in.
+        let action = match action {
+            Some(a) => match self.optional_offer_for(&a) {
+                Some(offer) => {
+                    self.optional_offer = Some(offer);
+                    None
+                }
+                None => Some(a),
+            },
+            // Nothing pressed: the function an install was made for, if one
+            // has just finished.
+            None => self.optional_resume.take(),
+        };
+        self.optional_frame(ctx);
         if let Some(a) = action {
             // Elevated methods prompt for consent (once) before running.
             if self.action_needs_consent(&a.action) {

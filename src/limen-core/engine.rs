@@ -37,6 +37,19 @@ impl Engine {
         Ok(())
     }
 
+    /// Look at `search_dirs` again and start the modules that are not running,
+    /// leaving the running ones as they are — but for those named in `restart`,
+    /// which are started again from disk. See [`Host::refresh`].
+    pub fn refresh(&mut self, search_dirs: &[PathBuf], restart: &[String]) -> Result<()> {
+        let module_dirs = collect_module_dirs(search_dirs)?;
+        self.host.refresh(&module_dirs, restart).context("starting modules")
+    }
+
+    /// Every capability a running module provides.
+    pub fn capabilities(&self) -> Vec<String> {
+        self.host.capabilities()
+    }
+
     /// Installed modules, in dependency (startup) order.
     pub fn modules(&self) -> &[ModuleSpec] {
         self.host.module_specs()

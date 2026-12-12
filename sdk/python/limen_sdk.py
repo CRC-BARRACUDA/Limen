@@ -142,11 +142,17 @@ class Button(Widget):
     capability. Use `capability=`/`method=` to target another module instead.
     `primary=True` is the filled accent button and `danger=True` the red one for
     an action that destroys something; otherwise an outline button. Both
-    animate on hover/press on the host."""
+    animate on hover/press on the host.
+
+    `needs` names an OPTIONAL capability (or a list of them) the button cannot
+    work without — one from `[optional.capabilities]` in limen.toml. Show the
+    button whether or not it is loaded: while it is not, the host draws the
+    button as an offer, and pressing it asks the user to install the module
+    named in `[optional.dependencies]`, then calls the method as usual."""
 
     def __init__(self, text, calls=None, capability=None, method=None, primary=False,
                  danger=False,
-                 enabled=True, args=None, open_in_tab=False):
+                 enabled=True, args=None, open_in_tab=False, needs=None):
         self.text = text
         self.calls = calls
         self.capability = capability
@@ -155,6 +161,7 @@ class Button(Widget):
         self.enabled = enabled
         self.args = args
         self.open_in_tab = open_in_tab
+        self.needs = [needs] if isinstance(needs, str) else list(needs or [])
 
     def _spec(self, own_capability):
         cap = self.capability or own_capability
@@ -169,6 +176,8 @@ class Button(Widget):
             spec["args"] = self.args
         if self.open_in_tab:
             spec["open_in_tab"] = True
+        if self.needs:
+            spec["needs"] = self.needs
         return spec
 
     # to_spec needs the owning capability; provided during serialization.

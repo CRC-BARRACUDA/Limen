@@ -173,6 +173,105 @@ pub struct DetailedDep {
     pub version: Option<String>,
 }
 
+/// The `[optional]` table: what a module can use but does not need.
+///
+/// `capabilities` is the runtime half, as in `[requires]`: a capability and the
+/// version of it the module can work with. `dependencies` is the other half —
+/// where a provider of it comes from — and is what lets the host *offer* the
+/// module, rather than leave the user to work out which one was meant:
+///
+/// ```toml
+/// [optional.capabilities]
+/// "report.build" = ">=0.1"
+///
+/// [optional.dependencies]
+/// report = "CRC-BARRACUDA/limen-report"
+/// ```
+///
+/// Nothing here is installed with the module. It is installed when the user
+/// presses a button that needs it and says yes.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Optional {
+    #[serde(default)]
+    pub capabilities: BTreeMap<String, String>,
+    /// Keyed by module name, as `[dependencies]` is.
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, OptionalDep>,
+}
+
+/// An `[optional.dependencies]` entry. The forms of [`DepSpec`], and one thing
+/// more in the table form: which optional capabilities this module is for.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum OptionalDep {
+    /// Shorthand git ref: `"owner/repo"` or `"owner/repo@version"`.
+    Short(String),
+    Detailed(DetailedOptionalDep),
+}
+
+/// The table form of an optional dependency.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DetailedOptionalDep {
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    /// The optional capabilities this module is installed for. A module with
+    /// one optional function has no need of it; one with several says here
+    /// which module each of them wants, so that asking for a report does not
+    /// offer the antivirus lookup too.
+    #[serde(default)]
+    pub provides: Vec<String>,
+}
+
+impl OptionalDep {
+    /// Where to install it from, in the shape the package manager reads.
+    pub fn dep(&self) -> DepSpec {
+        match self {
+            OptionalDep::Short(s) => DepSpec::Short(s.clone()),
+            OptionalDep::Detailed(d) => DepSpec::Detailed(DetailedDep {
+                repo: d.repo.clone(),
+                path: d.path.clone(),
+                version: d.version.clone(),
+            }),
+        }
+    }
+
+    /// The capabilities it was named for; empty when it named none.
+    pub fn provides(&self) -> &[String] {
+        match self {
+            OptionalDep::Short(_) => &[],
+            OptionalDep::Detailed(d) => &d.provides,
+        }
+    }
+
+    /// The source as the user would recognise it: the repository, or the path.
+    pub fn source(&self) -> String {
+        match self {
+            OptionalDep::Short(s) => s.clone(),
+            OptionalDep::Detailed(d) => {
+                d.repo.clone().or_else(|| d.path.clone()).unwrap_or_default()
+            }
+        }
+    }
+}
+
+/// Which of `deps` to install so that `capability` is provided: the entries
+/// that name it, or — when none does — the entries that name nothing.
+pub fn optional_deps_for<'a>(
+    deps: &'a BTreeMap<String, OptionalDep>,
+    capability: &str,
+) -> Vec<(&'a String, &'a OptionalDep)> {
+    let named: Vec<_> =
+        deps.iter().filter(|(_, d)| d.provides().iter().any(|c| c == capability)).collect();
+    if !named.is_empty() {
+        return named;
+    }
+    deps.iter().filter(|(_, d)| d.provides().is_empty()).collect()
+}
+
 /// The `[permissions]` table — what a module declares it needs to do. The host
 /// surfaces these for consent before running untrusted (e.g. GitHub-sourced)
 /// code, given that a module can execute scripts across a fleet.
@@ -293,10 +392,10 @@ pub struct Manifest {
     pub requires: Requires,
     /// Capabilities this module can *optionally* use if a provider is present —
     /// soft dependencies. Absent providers never block the module; it simply
-    /// lights up the extra feature when one is loaded. Same shape as `requires`
-    /// (`[optional.capabilities]`).
+    /// lights up the extra feature when one is loaded (`[optional.capabilities]`)
+    /// — and where to get a provider when none is (`[optional.dependencies]`).
     #[serde(default)]
-    pub optional: Requires,
+    pub optional: Optional,
     /// Packages to install (the manager's download graph). Keyed by module name.
     #[serde(default)]
     pub dependencies: BTreeMap<String, DepSpec>,

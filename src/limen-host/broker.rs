@@ -47,6 +47,14 @@ impl Broker {
         self.by_name.lock().unwrap().insert(name.to_string(), conn);
     }
 
+    /// Forget `conn`: every capability and name it was recorded under. What a
+    /// stopped module leaves behind otherwise is a provider that answers
+    /// nothing, found by everyone who asks for it.
+    pub fn unregister(&self, conn: &Arc<dyn Module>) {
+        self.by_capability.lock().unwrap().retain(|_, c| !Arc::ptr_eq(c, conn));
+        self.by_name.lock().unwrap().retain(|_, c| !Arc::ptr_eq(c, conn));
+    }
+
     /// The module providing `capability`, if any.
     pub fn get(&self, capability: &str) -> Option<Arc<dyn Module>> {
         self.by_capability.lock().unwrap().get(capability).cloned()

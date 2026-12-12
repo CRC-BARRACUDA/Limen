@@ -279,6 +279,7 @@ fn menu_panel(
                                 // A menu entry can carry a question just as a
                                 // button can.
                                 confirm: item.confirm.clone(),
+                                needs: Vec::new(),
                                 action: action.clone(),
                                 args,
                                 open_in_tab: item.open_in_tab,

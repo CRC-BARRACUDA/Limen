@@ -384,6 +384,41 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str, min: egui::Vec2) -> egui::Re
     )
 }
 
+/// The outline button in green, with a soft halo: a function that is there to
+/// be had, but not yet — pressing it offers the module it needs.
+///
+/// Green rather than dimmed, because dimmed reads as "not for you". This is
+/// the opposite: everything about it works but one install, and the colour is
+/// what tells it apart from the buttons beside it that work already.
+pub fn offer_button(ui: &mut egui::Ui, text: &str, min: egui::Vec2) -> egui::Response {
+    let resp = outlined_button(
+        ui,
+        text,
+        min,
+        OutlineTint {
+            border: lerp_color(color::BORDER, color::SUCCESS, 0.75),
+            label: lerp_color(color::TEXT_MUTED, color::SUCCESS, 0.80),
+            hot: color::SUCCESS,
+            hot_label: color::SUCCESS,
+        },
+    );
+    offer_halo(ui, resp.rect);
+    resp
+}
+
+/// The halo of [`offer_button`], for a button drawn some other way.
+pub fn offer_halo(ui: &egui::Ui, rect: egui::Rect) {
+    let painter = ui.painter();
+    for (grow, alpha) in [(1.5_f32, 0.22_f32), (3.5, 0.10)] {
+        let r = rect.expand(grow);
+        let ch = (r.height() * 0.5).min(r.width() * 0.5).min(12.0 + grow);
+        painter.add(egui::Shape::closed_line(
+            chamfer_pts(r, ch).to_vec(),
+            egui::Stroke::new(2.0_f32, with_alpha(color::SUCCESS, alpha)),
+        ));
+    }
+}
+
 /// An outline button's four colours: border and label at rest, and the pair they
 /// ease to on hover.
 pub struct OutlineTint {

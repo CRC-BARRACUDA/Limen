@@ -22,7 +22,7 @@ pub mod rpc;
 pub use abi::ABI_VERSION;
 pub use proc::NoConsole;
 pub use manifest::{
-    os_matches, Abi, DepSpec, DetailedDep, Language, Manifest, ModuleMeta, Permissions, Provides,
-    Requires,
+    os_matches, optional_deps_for, Abi, DepSpec, DetailedDep, DetailedOptionalDep, Language, Manifest,
+    ModuleMeta, Optional, OptionalDep, Permissions, Provides, Requires,
 };
 pub use rpc::{Message, Request, Response, RpcError};

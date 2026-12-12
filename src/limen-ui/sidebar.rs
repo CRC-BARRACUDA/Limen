@@ -129,6 +129,7 @@ pub(crate) fn render(
                         open_in_tab: false,
                         dismiss: false,
                         confirm: None,
+                        needs: Vec::new(),
                     });
                 }
             }
@@ -244,6 +245,7 @@ fn render_stacked(
                     open_in_tab: false,
                     dismiss: false,
                     confirm: None,
+                    needs: Vec::new(),
                 });
             }
         }

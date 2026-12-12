@@ -36,6 +36,10 @@ pub struct ModuleSnapshot {
     /// Computed here (worker thread) because digesting a module dir hashes all
     /// its files — some large — and must never run on the UI thread.
     pub trusted: Vec<String>,
+    /// Every capability a *running* module provides. Not the same as what is
+    /// installed: a module that failed to start, or is waiting on an
+    /// interpreter, provides nothing yet.
+    pub loaded: Vec<String>,
 }
 
 /// An install or update that was held back, to be sent again.
@@ -43,6 +47,9 @@ pub struct ModuleSnapshot {
 pub enum HeldInstall {
     Add(String),
     Update(String),
+    /// The modules an optional function asked for. What they were is kept by
+    /// the window that offered them, which is still open.
+    Optional,
 }
 
 /// How many available-module metadata fetches run concurrently.
@@ -69,11 +76,25 @@ pub enum Command {
     AddModule { reference: String, accept_unsigned: bool },
     /// Re-install an installed module from its locked source (update in place).
     UpdateModule { name: String, accept_unsigned: bool },
+    /// Install the modules an optional function needs, each from the entry in
+    /// the asking module's `[optional.dependencies]` (`owner_dir` is where a
+    /// relative `path` in one is resolved from) — and start them **without
+    /// restarting anything else**, so the module that asked still has
+    /// whatever the user was doing in it.
+    AddOptional {
+        owner_dir: PathBuf,
+        deps: Vec<(String, limen_proto::DepSpec)>,
+        accept_unsigned: bool,
+    },
     /// Internal: a threaded module download finished — report it, then reload
     /// (engine work must happen back on the worker thread).
     FinishAdd { status: String, ok: bool },
+    /// Internal: the modules of an [`Command::AddOptional`] are on disk (or
+    /// are not: `error`). `changed` are the ones whose files are new.
+    FinishOptional { changed: Vec<String>, error: Option<String> },
     /// Internal: threaded interpreter downloads finished — report, then reload.
-    FinishRuntimes { status: String },
+    /// `soft`: start what is waiting on them and leave the rest running.
+    FinishRuntimes { status: String, soft: bool },
     /// Uninstall a registry-installed module.
     RemoveModule(String),
     /// Download and apply an available app update, then restart.
@@ -118,6 +139,10 @@ pub enum Event {
     /// team. Nothing was installed; `what` is what to send again if the user
     /// says to go on.
     ModulesUnsigned { what: HeldInstall, modules: Vec<limen_registry::UnsignedModule> },
+    /// An [`Command::AddOptional`] is over, and whatever it installed has been
+    /// started. `restarted` are modules that were running and were started
+    /// again, on new files; `error` is why it did not go through.
+    OptionalDone { restarted: Vec<String>, error: Option<String> },
     /// One available module resolved (streamed as it's fetched, in parallel).
     RemoteFound(RemoteModule),
     /// The available-module listing finished (`Ok`) or the org list failed.
@@ -186,11 +211,23 @@ impl Worker {
         // The worker keeps a sender so background install threads can hand engine
         // work (reloads) back to it.
         let self_tx = cmd_tx.clone();
-        thread::spawn(move || run(dirs, cmd_rx, evt_tx, self_tx));
+        thread::spawn(move || run(dirs, cmd_rx, evt_tx, self_tx, true));
         Worker {
             tx: cmd_tx,
             rx: evt_rx,
         }
+    }
+
+    /// The worker and nothing it does unasked: no update check, no interpreter
+    /// fetched at start. For a test, which must not reach the network because
+    /// it started.
+    #[doc(hidden)]
+    pub fn spawn_bare(dirs: Vec<PathBuf>) -> Self {
+        let (cmd_tx, cmd_rx) = channel::<Command>();
+        let (evt_tx, evt_rx) = channel::<Event>();
+        let self_tx = cmd_tx.clone();
+        thread::spawn(move || run(dirs, cmd_rx, evt_tx, self_tx, false));
+        Worker { tx: cmd_tx, rx: evt_rx }
     }
 
     pub fn send(&self, cmd: Command) {
@@ -268,6 +305,7 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
         git_meta,
         failed: engine.failed_modules().clone(),
         trusted,
+        loaded: engine.capabilities(),
     }
 }
 
@@ -309,14 +347,22 @@ fn spawn_update_check(refs: Vec<(String, String, String)>, evt_tx: Sender<Event>
 /// scripted module needs but that isn't bundled yet, then reload (via
 /// `FinishRuntimes`) so those modules run on the bundled interpreter. This makes
 /// the app self-contained — it stops depending on a system Python/Node/Lua.
-fn bundle_runtimes(engine: &Engine, evt_tx: &Sender<Event>, cmd_tx: &Sender<Command>) {
+///
+/// `soft`: afterwards start only what was waiting on an interpreter, rather
+/// than everything. Returns whether there was anything to install.
+fn bundle_runtimes(
+    engine: &Engine,
+    evt_tx: &Sender<Event>,
+    cmd_tx: &Sender<Command>,
+    soft: bool,
+) -> bool {
     let todo: Vec<_> = engine
         .unbundled_runtimes()
         .into_iter()
         .filter(|rt| can_install(*rt))
         .collect();
     if todo.is_empty() {
-        return;
+        return false;
     }
     let evt_tx = evt_tx.clone();
     let cmd_tx = cmd_tx.clone();
@@ -339,8 +385,49 @@ fn bundle_runtimes(engine: &Engine, evt_tx: &Sender<Event>, cmd_tx: &Sender<Comm
         let _ = evt_tx.send(Event::RuntimeInstalling(None));
         let _ = cmd_tx.send(Command::FinishRuntimes {
             status: done.join("; "),
+            soft,
         });
     });
+    true
+}
+
+/// Install each of `deps` and say which modules have new files because of it.
+///
+/// Installing a module installs what it requires too, and that re-fetches
+/// modules that were here already. Most of those come back byte for byte the
+/// same, and a module whose files did not change has no reason to be
+/// restarted — so the digests in the lockfile are compared before and after,
+/// and only what differs is named.
+fn install_optional(
+    owner_dir: &std::path::Path,
+    deps: &[(String, limen_proto::DepSpec)],
+    accept_unsigned: bool,
+) -> (Vec<String>, anyhow::Result<()>) {
+    let home = paths::home();
+    let before: HashMap<String, String> = Lockfile::load(&home.join("limen.lock"))
+        .map(|l| l.modules.into_iter().map(|e| (e.name, e.digest)).collect())
+        .unwrap_or_default();
+    let mut changed: Vec<String> = Vec::new();
+    for (name, dep) in deps {
+        let report = limen_registry::SourceSpec::from_dep(dep, owner_dir)
+            .and_then(|source| {
+                Registry::new(home.clone()).accept_unsigned(accept_unsigned).add_source(source)
+            })
+            .map_err(|e| e.context(format!("installing {name}")));
+        match report {
+            Ok(report) => {
+                for entry in report.installed {
+                    if before.get(&entry.name) != Some(&entry.digest)
+                        && !changed.contains(&entry.name)
+                    {
+                        changed.push(entry.name);
+                    }
+                }
+            }
+            Err(e) => return (changed, Err(e)),
+        }
+    }
+    (changed, Ok(()))
 }
 
 fn org() -> String {
@@ -387,6 +474,7 @@ fn run(
     cmd_rx: Receiver<Command>,
     evt_tx: Sender<Event>,
     cmd_tx: Sender<Command>,
+    bundle_at_start: bool,
 ) {
     let mut engine = match start_engine(&dirs, &evt_tx) {
         Ok(e) => e,
@@ -400,7 +488,13 @@ fn run(
     let _ = evt_tx.send(Event::Ready(snap));
     // Bundle a portable interpreter for any already-installed scripted module
     // that's running on a system one, so the app becomes self-contained.
-    bundle_runtimes(&engine, &evt_tx, &cmd_tx);
+    if bundle_at_start {
+        bundle_runtimes(&engine, &evt_tx, &cmd_tx, false);
+    }
+
+    // Modules an optional install restarted, kept while it waits on an
+    // interpreter, to be reported with its end.
+    let mut optional_restarted: Vec<String> = Vec::new();
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
@@ -491,6 +585,72 @@ fn run(
                     let _ = cmd_tx.send(Command::FinishAdd { status, ok });
                 });
             }
+            Command::AddOptional { owner_dir, deps, accept_unsigned } => {
+                let cmd_tx = cmd_tx.clone();
+                let evt = evt_tx.clone();
+                thread::spawn(move || {
+                    let (changed, result) = install_optional(&owner_dir, &deps, accept_unsigned);
+                    let error = match result {
+                        Ok(()) => None,
+                        Err(e) => match e.downcast_ref::<limen_registry::UnsignedModules>() {
+                            // Held back, not failed: the user is asked, and the
+                            // same install is sent again if they say so. What
+                            // did get installed before it is started now.
+                            Some(held) => {
+                                let _ = evt.send(Event::ModulesUnsigned {
+                                    what: HeldInstall::Optional,
+                                    modules: held.modules.clone(),
+                                });
+                                if changed.is_empty() {
+                                    return;
+                                }
+                                None
+                            }
+                            None => Some(format!("{e:#}")),
+                        },
+                    };
+                    let _ = cmd_tx.send(Command::FinishOptional { changed, error });
+                });
+            }
+            Command::FinishOptional { changed, error } => {
+                // Which of them were running: those are restarted, the rest
+                // are simply started.
+                let running: std::collections::HashSet<String> = {
+                    let failed = engine.failed_modules();
+                    let loaded: std::collections::HashSet<String> =
+                        engine.capabilities().into_iter().collect();
+                    engine
+                        .modules()
+                        .iter()
+                        .filter(|m| !failed.contains_key(&m.name))
+                        .filter(|m| m.capabilities.iter().any(|c| loaded.contains(c)))
+                        .map(|m| m.name.clone())
+                        .collect()
+                };
+                let restarted: Vec<String> =
+                    changed.iter().filter(|n| running.contains(*n)).cloned().collect();
+                let mut error = error;
+                if !changed.is_empty()
+                    && let Err(e) = engine.refresh(&dirs, &changed)
+                {
+                    error.get_or_insert(format!("{e:#}"));
+                }
+                let snap = snapshot(&engine);
+                spawn_update_check(update_check_refs(&snap), evt_tx.clone());
+                let _ = evt_tx.send(Event::Modules(snap));
+                // A module that could not start for want of an interpreter is
+                // not there yet. Get the interpreter, start it, and only then
+                // say the install is over — the function it was installed for
+                // is run on that word.
+                if error.is_none()
+                    && !engine.missing_runtimes().is_empty()
+                    && bundle_runtimes(&engine, &evt_tx, &cmd_tx, true)
+                {
+                    optional_restarted = restarted;
+                    continue;
+                }
+                let _ = evt_tx.send(Event::OptionalDone { restarted, error });
+            }
             Command::FinishAdd { status, ok } => {
                 let _ = evt_tx.send(Event::Status(status));
                 if !ok {
@@ -505,11 +665,20 @@ fn run(
                 }
                 // Ensure a portable interpreter is bundled for any scripted module
                 // (even if the system has one) so the install stays self-contained.
-                bundle_runtimes(&engine, &evt_tx, &cmd_tx);
+                bundle_runtimes(&engine, &evt_tx, &cmd_tx, false);
             }
-            Command::FinishRuntimes { status } => {
+            Command::FinishRuntimes { status, soft } => {
                 if !status.is_empty() {
                     let _ = evt_tx.send(Event::Status(status));
+                }
+                if soft {
+                    let error = engine.refresh(&dirs, &[]).err().map(|e| format!("{e:#}"));
+                    let _ = evt_tx.send(Event::Modules(snapshot(&engine)));
+                    let _ = evt_tx.send(Event::OptionalDone {
+                        restarted: std::mem::take(&mut optional_restarted),
+                        error,
+                    });
+                    continue;
                 }
                 if !reload(&mut engine, &dirs, &evt_tx) {
                     return;

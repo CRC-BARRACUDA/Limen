@@ -527,6 +527,7 @@ fn step(method: &str) -> ui::Invoke {
         open_in_tab: false,
         dismiss: false,
         confirm: None,
+        needs: Vec::new(),
     }
 }
 

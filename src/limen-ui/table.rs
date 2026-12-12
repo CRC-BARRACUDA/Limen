@@ -700,6 +700,7 @@ pub fn render_interactive_table(
                     dismiss: false,
                     // A double-click is not a menu entry; nothing to ask.
                     confirm: None,
+                    needs: Vec::new(),
                     action: act.action.clone(),
                     args,
                     open_in_tab: act.open_in_tab,
