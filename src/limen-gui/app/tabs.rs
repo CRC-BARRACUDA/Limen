@@ -253,6 +253,10 @@ pub struct PendingStep {
     pub tab: Option<Tab>,
     pub invoke: ui::Invoke,
     pub when: std::time::Instant,
+    /// The pop-up whose screen asked for this step, when one did. A pop-up
+    /// that polls goes on polling only while it is open: closed, its next
+    /// step would be answered with the pop-up, and put it back on screen.
+    pub popup: Option<String>,
 }
 
 /// What to do about a pending step, now.

@@ -127,14 +127,23 @@ class Select(Widget):
 
 class Checkbox(Widget):
     """An on/off checkbox keyed by `id`; its boolean state comes back in the
-    method params. Unchecked unless `default=True`."""
+    method params. Unchecked unless `default=True`.
 
-    def __init__(self, id, label="", default=False):
+    `on_change` names a method of THIS module to call the moment the box is
+    ticked or cleared, with its new state under `id` (and `args` merged in) —
+    for a screen where something else depends on the box. Answer cheaply."""
+
+    def __init__(self, id, label="", default=False, on_change=None, args=None):
         self.id, self.label, self.default = id, label, default
+        self.on_change, self.args = on_change, args
 
     def to_spec(self):
-        return {"kind": "checkbox", "id": self.id, "label": self.label,
+        spec = {"kind": "checkbox", "id": self.id, "label": self.label,
                 "default": bool(self.default)}
+        if self.on_change:
+            spec["on_change"] = {"capability": _CURRENT_CAPABILITY[0],
+                                 "method": self.on_change, "args": self.args or {}}
+        return spec
 
 
 class Button(Widget):
@@ -206,7 +215,11 @@ class Sidebar(Widget):
     """A list of sections down the left, and the open section beside it.
 
     `items` is a list of `(key, text)` pairs, or `(key, text, True)` for a
-    section drawn quieter because it has nothing to show yet. Picking one calls
+    section drawn quieter because it has nothing to show yet — or a dict,
+    `{"key", "text", "muted", "needs"}`, where `needs` names optional
+    capabilities the entry cannot work without, as a Button's does: while one
+    is not loaded the entry is drawn as an offer and picking it offers the
+    module first. Picking one calls
     `calls` (a method on THIS module) with the item's `key` merged into `args`;
     answer with the same sidebar, that item `selected`, and that section as
     `body`, and only the section changes on screen.
@@ -229,6 +242,14 @@ class Sidebar(Widget):
     def to_spec(self):
         items = []
         for it in self.items:
+            if isinstance(it, dict):
+                item = {"key": str(it["key"]), "text": str(it["text"]),
+                        "muted": bool(it.get("muted"))}
+                needs = it.get("needs") or []
+                if needs:
+                    item["needs"] = [needs] if isinstance(needs, str) else list(needs)
+                items.append(item)
+                continue
             key, text = it[0], it[1]
             muted = bool(it[2]) if len(it) > 2 else False
             items.append({"key": str(key), "text": str(text), "muted": muted})

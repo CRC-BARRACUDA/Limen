@@ -667,6 +667,11 @@ impl LimenApp {
 
     /// Take the next step of a chain — now, or after the pause it asked for.
     pub(crate) fn chain(&mut self, auto: ui::AutoAction) {
+        self.chain_from(auto, None);
+    }
+
+    /// The same, for a step asked for by the screen of pop-up `popup`.
+    pub(crate) fn chain_from(&mut self, auto: ui::AutoAction, popup: Option<String>) {
         let wait = auto.every_ms;
         let invoke = auto.into_invoke();
         if wait == 0 {
@@ -677,6 +682,7 @@ impl LimenApp {
             tab: self.active_tab(),
             invoke,
             when: std::time::Instant::now() + std::time::Duration::from_millis(wait),
+            popup,
         });
     }
 
@@ -684,6 +690,13 @@ impl LimenApp {
     /// is left to wait, so the frame can ask to be drawn again then.
     pub(crate) fn due_now(&mut self) -> Option<std::time::Duration> {
         let active = self.active_tab();
+        // A step a pop-up asked for is not taken once the pop-up has gone.
+        if let Some(id) = self.due_auto.as_ref().and_then(|s| s.popup.as_deref())
+            && !self.modal_stack.iter().any(|v| v.modal.as_deref() == Some(id))
+        {
+            self.due_auto = None;
+            return None;
+        }
         match take_due(&mut self.due_auto, std::time::Instant::now(), active.as_ref()) {
             Due::Wait(left) => Some(left),
             Due::Run(invoke) => {
@@ -1129,10 +1142,11 @@ impl LimenApp {
                                 Ok(v) => match serde_json::from_value::<ui::View>(v) {
                                     Ok(view) => {
                                         let auto = view.auto.clone();
+                                        let popup = view.modal.clone();
                                         self.accept_view(view);
                                         // Chain the next step, if the view asked for one.
                                         if let Some(a) = auto {
-                                            self.chain(a);
+                                            self.chain_from(a, popup);
                                         }
                                     }
                                     Err(e) => {
@@ -1179,11 +1193,12 @@ impl LimenApp {
                                 match serde_json::from_value::<ui::View>(v) {
                                     Ok(view) => {
                                         let auto = view.auto.clone();
+                                        let popup = view.modal.clone();
                                         self.accept_view(view);
                                         self.output.clear();
                                         // Chain the next step, if the view asked for one.
                                         if let Some(a) = auto {
-                                            self.chain(a);
+                                            self.chain_from(a, popup);
                                         }
                                     }
                                     Err(e) => self.output = format!("invalid view: {e}"),
@@ -1204,8 +1219,10 @@ impl LimenApp {
                         self.status = "done".to_string();
                     }
                     RunTag::Detail { id } => {
-                        // The step a screen in this tab asks to be taken next.
+                        // The step a screen in this tab asks to be taken next,
+                        // and the pop-up that asked, when it was one.
                         let mut next: Option<ui::AutoAction> = None;
+                        let mut popup: Option<String> = None;
                         // Whether a screen (not a pop-up) landed in the tab.
                         let mut landed = false;
                         // Fill the detail tab, if it's still open.
@@ -1236,6 +1253,14 @@ impl LimenApp {
                                         // (a row's action inside a detail view)
                                         // leaves that screen alone.
                                         let empty = tab.view.is_none();
+                                        // A pop-up polls like a screen does —
+                                        // a list of scans in progress, say —
+                                        // and here it was shown once and never
+                                        // asked again.
+                                        if !empty {
+                                            next = view.auto.clone();
+                                            popup = view.modal.clone();
+                                        }
                                         self.accept_view(view);
                                         if empty {
                                             self.close_detail(id);
@@ -1279,7 +1304,7 @@ impl LimenApp {
                         if let Some(a) = next
                             && here
                         {
-                            self.chain(a);
+                            self.chain_from(a, popup);
                         }
                     }
                 },

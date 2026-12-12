@@ -60,7 +60,14 @@ class Select(Widget):
 
 class Checkbox(Widget):
     """An on/off checkbox keyed by `id`; boolean state returned in the params."""
-    def __init__(self, id: str, label: str = ..., default: bool = ...) -> None: ...
+    def __init__(
+        self,
+        id: str,
+        label: str = ...,
+        default: bool = ...,
+        on_change: Optional[str] = ...,
+        args: Optional[Dict[str, Any]] = ...,
+    ) -> None: ...
 
 class Button(Widget):
     """A button. `calls` names a method on THIS module (SDK fills the capability);

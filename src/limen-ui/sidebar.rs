@@ -129,7 +129,7 @@ pub(crate) fn render(
                         open_in_tab: false,
                         dismiss: false,
                         confirm: None,
-                        needs: Vec::new(),
+                        needs: crate::unmet(list.ctx(), &item.needs).into_iter().cloned().collect(),
                     });
                 }
             }
@@ -245,7 +245,7 @@ fn render_stacked(
                     open_in_tab: false,
                     dismiss: false,
                     confirm: None,
-                    needs: Vec::new(),
+                    needs: crate::unmet(ui.ctx(), &item.needs).into_iter().cloned().collect(),
                 });
             }
         }
@@ -267,7 +267,7 @@ fn render_stacked(
 /// One section as a tab across the top: as wide as its name (to a limit), the
 /// bar that says it is open under it rather than beside it.
 fn section_tab(ui: &mut egui::Ui, item: &SidebarItem, selected: bool) -> egui::Response {
-    let base = if item.muted { color::TEXT_MUTED } else { color::TEXT };
+    let base = item_colour(ui, item);
     let mut job = egui::text::LayoutJob::simple_singleline(
         item.text.clone(),
         egui::TextStyle::Body.resolve(ui.style()),
@@ -297,7 +297,11 @@ fn section_tab(ui: &mut egui::Ui, item: &SidebarItem, selected: bool) -> egui::R
     );
     let at = egui::pos2(rect.min.x + 12.0, rect.center().y - galley.size().y * 0.5);
     painter.galley_with_override_text_color(at, galley, lerp_color(base, color::ACCENT, sel));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if offered(ui, item) {
+        return resp.on_hover_text(tr("optional.hint"));
+    }
+    resp
 }
 
 /// The button that folds the list away and brings it back.
@@ -353,7 +357,7 @@ fn section_item(ui: &mut egui::Ui, item: &SidebarItem, selected: bool) -> egui::
     // A section with nothing to show yet — its module not installed, say — is
     // still listed, so the list does not look complete when it is not; it is
     // only quieter.
-    let base = if item.muted { color::TEXT_MUTED } else { color::TEXT };
+    let base = item_colour(ui, item);
     let mut job = egui::text::LayoutJob::simple_singleline(
         item.text.clone(),
         egui::TextStyle::Body.resolve(ui.style()),
@@ -370,5 +374,26 @@ fn section_item(ui: &mut egui::Ui, item: &SidebarItem, selected: bool) -> egui::
     let at = egui::pos2(rect.min.x + 12.0, rect.center().y - galley.size().y * 0.5);
     painter.galley(at, galley, color::TEXT);
 
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if offered(ui, item) {
+        return resp.on_hover_text(tr("optional.hint"));
+    }
+    resp
+}
+
+/// Whether an entry is an offer: it needs an optional module that is not there.
+fn offered(ui: &egui::Ui, item: &SidebarItem) -> bool {
+    !crate::unmet(ui.ctx(), &item.needs).is_empty()
+}
+
+/// An entry's colour at rest: green for an offer, as a button that needs a
+/// module is — there to be had, one install away — and otherwise its own.
+fn item_colour(ui: &egui::Ui, item: &SidebarItem) -> egui::Color32 {
+    if offered(ui, item) {
+        color::SUCCESS
+    } else if item.muted {
+        color::TEXT_MUTED
+    } else {
+        color::TEXT
+    }
 }

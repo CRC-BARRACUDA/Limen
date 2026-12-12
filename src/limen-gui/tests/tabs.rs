@@ -541,6 +541,7 @@ fn a_waiting_step_is_only_taken_for_the_tab_that_asked() {
     let later = now + std::time::Duration::from_millis(700);
     let pending = |when| {
         Some(PendingStep {
+            popup: None,
             tab: Some(panel.clone()),
             invoke: step("section"),
             when,
