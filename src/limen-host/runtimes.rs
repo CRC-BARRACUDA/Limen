@@ -49,12 +49,15 @@ impl Runtime {
         }
     }
 
-    /// The command name to look for on the system `PATH`.
-    pub fn system_cmd(self) -> &'static str {
+    /// The command names to look for on the system `PATH`, most wanted first.
+    pub fn system_cmds(self) -> &'static [&'static str] {
         match self {
-            Runtime::Python => "python3",
-            Runtime::Lua => "lua",
-            Runtime::Js => "node",
+            // The installer from python.org puts a `python.exe` on Windows and
+            // no `python3.exe` at all.
+            Runtime::Python if cfg!(windows) => &["python3", "python"],
+            Runtime::Python => &["python3"],
+            Runtime::Lua => &["lua"],
+            Runtime::Js => &["node"],
         }
     }
 
@@ -128,12 +131,60 @@ pub fn on_path(cmd: &str) -> Option<PathBuf> {
         .find(|c| c.is_file())
 }
 
+/// The first of `cmds` that is a real program in one of `dirs`, which are
+/// searched in order (adds `.exe` on Windows).
+///
+/// A file of no length is not taken at its word. Windows puts such files on
+/// the `PATH` under the names `python.exe` and `python3.exe`: with Python
+/// installed from the Store they start it, and without they print an advert
+/// for the Store and exit. So one is used only when nothing with a body was
+/// found anywhere, and only if it runs.
+pub fn find(dirs: impl IntoIterator<Item = PathBuf>, cmds: &[&str]) -> Option<PathBuf> {
+    let mut hollow = Vec::new();
+    for dir in dirs {
+        for cmd in cmds {
+            let file = dir.join(if cfg!(windows) { format!("{cmd}.exe") } else { cmd.to_string() });
+            match std::fs::metadata(&file) {
+                Ok(meta) if meta.is_file() && meta.len() > 0 => return Some(file),
+                Ok(meta) if meta.is_file() => hollow.push(file),
+                _ => {}
+            }
+        }
+    }
+    hollow.into_iter().find(|file| answers(file))
+}
+
+/// Whether a program that might be a stand-in is an interpreter after all:
+/// asked for its version, it gives one. Asked once per program.
+fn answers(program: &Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static ASKED: Mutex<Option<HashMap<PathBuf, bool>>> = Mutex::new(None);
+
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let asked = asked.get_or_insert_with(HashMap::new);
+    if let Some(&known) = asked.get(program) {
+        return known;
+    }
+    let ok = std::process::Command::new(program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .no_console()
+        .status()
+        .is_ok_and(|s| s.success());
+    asked.insert(program.to_path_buf(), ok);
+    ok
+}
+
 /// Resolve where `rt` comes from: bundled first, then system PATH.
 pub fn status(base: &Path, rt: Runtime) -> RuntimeStatus {
     if let Some(p) = bundled(base, rt) {
         return RuntimeStatus::Bundled(p);
     }
-    if let Some(p) = on_path(rt.system_cmd()) {
+    let dirs = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>());
+    if let Some(p) = find(dirs.unwrap_or_default(), rt.system_cmds()) {
         return RuntimeStatus::System(p);
     }
     RuntimeStatus::Missing
