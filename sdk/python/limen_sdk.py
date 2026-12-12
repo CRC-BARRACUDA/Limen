@@ -127,14 +127,23 @@ class Select(Widget):
 
 class Checkbox(Widget):
     """An on/off checkbox keyed by `id`; its boolean state comes back in the
-    method params. Unchecked unless `default=True`."""
+    method params. Unchecked unless `default=True`.
 
-    def __init__(self, id, label="", default=False):
+    `on_change` names a method of THIS module to call the moment the box is
+    ticked or cleared, with its new state under `id` (and `args` merged in) —
+    for a screen where something else depends on the box. Answer cheaply."""
+
+    def __init__(self, id, label="", default=False, on_change=None, args=None):
         self.id, self.label, self.default = id, label, default
+        self.on_change, self.args = on_change, args
 
     def to_spec(self):
-        return {"kind": "checkbox", "id": self.id, "label": self.label,
+        spec = {"kind": "checkbox", "id": self.id, "label": self.label,
                 "default": bool(self.default)}
+        if self.on_change:
+            spec["on_change"] = {"capability": _CURRENT_CAPABILITY[0],
+                                 "method": self.on_change, "args": self.args or {}}
+        return spec
 
 
 class Button(Widget):
@@ -142,11 +151,17 @@ class Button(Widget):
     capability. Use `capability=`/`method=` to target another module instead.
     `primary=True` is the filled accent button and `danger=True` the red one for
     an action that destroys something; otherwise an outline button. Both
-    animate on hover/press on the host."""
+    animate on hover/press on the host.
+
+    `needs` names an OPTIONAL capability (or a list of them) the button cannot
+    work without — one from `[optional.capabilities]` in limen.toml. Show the
+    button whether or not it is loaded: while it is not, the host draws the
+    button as an offer, and pressing it asks the user to install the module
+    named in `[optional.dependencies]`, then calls the method as usual."""
 
     def __init__(self, text, calls=None, capability=None, method=None, primary=False,
                  danger=False,
-                 enabled=True, args=None, open_in_tab=False):
+                 enabled=True, args=None, open_in_tab=False, needs=None):
         self.text = text
         self.calls = calls
         self.capability = capability
@@ -155,6 +170,7 @@ class Button(Widget):
         self.enabled = enabled
         self.args = args
         self.open_in_tab = open_in_tab
+        self.needs = [needs] if isinstance(needs, str) else list(needs or [])
 
     def _spec(self, own_capability):
         cap = self.capability or own_capability
@@ -169,6 +185,8 @@ class Button(Widget):
             spec["args"] = self.args
         if self.open_in_tab:
             spec["open_in_tab"] = True
+        if self.needs:
+            spec["needs"] = self.needs
         return spec
 
     # to_spec needs the owning capability; provided during serialization.
@@ -197,7 +215,11 @@ class Sidebar(Widget):
     """A list of sections down the left, and the open section beside it.
 
     `items` is a list of `(key, text)` pairs, or `(key, text, True)` for a
-    section drawn quieter because it has nothing to show yet. Picking one calls
+    section drawn quieter because it has nothing to show yet — or a dict,
+    `{"key", "text", "muted", "needs"}`, where `needs` names optional
+    capabilities the entry cannot work without, as a Button's does: while one
+    is not loaded the entry is drawn as an offer and picking it offers the
+    module first. Picking one calls
     `calls` (a method on THIS module) with the item's `key` merged into `args`;
     answer with the same sidebar, that item `selected`, and that section as
     `body`, and only the section changes on screen.
@@ -220,6 +242,14 @@ class Sidebar(Widget):
     def to_spec(self):
         items = []
         for it in self.items:
+            if isinstance(it, dict):
+                item = {"key": str(it["key"]), "text": str(it["text"]),
+                        "muted": bool(it.get("muted"))}
+                needs = it.get("needs") or []
+                if needs:
+                    item["needs"] = [needs] if isinstance(needs, str) else list(needs)
+                items.append(item)
+                continue
             key, text = it[0], it[1]
             muted = bool(it[2]) if len(it) > 2 else False
             items.append({"key": str(key), "text": str(text), "muted": muted})

@@ -170,6 +170,20 @@ impl Widget {
     pub fn open_in_tab(self) -> Self {
         self.set("open_in_tab", json!(true))
     }
+    /// An optional capability this button cannot work without — one from
+    /// `[optional.capabilities]`. Show the button whether or not it is loaded:
+    /// while it is not, the host draws the button as an offer, and pressing it
+    /// asks the user to install the module named in `[optional.dependencies]`,
+    /// then calls the method as usual. Call again for a second capability.
+    pub fn needs(mut self, capability: &str) -> Self {
+        let mut all = match self.0.get("needs") {
+            Some(Value::Array(a)) => a.clone(),
+            _ => Vec::new(),
+        };
+        all.push(json!(capability));
+        self.0.insert("needs".into(), Value::Array(all));
+        self
+    }
     /// Close the pop-up this button is in, without calling the module. For the
     /// Cancel of a [`window_modal`], which has nothing to cancel remotely.
     pub fn dismiss(self) -> Self {

@@ -128,6 +128,74 @@ pub fn keep_hscroll(
     });
 }
 
+/// Where the widths somebody dragged a table's columns to are kept.
+///
+/// By the columns, like the horizontal place: the tables of one screen that
+/// share their columns are one table to whoever reads them, and a column
+/// widened in one is widened in all — and stays so when the table is filled
+/// again, which a width kept by the table's rows would not.
+fn column_widths_key(columns: &[String]) -> egui::Id {
+    egui::Id::new(("limen_table_colwidths", columns.join("\u{1}")))
+}
+
+/// The narrowest a column can be dragged: enough left to take hold of again.
+pub const MIN_COLUMN_WIDTH: f32 = 24.0;
+
+/// The widths the columns of such a table were dragged to — `None` for a
+/// column left as wide as its contents.
+pub fn dragged_widths(ctx: &egui::Context, columns: &[String]) -> Vec<Option<f32>> {
+    ctx.data(|d| d.get_temp::<std::sync::Arc<Vec<Option<f32>>>>(column_widths_key(columns)))
+        .map(|kept| kept.as_ref().clone())
+        .unwrap_or_default()
+}
+
+/// Make column `c` of every table with these columns `width` wide, or as wide
+/// as its contents again with `None`.
+pub fn set_column_width(ctx: &egui::Context, columns: &[String], c: usize, width: Option<f32>) {
+    let mut all = dragged_widths(ctx, columns);
+    if all.len() <= c {
+        all.resize(c + 1, None);
+    }
+    all[c] = width.map(|w| w.max(MIN_COLUMN_WIDTH));
+    ctx.data_mut(|d| d.insert_temp(column_widths_key(columns), std::sync::Arc::new(all)));
+}
+
+/// Each column as wide as it is shown: where it was dragged to, or else as
+/// wide as its contents.
+fn shown_widths(natural: &[f32], dragged: &[Option<f32>]) -> Vec<f32> {
+    natural
+        .iter()
+        .enumerate()
+        .map(|(c, w)| dragged.get(c).copied().flatten().unwrap_or(*w))
+        .collect()
+}
+
+/// The place between two column headings that is taken hold of to change the
+/// width of the one before it: drag to resize, double-click to give the column
+/// back the width of its contents.
+fn column_grip(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    columns: &[String],
+    c: usize,
+    edge: f32,
+    y: egui::Rangef,
+    width: f32,
+) {
+    let rect = egui::Rect::from_x_y_ranges((edge - 4.0)..=(edge + 4.0), y);
+    let resp = ui.interact(rect, id.with(("colgrip", c)), egui::Sense::click_and_drag());
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        ui.painter()
+            .vline(edge, y, egui::Stroke::new(1.5_f32, color::ACCENT));
+    }
+    if resp.double_clicked() {
+        set_column_width(ui.ctx(), columns, c, None);
+    } else if resp.dragged() && resp.drag_delta().x != 0.0 {
+        set_column_width(ui.ctx(), columns, c, Some(width + resp.drag_delta().x));
+    }
+}
+
 /// The colour a marked row is picked out in.
 ///
 /// The same words a notice takes, so a module spells severity one way
@@ -233,31 +301,34 @@ pub fn render_plain_table(
     // cell whether or not that cell is one of the rows drawn — a grid sizes
     // itself by what it is given, and would otherwise shift as it scrolled.
     const GAP: f32 = 4.0;
-    let shape = (rows.len() > WINDOWED_FROM)
-        .then(|| {
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            measured(ui, id.with("limen_table_widths"), columns, rows, ncols, &font)
-        })
-        .filter(|s| s.single_line);
+    const COL_GAP: f32 = 16.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let natural = measured(ui, id.with("limen_table_widths"), columns, rows, ncols, &font);
+    let windowed = rows.len() > WINDOWED_FROM && natural.single_line;
+    // A column somebody dragged is as wide as they left it, and its cells are
+    // cut to that; the others are as wide as their contents.
+    let dragged = dragged_widths(ui.ctx(), columns);
+    let widths = shown_widths(&natural.widths, &dragged);
+    let is_dragged = |c: usize| dragged.get(c).copied().flatten().is_some();
     let out = area.show(ui, |ui| {
         egui::Grid::new(id)
             .striped(true)
             .num_columns(ncols)
-            .spacing([16.0, GAP])
+            .spacing([COL_GAP, GAP])
             .show(ui, |ui| {
                 for (c, col) in columns.iter().enumerate() {
-                    match &shape {
-                        Some(s) => {
-                            let w = s.widths.get(c).copied().unwrap_or(0.0);
-                            ui.scope(|ui| {
-                                ui.set_min_width(w);
-                                ui.label(egui::RichText::new(col).strong());
-                            });
-                        }
-                        None => {
+                    let w = widths.get(c).copied().unwrap_or(0.0);
+                    let head = ui.scope(|ui| {
+                        ui.set_min_width(w);
+                        if is_dragged(c) {
+                            ui.set_max_width(w);
+                            ui.add(egui::Label::new(egui::RichText::new(col).strong()).truncate());
+                        } else {
                             ui.label(egui::RichText::new(col).strong());
                         }
-                    }
+                    });
+                    let at = head.response.rect;
+                    column_grip(ui, id, columns, c, at.left() + w + COL_GAP / 2.0, at.y_range(), w);
                 }
                 ui.end_row();
                 let one = |ui: &mut egui::Ui, r: usize| {
@@ -268,18 +339,27 @@ pub fn render_plain_table(
                     // carries the mark instead — second best, and the reason a
                     // table that marks rows is usually an interactive one.
                     let ink = row_tone(row_levels.get(r)).unwrap_or(color::TEXT);
-                    for cell in row {
+                    for (c, cell) in row.iter().enumerate() {
                         ui.scope(|ui| {
                             ui.set_opacity(t);
-                            // Whole, like the interactive table: the cell is as
-                            // wide as its text and the table scrolls for it.
-                            ui.label(egui::RichText::new(cell).color(ink));
+                            if is_dragged(c) {
+                                // As wide as it was dragged to, and no wider.
+                                ui.set_max_width(widths.get(c).copied().unwrap_or(0.0));
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(cell).color(ink))
+                                        .truncate(),
+                                );
+                            } else {
+                                // Whole, like the interactive table: the cell is
+                                // as wide as its text and the table scrolls for it.
+                                ui.label(egui::RichText::new(cell).color(ink));
+                            }
                         });
                     }
                     ui.end_row();
                 };
                 let n = rows.len();
-                if shape.is_none() {
+                if !windowed {
                     for r in 0..n {
                         one(ui, r);
                     }
@@ -421,7 +501,13 @@ pub fn render_interactive_table(
 
     // Column widths = the widest of the header and every cell in that column.
     let widths_slot = ui.auto_id_with(("limen_itable_widths", ncols));
-    let widths = measured(ui, widths_slot, columns, rows, ncols, &font).widths;
+    let natural = measured(ui, widths_slot, columns, rows, ncols, &font).widths;
+    // Unless somebody dragged a column: then it is as wide as they left it,
+    // and a cell that does not fit it is cut at its edge — their choice, and
+    // undone by a double-click on the same edge.
+    let dragged = dragged_widths(ui.ctx(), columns);
+    let widths = shown_widths(&natural, &dragged);
+    let is_dragged = |c: usize| dragged.get(c).copied().flatten().is_some();
     // Nothing is cut unless the table would otherwise not fit: a table with
     // room to spare shows its cells whole, which is the common case and the one
     // a fixed cap got wrong — it shortened every cell on a wide screen and left
@@ -481,14 +567,17 @@ pub fn render_interactive_table(
         let (hrect, _) = ui.allocate_exact_size(egui::vec2(table_w, row_h), egui::Sense::hover());
         let mut hx = hrect.left() + pad_x;
         for (c, col) in columns.iter().enumerate() {
-            ui.painter().text(
+            let w = widths.get(c).copied().unwrap_or(0.0);
+            let cut = egui::Rect::from_x_y_ranges(hx..=(hx + w), hrect.y_range());
+            ui.painter().with_clip_rect(cut.intersect(ui.clip_rect())).text(
                 egui::pos2(hx, hrect.center().y),
                 egui::Align2::LEFT_CENTER,
                 col,
                 font.clone(),
                 color::TEXT_MUTED,
             );
-            hx += widths.get(c).copied().unwrap_or(0.0) + col_gap;
+            column_grip(ui, id, columns, c, hx + w + col_gap / 2.0, hrect.y_range(), w);
+            hx += w + col_gap;
         }
         ui.painter().hline(
             hrect.x_range(),
@@ -574,14 +663,23 @@ pub fn render_interactive_table(
             let ink = color::TEXT;
             let mut x = rect.left() + pad_x + slide;
             for (c, cell) in cells.iter().enumerate() {
-                paint.text(
-                    egui::pos2(x, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    cell,
-                    font.clone(),
-                    ink,
-                );
-                x += widths.get(c).copied().unwrap_or(0.0) + col_gap;
+                let w = widths.get(c).copied().unwrap_or(0.0);
+                let at = egui::pos2(x, rect.center().y);
+                if is_dragged(c) {
+                    // Cut at the column's edge, so it does not run under the
+                    // next one.
+                    let cut = egui::Rect::from_x_y_ranges(x..=(x + w), rect.y_range());
+                    paint.with_clip_rect(cut.intersect(paint.clip_rect())).text(
+                        at,
+                        egui::Align2::LEFT_CENTER,
+                        cell,
+                        font.clone(),
+                        ink,
+                    );
+                } else {
+                    paint.text(at, egui::Align2::LEFT_CENTER, cell, font.clone(), ink);
+                }
+                x += w + col_gap;
             }
 
             let Some(r) = item.at else { return };
@@ -602,6 +700,7 @@ pub fn render_interactive_table(
                     dismiss: false,
                     // A double-click is not a menu entry; nothing to ask.
                     confirm: None,
+                    needs: Vec::new(),
                     action: act.action.clone(),
                     args,
                     open_in_tab: act.open_in_tab,

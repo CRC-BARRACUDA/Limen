@@ -300,6 +300,7 @@ fn request(
         open_in_tab: false,
         dismiss: false,
         confirm,
+        needs: Vec::new(),
     })
 }
 

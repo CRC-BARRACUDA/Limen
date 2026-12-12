@@ -715,6 +715,7 @@ mod entrance {
             capabilities: vec![],
             requires: Default::default(),
             optional: Default::default(),
+            optional_deps: Default::default(),
             permissions: Default::default(),
             language: limen_proto::manifest::Language::Native,
             launch: limen_core::Launch::Native("x".into()),

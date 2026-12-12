@@ -146,3 +146,68 @@ fn a_card_is_translated_from_either_place_a_module_keeps_its_catalog() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// What a module can use and does not need: the capability, and where a
+/// module that provides it comes from.
+#[test]
+fn optional_dependencies_say_where_an_optional_capability_comes_from() {
+    let m = Manifest::from_toml_str(
+        r#"
+        [module]
+        name = "sysinfo"
+        version = "0.1.0"
+        language = "python"
+        entry = "main.py"
+
+        [optional.capabilities]
+        "report.build" = ">=0.1"
+        "vt.lookup" = ">=1.0"
+
+        [optional.dependencies]
+        report = "CRC-BARRACUDA/limen-report"
+        virustotal = { repo = "CRC-BARRACUDA/limen-virustotal", version = "v1.2.0", provides = ["vt.lookup"] }
+        "#,
+    )
+    .unwrap();
+
+    assert_eq!(m.optional.capabilities["report.build"], ">=0.1");
+    assert_eq!(m.optional.dependencies.len(), 2);
+    // Nothing optional is part of what installing the module installs.
+    assert!(m.dependencies.is_empty());
+
+    // The entry that names a capability is the one for it, and only it.
+    let vt = optional_deps_for(&m.optional.dependencies, "vt.lookup");
+    assert_eq!(vt.len(), 1);
+    assert_eq!(vt[0].0, "virustotal");
+    assert_eq!(vt[0].1.source(), "CRC-BARRACUDA/limen-virustotal");
+    match vt[0].1.dep() {
+        DepSpec::Detailed(d) => assert_eq!(d.version.as_deref(), Some("v1.2.0")),
+        other => panic!("expected the table form, got {other:?}"),
+    }
+
+    // A capability nobody names goes to the entries that name nothing.
+    let report = optional_deps_for(&m.optional.dependencies, "report.build");
+    assert_eq!(report.len(), 1);
+    assert_eq!(report[0].0, "report");
+    assert!(matches!(report[0].1.dep(), DepSpec::Short(s) if s == "CRC-BARRACUDA/limen-report"));
+}
+
+/// Every manifest written before the table existed has none, and must parse.
+#[test]
+fn a_manifest_without_optional_dependencies_has_none() {
+    let m = Manifest::from_toml_str(
+        r#"
+        [module]
+        name = "sysinfo"
+        version = "0.1.0"
+        language = "python"
+        entry = "main.py"
+
+        [optional.capabilities]
+        "report.build" = ">=0.1"
+        "#,
+    )
+    .unwrap();
+    assert!(m.optional.dependencies.is_empty());
+    assert!(optional_deps_for(&m.optional.dependencies, "report.build").is_empty());
+}

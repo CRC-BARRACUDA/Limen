@@ -21,6 +21,7 @@ fn spec(launch: Launch) -> ModuleSpec {
         capabilities: vec![],
         requires: BTreeMap::new(),
         optional: BTreeMap::new(),
+        optional_deps: BTreeMap::new(),
         permissions: Permissions::default(),
         language: Language::Native,
         launch,

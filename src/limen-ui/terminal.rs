@@ -159,6 +159,7 @@ pub(crate) fn render(
                                 open_in_tab: false,
                                 dismiss: false,
                                 confirm: None,
+                                needs: Vec::new(),
                             });
                         }
                     }

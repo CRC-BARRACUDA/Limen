@@ -177,6 +177,25 @@ unsigned_none = "без підпису"
 unsigned_unknown = "підписано невідомим ключем ({key})"
 unsigned_hint = "Limen не може підтвердити, що вони справжні. Встановлюйте їх, лише якщо знаєте, звідки вони."
 
+# A button that needs a module the user does not have: the window that offers
+# it. Shown by the host, about a module's function, so it names no function —
+# the user has just pressed the button and knows which.
+[optional]
+title = "Для цього потрібен ще один модуль"
+body = "{module} зможе це зробити, щойно буде встановлено:"
+body_update = "{module} зможе це зробити, щойно буде оновлено:"
+install = "не встановлено"
+update = "встановлено: {version}, застаріла"
+unknown = "Потрібна {capability}, але модуль не вказує, звідки її взяти."
+installing = "Встановлення…"
+still_missing = "Встановлено, але досі бракує: {capabilities}."
+install_yes = "Встановити"
+update_yes = "Оновити"
+retry = "Спробувати ще раз"
+close = "Закрити"
+ready = "Встановлено. Функція готова до використання."
+hint = "Потрібен модуль, який не встановлено. Натисніть, щоб встановити."
+
 [cal]
 month_1 = "Січень"
 month_2 = "Лютий"

@@ -51,6 +51,9 @@ pub struct ModuleSpec {
     pub requires: BTreeMap<String, String>,
     /// Optional capabilities: used if a provider is loaded, never required.
     pub optional: BTreeMap<String, String>,
+    /// Where a provider of an optional capability comes from, by module name.
+    /// Never installed with the module — offered when a button needs it.
+    pub optional_deps: BTreeMap<String, limen_proto::OptionalDep>,
     /// What the module declares it needs to do.
     pub permissions: Permissions,
     /// Implementation language (selects the SDK search-path env on spawn).
@@ -83,6 +86,7 @@ impl ModuleSpec {
             capabilities: manifest.provides.capabilities,
             requires: manifest.requires.capabilities,
             optional: manifest.optional.capabilities,
+            optional_deps: manifest.optional.dependencies,
             permissions: manifest.permissions,
             language: manifest.module.language,
             launch,
@@ -105,6 +109,34 @@ impl ModuleSpec {
                 .os
                 .iter()
                 .any(|d| limen_proto::os_matches(d, std::env::consts::OS))
+    }
+}
+
+/// Whether `capability` is there for `owner` to use: provided by a module that
+/// is running, in a version `owner` said it can work with.
+///
+/// `loaded` is what is running, not what is installed — a provider that is on
+/// disk and failed to start provides nothing. A requirement that does not parse
+/// is not held against the user: the capability counts as met.
+pub fn optional_met(
+    owner: Option<&ModuleSpec>,
+    capability: &str,
+    specs: &[ModuleSpec],
+    loaded: &std::collections::HashSet<String>,
+) -> bool {
+    if !loaded.contains(capability) {
+        return false;
+    }
+    let Some(req) = owner.and_then(|o| o.optional.get(capability)) else {
+        return true;
+    };
+    let Some(provider) = specs.iter().find(|s| s.capabilities.iter().any(|c| c == capability))
+    else {
+        return true;
+    };
+    match (semver::VersionReq::parse(req), semver::Version::parse(&provider.version)) {
+        (Ok(req), Ok(have)) => req.matches(&have),
+        _ => true,
     }
 }
 

@@ -17,6 +17,11 @@
 //! under it. Nothing is folded there — there is nothing beside the section to
 //! fold — and the fold is as it was when the window is wide again.
 //!
+//! The list and the section scroll apart. Each has the height the window leaves
+//! and a scroll of its own, so a section of four hundred rows is read to its
+//! end with the list still beside it — and still showing which section that is
+//! — rather than the two leaving the window together.
+//!
 //! Folding the list away is the host's alone: no call is made, nothing waits
 //! on the module, and the fold is remembered by the sidebar's `id`, so it stays
 //! folded while the sections change underneath it.
@@ -37,6 +42,10 @@ const FOLD_SECS: f32 = 0.22;
 /// Narrower than this, the list goes across the top: an open list and its gap
 /// would leave the section less than twice the list's own width.
 const STACK_BELOW: f32 = 600.0;
+/// Shorter than this, there is no room worth scrolling in — or no saying how
+/// much there is — and the list and the section are as tall as what is in them,
+/// left to the screen's own scroll.
+const SCROLL_ABOVE: f32 = 160.0;
 
 /// Where whether a sidebar is folded is kept.
 ///
@@ -80,13 +89,15 @@ pub(crate) fn render(
     let origin = ui.available_rect_before_wrap().min;
     let room_w = ui.available_width();
     let room_h = ui.available_height();
+    // Whether each side scrolls on its own: when there is a height to scroll in.
+    let apart = room_h.is_finite() && room_h >= SCROLL_ABOVE;
 
     // The section first: how tall it is decides how far the rule runs.
     let body_rect = egui::Rect::from_min_size(
         egui::pos2(origin.x + width + GAP, origin.y),
         egui::vec2((room_w - width - GAP).max(80.0), room_h),
     );
-    let body_h = draw_section(ui, body_rect, id, selected, body, inputs, busy, clicked);
+    let body_h = draw_section(ui, body_rect, id, selected, body, inputs, busy, clicked, apart);
 
     let list_rect = egui::Rect::from_min_size(origin, egui::vec2(width, room_h));
     let mut list = ui.child_ui_with_id_source(
@@ -107,23 +118,38 @@ pub(crate) fn render(
     // Folded all the way, the items are not there to be clicked at all.
     if open > 0.001 {
         list.set_opacity(open);
-        for item in items {
-            if section_item(&mut list, item, item.key == *selected).clicked() {
-                let mut args = args.clone();
-                args.insert("key".into(), Value::String(item.key.clone()));
-                *clicked = Some(Invoke {
-                    action: action.clone(),
-                    args,
-                    open_in_tab: false,
-                    dismiss: false,
-                    confirm: None,
-                });
+        let mut draw_items = |list: &mut egui::Ui| {
+            for item in items {
+                if section_item(list, item, item.key == *selected).clicked() {
+                    let mut args = args.clone();
+                    args.insert("key".into(), Value::String(item.key.clone()));
+                    *clicked = Some(Invoke {
+                        action: action.clone(),
+                        args,
+                        open_in_tab: false,
+                        dismiss: false,
+                        confirm: None,
+                        needs: crate::unmet(list.ctx(), &item.needs).into_iter().cloned().collect(),
+                    });
+                }
             }
+        };
+        if apart {
+            // More sections than the window is tall: the list scrolls, under
+            // the toggle, which stays where it is.
+            let left = (list_rect.max.y - list.cursor().min.y).max(ITEM_H);
+            egui::ScrollArea::vertical()
+                .id_source(("limen_sidebar_list_scroll", id.as_str()))
+                .max_height(left)
+                .auto_shrink([false, true])
+                .show(&mut list, |list| draw_items(list));
+        } else {
+            draw_items(&mut list);
         }
     }
     let list_h = list.min_rect().height();
 
-    let height = body_h.max(list_h);
+    let height = if apart { room_h } else { body_h.max(list_h) };
     let x = origin.x + width + GAP * 0.5;
     ui.painter().vline(
         x,
@@ -147,6 +173,7 @@ fn draw_section(
     inputs: &mut HashMap<String, String>,
     busy: Option<&Action>,
     clicked: &mut Option<Invoke>,
+    scroll: bool,
 ) -> f32 {
     // Each section is its own page. Keyed by the section, so that two of them
     // are never taken for one screen that changed: the flow would read the new
@@ -174,10 +201,24 @@ fn draw_section(
     // On first sight the section joins the screen's entrance rather than
     // snapping in while everything around the sidebar fades up.
     let screen = ui.data(|d| d.get_temp::<f64>(view_reveal_id())).unwrap_or(0.0);
-    if let Some(invoke) = render_list(&mut section, body, inputs, busy, screen.max(entered_at)) {
-        *clicked = Some(invoke);
+    if !scroll {
+        if let Some(invoke) = render_list(&mut section, body, inputs, busy, screen.max(entered_at)) {
+            *clicked = Some(invoke);
+        }
+        return section.min_rect().height();
     }
-    section.min_rect().height()
+    // A scroll of its own, in the height it was given — and one per section,
+    // so coming back to a section finds it where it was left.
+    egui::ScrollArea::vertical()
+        .id_source(("limen_sidebar_body_scroll", id, selected))
+        .max_height(rect.height())
+        .auto_shrink([false, false])
+        .show(&mut section, |section| {
+            if let Some(invoke) = render_list(section, body, inputs, busy, screen.max(entered_at)) {
+                *clicked = Some(invoke);
+            }
+        });
+    rect.height()
 }
 
 /// The sidebar in a narrow window: the sections across the top, wrapping, and
@@ -204,6 +245,7 @@ fn render_stacked(
                     open_in_tab: false,
                     dismiss: false,
                     confirm: None,
+                    needs: crate::unmet(ui.ctx(), &item.needs).into_iter().cloned().collect(),
                 });
             }
         }
@@ -218,14 +260,14 @@ fn render_stacked(
     );
     let top = origin + egui::vec2(0.0, GAP);
     let rect = egui::Rect::from_min_size(top, egui::vec2(room_w, (ui.available_height() - GAP).max(0.0)));
-    let body_h = draw_section(ui, rect, id, selected, body, inputs, busy, clicked);
+    let body_h = draw_section(ui, rect, id, selected, body, inputs, busy, clicked, false);
     ui.advance_cursor_after_rect(egui::Rect::from_min_size(origin, egui::vec2(room_w, GAP + body_h)));
 }
 
 /// One section as a tab across the top: as wide as its name (to a limit), the
 /// bar that says it is open under it rather than beside it.
 fn section_tab(ui: &mut egui::Ui, item: &SidebarItem, selected: bool) -> egui::Response {
-    let base = if item.muted { color::TEXT_MUTED } else { color::TEXT };
+    let base = item_colour(ui, item);
     let mut job = egui::text::LayoutJob::simple_singleline(
         item.text.clone(),
         egui::TextStyle::Body.resolve(ui.style()),
@@ -255,7 +297,11 @@ fn section_tab(ui: &mut egui::Ui, item: &SidebarItem, selected: bool) -> egui::R
     );
     let at = egui::pos2(rect.min.x + 12.0, rect.center().y - galley.size().y * 0.5);
     painter.galley_with_override_text_color(at, galley, lerp_color(base, color::ACCENT, sel));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if offered(ui, item) {
+        return resp.on_hover_text(tr("optional.hint"));
+    }
+    resp
 }
 
 /// The button that folds the list away and brings it back.
@@ -311,7 +357,7 @@ fn section_item(ui: &mut egui::Ui, item: &SidebarItem, selected: bool) -> egui::
     // A section with nothing to show yet — its module not installed, say — is
     // still listed, so the list does not look complete when it is not; it is
     // only quieter.
-    let base = if item.muted { color::TEXT_MUTED } else { color::TEXT };
+    let base = item_colour(ui, item);
     let mut job = egui::text::LayoutJob::simple_singleline(
         item.text.clone(),
         egui::TextStyle::Body.resolve(ui.style()),
@@ -328,5 +374,26 @@ fn section_item(ui: &mut egui::Ui, item: &SidebarItem, selected: bool) -> egui::
     let at = egui::pos2(rect.min.x + 12.0, rect.center().y - galley.size().y * 0.5);
     painter.galley(at, galley, color::TEXT);
 
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if offered(ui, item) {
+        return resp.on_hover_text(tr("optional.hint"));
+    }
+    resp
+}
+
+/// Whether an entry is an offer: it needs an optional module that is not there.
+fn offered(ui: &egui::Ui, item: &SidebarItem) -> bool {
+    !crate::unmet(ui.ctx(), &item.needs).is_empty()
+}
+
+/// An entry's colour at rest: green for an offer, as a button that needs a
+/// module is — there to be had, one install away — and otherwise its own.
+fn item_colour(ui: &egui::Ui, item: &SidebarItem) -> egui::Color32 {
+    if offered(ui, item) {
+        color::SUCCESS
+    } else if item.muted {
+        color::TEXT_MUTED
+    } else {
+        color::TEXT
+    }
 }

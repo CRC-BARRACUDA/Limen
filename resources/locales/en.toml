@@ -185,6 +185,25 @@ unsigned_none = "no signature"
 unsigned_unknown = "signed by an unknown key ({key})"
 unsigned_hint = "Limen cannot tell that these are genuine. Install them only if you know where they came from."
 
+# A button that needs a module the user does not have: the window that offers
+# it. Shown by the host, about a module's function, so it names no function —
+# the user has just pressed the button and knows which.
+[optional]
+title = "This needs another module"
+body = "{module} can do this once the following is installed:"
+body_update = "{module} can do this once the following is updated:"
+install = "not installed"
+update = "installed: {version}, too old"
+unknown = "Needs {capability}, and the module does not say where to get it."
+installing = "Installing…"
+still_missing = "Installed, but still missing: {capabilities}."
+install_yes = "Install"
+update_yes = "Update"
+retry = "Try again"
+close = "Close"
+ready = "Installed. The function is ready to use."
+hint = "Needs a module that is not installed. Press to install it."
+
 [cal]
 month_1 = "January"
 month_2 = "February"

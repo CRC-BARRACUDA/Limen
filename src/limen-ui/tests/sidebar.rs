@@ -278,3 +278,63 @@ fn in_a_narrow_window_the_list_goes_across_the_top() {
     let (item, body) = (find(&back, "Overview").unwrap().at, find(&back, "Overview body").unwrap().at);
     assert!(body.x - item.x > 150.0 && (body.y - item.y).abs() < 60.0);
 }
+
+/// A screen whose open section is far taller than the window.
+fn tall_panel() -> View {
+    let rows: Vec<_> = (0..120)
+        .map(|i| json!({"kind": "label", "text": format!("row {i}")}))
+        .collect();
+    serde_json::from_value(json!({
+        "title": "WS-017",
+        "widgets": [
+            {"kind": "sidebar", "id": "panel.sections", "selected": "startup",
+             "action": {"capability": "crowdstrike.panel", "method": "section"},
+             "items": [
+                 {"key": "overview", "text": "Overview"},
+                 {"key": "startup", "text": "Startup"}
+             ],
+             "body": rows}
+        ]
+    }))
+    .expect("the module's screen parses")
+}
+
+/// The list and the section scroll apart: reading a long section to its end
+/// leaves the list where it was, still saying which section is open.
+#[test]
+fn a_long_section_scrolls_under_a_list_that_stays() {
+    let mut s = Screen::new();
+    let view = tall_panel();
+    let before = s.settle(&view);
+    let list_at = find(&before, "Overview").expect("the list is drawn").at;
+    let row_at = find(&before, "row 3").expect("the section is drawn").at;
+
+    // The wheel, over the section.
+    let over = egui::pos2(600.0, 300.0);
+    for _ in 0..8 {
+        s.frame(
+            &view,
+            vec![
+                egui::Event::PointerMoved(over),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -60.0),
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+    let after = s.settle(&view);
+
+    assert_eq!(
+        find(&after, "Overview").expect("the list is still drawn").at,
+        list_at,
+        "the list went with the section"
+    );
+    let moved = find(&after, "row 3").map(|d| d.at.y);
+    assert!(
+        moved.is_none_or(|y| y < row_at.y - 100.0),
+        "the section did not scroll: row 3 at {moved:?}, was {}",
+        row_at.y
+    );
+}

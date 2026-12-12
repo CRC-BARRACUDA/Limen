@@ -26,6 +26,7 @@ fn installed(names: &[&str]) -> Vec<ModuleSpec> {
             capabilities: vec![],
             requires: Default::default(),
             optional: Default::default(),
+            optional_deps: Default::default(),
             permissions: Default::default(),
             language: limen_proto::manifest::Language::Native,
             launch: Launch::Native("x".into()),

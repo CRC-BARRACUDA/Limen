@@ -205,8 +205,15 @@ function M.Button(text, opts)
     -- `danger` is the red one, for an action that destroys something.
     local style = "default"
     if opts.danger then style = "danger" elseif opts.primary then style = "primary" end
-    return { kind = "button", text = text, style = style,
+    -- Optional capabilities the button cannot work without. While one is not
+    -- loaded the host draws the button as an offer and, when it is pressed,
+    -- asks to install the module from `[optional.dependencies]` first.
+    local needs = opts.needs
+    if type(needs) == "string" then needs = { needs } end
+    local spec = { kind = "button", text = text, style = style,
              action = { capability = opts.capability or current_capability, method = opts.method or opts.calls } }
+    if needs and #needs > 0 then spec.needs = needs end
+    return spec
   end)
 end
 function M.Separator() return widget(function() return { kind = "separator" } end) end

@@ -124,6 +124,7 @@ impl AutoAction {
         Invoke {
             dismiss: false,
             confirm: None,
+            needs: Vec::new(),
             action: Action {
                 capability: self.capability,
                 method: self.method,
@@ -199,6 +200,10 @@ pub struct Invoke {
     pub dismiss: bool,
     /// Ask this before running it. The host handles the asking.
     pub confirm: Option<Confirm>,
+    /// Optional capabilities this was pressed without: what the button needs
+    /// and is not loaded. Empty for everything that can simply be run. The
+    /// host offers to install them, and runs this once they are there.
+    pub needs: Vec<String>,
 }
 
 /// One pane of a [`Widget::Commander`].
@@ -248,6 +253,12 @@ pub struct SidebarItem {
     /// Drawn quieter: a section that is there but has nothing to show yet.
     #[serde(default)]
     pub muted: bool,
+    /// Optional capabilities this entry cannot work without, as a button's
+    /// `needs`: while one is not loaded the entry is drawn as an offer, and
+    /// picking it offers the module that provides it before the module is
+    /// told anything.
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 /// One bar in a [`Widget::Chart`].
@@ -408,6 +419,13 @@ pub enum Widget {
         label: String,
         #[serde(default)]
         default: bool,
+        /// Call the module as soon as the box is ticked or cleared, with its
+        /// new state in the params under `id`. Without it the module learns
+        /// of a tick only when a button is pressed — no use when something
+        /// else on the screen depends on the box, such as a button that must
+        /// go grey while a ticked item is not ready.
+        #[serde(default)]
+        on_change: Option<AutoAction>,
     },
     /// A progress step with an animated status icon — a loading spinner that
     /// morphs into a check when done. `state`: "pending" | "loading" | "done".
@@ -445,6 +463,14 @@ pub enum Widget {
         /// would get an empty box on every machine.
         #[serde(default)]
         icon: String,
+        /// Optional capabilities this button cannot work without.
+        ///
+        /// The button is drawn either way. While one of these is not loaded it
+        /// is drawn as an offer, and pressing it asks the user to install the
+        /// module that provides it — from the `[optional.dependencies]` of the
+        /// module's manifest — and then does what the button does.
+        #[serde(default)]
+        needs: Vec<String>,
     },
     Separator,
     /// Inside a [`Widget::Row`], pushes everything after it to the right edge.
@@ -976,6 +1002,7 @@ pub fn render_widget(
                     open_in_tab: false,
                     dismiss: false,
                     confirm: None,
+                    needs: Vec::new(),
                 });
             }
         }
@@ -1011,6 +1038,7 @@ pub fn render_widget(
                     open_in_tab: false,
                     dismiss: false,
                     confirm: None,
+                    needs: Vec::new(),
                 });
             }
         }
@@ -1046,13 +1074,31 @@ pub fn render_widget(
                 *value = path;
             }
         }
-        Widget::Checkbox { id, label, default } => {
+        Widget::Checkbox { id, label, default, on_change } => {
             // Through `field_value`, like every other field: a module that
             // turns its own box off must be able to.
             let entry = field_value(ui, id, &default.to_string(), inputs);
             let mut on = entry.as_str() == "true";
+            let before = on;
             toggle(ui, &mut on, label);
             *entry = on.to_string();
+            if let (Some(a), true) = (on_change, on != before) {
+                let mut args = a.args.clone();
+                // The new state goes with the call, so the module does not
+                // have to guess which of its boxes was clicked.
+                args.insert(id.clone(), Value::Bool(on));
+                *clicked = Some(Invoke {
+                    action: Action {
+                        capability: a.capability.clone(),
+                        method: a.method.clone(),
+                    },
+                    args,
+                    open_in_tab: false,
+                    dismiss: false,
+                    confirm: None,
+                    needs: Vec::new(),
+                });
+            }
         }
         Widget::Step { label, state } => {
             // `horizontal_top`, and a label told to wrap: inside a plain
@@ -1080,8 +1126,12 @@ pub fn render_widget(
             dismiss,
             confirm,
             icon,
+            needs,
         } => {
             let running = busy == Some(action);
+            let missing: Vec<String> =
+                crate::unmet(ui.ctx(), needs).into_iter().cloned().collect();
+            let offered = !missing.is_empty();
             // Module buttons use the shared animated widgets, so a module's UI
             // animates just like the host's chrome.
             let draw = |ui: &mut egui::Ui| {
@@ -1089,8 +1139,15 @@ pub fn render_widget(
                     if !icon.is_empty() {
                         // The label becomes the tooltip: an icon with no name
                         // is a guess, and this one deletes things.
-                        return icon_button(ui, icon, matches!(style, ButtonStyle::Danger))
-                            .on_hover_text(text);
+                        let resp = icon_button(ui, icon, matches!(style, ButtonStyle::Danger));
+                        if offered {
+                            offer_halo(ui, resp.rect);
+                        }
+                        return resp.on_hover_text(text);
+                    }
+                    if offered {
+                        return offer_button(ui, text, egui::Vec2::ZERO)
+                            .on_hover_text(tr("optional.hint"));
                     }
                     match style {
                         ButtonStyle::Primary => primary_button(ui, text, egui::Vec2::ZERO),
@@ -1123,6 +1180,7 @@ pub fn render_widget(
                     open_in_tab: *open_in_tab,
                     dismiss: *dismiss,
                     confirm: confirm.clone(),
+                    needs: missing,
                 });
             }
         }
@@ -1212,11 +1270,20 @@ pub fn render_widget(
                 if let Some(at) = children.iter().position(|c| matches!(c, Widget::Spacer)) {
                     let (head, tail) = children.split_at(at);
                     render_widgets(ui, head, inputs, busy, clicked);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for c in tail[1..].iter().rev() {
-                            render_widget(ui, c, inputs, busy, clicked);
-                        }
-                    });
+                    // The rest of the width and none of the height. Asked for
+                    // with `with_layout`, the tail was handed all the height
+                    // left below the row and centred in it: in a pop-up, which
+                    // has a screenful to spare, each such row came out a
+                    // screen tall with its button halfway down.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 0.0),
+                        egui::Layout::right_to_left(egui::Align::Min),
+                        |ui| {
+                            for c in tail[1..].iter().rev() {
+                                render_widget(ui, c, inputs, busy, clicked);
+                            }
+                        },
+                    );
                     return;
                 }
                 // Path and text fields ask for all the width there is, so one

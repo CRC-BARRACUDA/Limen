@@ -3,7 +3,7 @@
 The runtime module is host-injected; this stub just describes its API. Point your
 editor at this directory (e.g. add `<Limen>/sdk/python` to your analysis paths).
 """
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 __all__ = [
     "Module", "Host",
@@ -60,7 +60,14 @@ class Select(Widget):
 
 class Checkbox(Widget):
     """An on/off checkbox keyed by `id`; boolean state returned in the params."""
-    def __init__(self, id: str, label: str = ..., default: bool = ...) -> None: ...
+    def __init__(
+        self,
+        id: str,
+        label: str = ...,
+        default: bool = ...,
+        on_change: Optional[str] = ...,
+        args: Optional[Dict[str, Any]] = ...,
+    ) -> None: ...
 
 class Button(Widget):
     """A button. `calls` names a method on THIS module (SDK fills the capability);
@@ -76,6 +83,7 @@ class Button(Widget):
         enabled: bool = ...,
         args: Optional[Dict[str, Any]] = ...,
         open_in_tab: bool = ...,
+        needs: Union[str, List[str], None] = ...,
     ) -> None: ...
 
 class Separator(Widget):

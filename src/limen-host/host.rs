@@ -27,7 +27,8 @@ pub(crate) use crate::supervisor::*;
 pub struct Host {
     broker: Arc<Broker>,
     order: Vec<ModuleSpec>,
-    connections: Vec<Arc<dyn Module>>,
+    /// What is running, by module name, in the order it was started.
+    connections: Vec<(String, Arc<dyn Module>)>,
     logger: Logger,
     /// Runtimes that were needed but unavailable, so a module was skipped.
     missing_runtimes: Vec<crate::runtimes::Runtime>,
@@ -40,39 +41,7 @@ impl Host {
     /// Load module manifests from the given directories and resolve their
     /// startup order. Does not spawn anything yet — call [`Host::start`].
     pub fn load(dirs: &[PathBuf]) -> Result<Self> {
-        let mut specs = Vec::with_capacity(dirs.len());
-        let mut seen_names = std::collections::HashSet::new();
-        let mut unreadable: HashMap<String, String> = HashMap::new();
-        for dir in dirs {
-            let spec = match ModuleSpec::from_manifest_dir(dir) {
-                Ok(spec) => spec,
-                Err(e) => {
-                    // The manifest itself is unreadable, so there is no name to
-                    // file this under but the folder's. Recorded rather than
-                    // returned: one bad folder used to mean no app at all.
-                    let name = dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| dir.display().to_string());
-                    unreadable.insert(name, format!("{e:#}"));
-                    continue;
-                }
-            };
-            // A module that named the platforms it runs on, on one it did not
-            // name: dropped here, before it is anything. Not recorded as a
-            // failure — it has not failed, it is simply not for this machine —
-            // and a card in the module manager for something that can never run
-            // is noise the user has no way to act on.
-            if !spec.runs_here() {
-                continue;
-            }
-            // The same module can appear in several search dirs (e.g. the portable
-            // base and a local ./modules). Keep the first; skip re-discoveries so
-            // it isn't mistaken for a duplicate-capability conflict.
-            if seen_names.insert(spec.name.clone()) {
-                specs.push(spec);
-            }
-        }
+        let (specs, unreadable) = discover(dirs);
         let (order, mut failed) = resolve_order(&specs);
         failed.extend(unreadable);
         Ok(Self {
@@ -103,6 +72,12 @@ impl Host {
         &self.failed
     }
 
+    /// Every capability a running module provides, sorted. A module that is
+    /// installed but did not start provides nothing, and is not here.
+    pub fn capabilities(&self) -> Vec<String> {
+        self.broker.capabilities()
+    }
+
     /// Runtimes used by loaded scripted modules that are **not yet bundled** under
     /// `<base>/runtimes/`. Installing these makes the app self-contained (portable)
     /// so it no longer depends on a system interpreter — even when one is present.
@@ -120,9 +95,8 @@ impl Host {
         out
     }
 
-    /// Spawn every module in dependency order, register its capabilities, and
-    /// `initialize` it.
-    pub fn start(&mut self) -> Result<()> {
+    /// The log sink, and the handler modules reach the host through.
+    fn wiring(&self) -> Result<(SdkPaths, Arc<IncomingHandler>, Logger)> {
         // Make the embedded language SDKs available on disk so scripted modules
         // can `import limen_sdk` (etc.) without vendoring anything.
         let sdk = install_sdks()?;
@@ -135,6 +109,13 @@ impl Host {
                 host_handler(&broker, &logger, method, params)
             })
         };
+        Ok((sdk, handler, logger))
+    }
+
+    /// Spawn every module in dependency order, register its capabilities, and
+    /// `initialize` it.
+    pub fn start(&mut self) -> Result<()> {
+        let (sdk, handler, logger) = self.wiring()?;
 
         self.missing_runtimes.clear();
         // Note: `self.failed` is NOT cleared — `load` already recorded modules
@@ -157,6 +138,134 @@ impl Host {
         Ok(())
     }
 
+    fn is_running(&self, name: &str) -> bool {
+        self.connections.iter().any(|(n, _)| n == name)
+    }
+
+    /// Stop one running module and take it out of the broker.
+    fn stop_one(&mut self, name: &str) {
+        let Some(at) = self.connections.iter().position(|(n, _)| n == name) else {
+            return;
+        };
+        let (_, conn) = self.connections.remove(at);
+        conn.shutdown();
+        self.broker.unregister(&conn);
+        (self.logger)(&format!("[host] stopped {name}"));
+    }
+
+    /// Look at the module directories again and start what is not running —
+    /// **without touching what is**.
+    ///
+    /// [`Host::load`] and [`Host::start`] on a fresh host restart every module,
+    /// and a restarted module has forgotten everything: the scan it finished,
+    /// the host it had open. That is the wrong price for adding one module to
+    /// a session in progress, so here the running ones are left exactly as they
+    /// are. Only the modules named in `restart` are stopped and started again
+    /// from what is on disk now — an update has to be, to run the new code.
+    ///
+    /// A module that is running keeps its capabilities: one found now that
+    /// claims the same capability is the one that is refused.
+    pub fn refresh(&mut self, dirs: &[PathBuf], restart: &[String]) -> Result<()> {
+        let (found, unreadable) = discover(dirs);
+
+        // What is running, first and in its order; then what is not.
+        let mut specs: Vec<ModuleSpec> = Vec::new();
+        for spec in &self.order {
+            if !self.is_running(&spec.name) {
+                continue;
+            }
+            if restart.contains(&spec.name) {
+                // The copy on disk is what will run. Gone from disk: dropped.
+                if let Some(fresh) = found.iter().find(|f| f.name == spec.name) {
+                    specs.push(fresh.clone());
+                }
+            } else {
+                specs.push(spec.clone());
+            }
+        }
+        for spec in found {
+            if !specs.iter().any(|s| s.name == spec.name) {
+                specs.push(spec);
+            }
+        }
+
+        let (order, mut failed) = resolve_order(&specs);
+        failed.extend(unreadable);
+
+        // Stop what was asked to restart — and anything running that no longer
+        // resolves, such as a module whose provider was updated out from under
+        // the version it requires. Running on with a provider it was refused
+        // would be the one state nothing describes.
+        let stop: Vec<String> = self
+            .connections
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| restart.contains(n) || failed.contains_key(n))
+            .collect();
+        for name in stop.iter().rev() {
+            self.stop_one(name);
+        }
+
+        self.order = order;
+        self.failed = failed;
+        self.missing_runtimes.clear();
+
+        let (sdk, handler, logger) = self.wiring()?;
+        let order = self.order.clone();
+        for spec in &order {
+            if self.failed.contains_key(&spec.name) || self.is_running(&spec.name) {
+                continue;
+            }
+            if let Err(e) = self.start_one(spec, &sdk, &handler, &logger) {
+                let msg = format!("{e:#}");
+                logger(&format!("[host] {} failed to start: {msg}", spec.name));
+                self.failed.insert(spec.name.clone(), msg);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Read the manifests in `dirs` into specs: the ones that run on this machine,
+/// each once. What could not be read is returned beside them, by folder name.
+fn discover(dirs: &[PathBuf]) -> (Vec<ModuleSpec>, HashMap<String, String>) {
+    let mut specs = Vec::with_capacity(dirs.len());
+    let mut seen_names = std::collections::HashSet::new();
+    let mut unreadable: HashMap<String, String> = HashMap::new();
+    for dir in dirs {
+        let spec = match ModuleSpec::from_manifest_dir(dir) {
+            Ok(spec) => spec,
+            Err(e) => {
+                // The manifest itself is unreadable, so there is no name to
+                // file this under but the folder's. Recorded rather than
+                // returned: one bad folder used to mean no app at all.
+                let name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dir.display().to_string());
+                unreadable.insert(name, format!("{e:#}"));
+                continue;
+            }
+        };
+        // A module that named the platforms it runs on, on one it did not
+        // name: dropped here, before it is anything. Not recorded as a
+        // failure — it has not failed, it is simply not for this machine —
+        // and a card in the module manager for something that can never run
+        // is noise the user has no way to act on.
+        if !spec.runs_here() {
+            continue;
+        }
+        // The same module can appear in several search dirs (e.g. the portable
+        // base and a local ./modules). Keep the first; skip re-discoveries so
+        // it isn't mistaken for a duplicate-capability conflict.
+        if seen_names.insert(spec.name.clone()) {
+            specs.push(spec);
+        }
+    }
+    (specs, unreadable)
+}
+
+impl Host {
     /// Start a single module: spawn/load, `initialize`, then register it. A
     /// missing interpreter is a non-fatal skip (recorded in `missing_runtimes`);
     /// any other failure returns an error the caller records in `failed`, so one
@@ -287,7 +396,7 @@ impl Host {
             "[host] started {} v{} caps={:?} -> {info}",
             spec.name, spec.version, spec.capabilities
         ));
-        self.connections.push(conn);
+        self.connections.push((spec.name.clone(), conn));
         Ok(())
     }
 
@@ -325,7 +434,7 @@ impl Host {
         // the window is not a reason to leave a root process chewing through a
         // disk with nothing left to report to.
         stop_all_elevations(&self.logger);
-        for conn in self.connections.iter().rev() {
+        for (_, conn) in self.connections.iter().rev() {
             conn.shutdown();
         }
         self.connections.clear();

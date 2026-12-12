@@ -63,6 +63,10 @@ function Button(text, opts = {}) {
     // `danger` is the red one, for an action that destroys something.
     style: opts.danger ? "danger" : (opts.primary ? "primary" : "default"),
     action: { capability: opts.capability || _currentCapability, method: opts.method || opts.calls },
+    // Optional capabilities the button cannot work without. While one is not
+    // loaded the host draws the button as an offer and, when it is pressed,
+    // asks to install the module from `[optional.dependencies]` first.
+    needs: [].concat(opts.needs || []),
   }) };
 }
 function Separator() {
