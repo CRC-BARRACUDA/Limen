@@ -122,6 +122,11 @@ fn main() -> eframe::Result<()> {
         // frame is painted (avoiding the dark/inactive flash of an empty window),
         // then maximizes once the splash ends.
         .with_visible(false)
+        // The name the desktop knows the window by. A dock groups a running
+        // window under its launcher, and takes its icon from there, by matching
+        // this to the launcher's file name (`limen.desktop`). With no name the
+        // window is nobody's: it gets a stock icon of its own beside the pin.
+        .with_app_id("limen")
         .with_title("Limen");
     // The window/taskbar/Alt-Tab icon while the app is running (the embedded
     // .exe icon only covers the file itself). Decoding is best-effort.

@@ -187,7 +187,14 @@ pub(crate) fn modules_page(
                     inactive.get(&m.name),
                     git_installed.contains(&m.name),
                     git_meta.get(&m.name),
-                    available_updates.get(&m.name).map(String::as_str),
+                    // Asked again against the version installed now. The list
+                    // is filled by background checks that may land out of
+                    // order: one begun before an update can answer after it,
+                    // and name the version just installed as the newer one.
+                    available_updates
+                        .get(&m.name)
+                        .map(String::as_str)
+                        .filter(|latest| limen_core::is_newer(latest, &m.version)),
                     installing,
                     installing_runtime,
                     open,
@@ -301,7 +308,34 @@ pub(crate) fn module_card(
             // Stretch the box to the full available width.
             ui.set_min_width(ui.available_width());
             ui.horizontal_top(|ui| {
-                let right_w = 112.0;
+                // Resolve each label once so the width measurement and the
+                // buttons use exactly the same (localized) text.
+                let open_lbl = i18n::t("modules.open");
+                let panic_lbl = i18n::t("module.show_panic");
+                let remove_lbl = i18n::t("modules.remove");
+                let github_lbl = i18n::t("modules.github");
+                let update_lbl = (from_git && latest.is_some()).then(|| match latest {
+                    Some(v) => format!("{} {v}", i18n::t("modules.update")),
+                    None => i18n::t("modules.update"),
+                });
+                let mut labels: Vec<&str> = vec![if inactive.is_some() {
+                    panic_lbl.as_str()
+                } else {
+                    open_lbl.as_str()
+                }];
+                if let Some(u) = &update_lbl {
+                    labels.push(u);
+                }
+                labels.push(&remove_lbl);
+                if from_git && m.repo.is_some() {
+                    labels.push(&github_lbl);
+                }
+                // Every action button is as wide as the widest label on this
+                // card, and the column is as wide as its buttons. The text
+                // beside it gets what is left: measured the other way round, a
+                // long label ("Update 0.2.0") grew the buttons over the text.
+                let bw = button_size(ui, &labels);
+                let right_w = bw.x.max(112.0);
                 let spacing = ui.spacing().item_spacing.x;
                 let left_w = (ui.available_width() - right_w - spacing).max(200.0);
 
@@ -436,44 +470,6 @@ pub(crate) fn module_card(
                     egui::vec2(right_w, 0.0),
                     egui::Layout::top_down(egui::Align::Max),
                     |ui| {
-                        // Size every action button to the widest label shown on
-                        // this card, so the column is one uniform width. `+ 40`
-                        // covers the button padding (the larger, primary, one) so
-                        // both outline and primary buttons land at the same width.
-                        let btn_font = egui::TextStyle::Button.resolve(ui.style());
-                        // Resolve each label once so the width measurement and the
-                        // buttons use exactly the same (localized) text.
-                        let open_lbl = i18n::t("modules.open");
-                        let remove_lbl = i18n::t("modules.remove");
-                        let github_lbl = i18n::t("modules.github");
-                        let update_lbl = (from_git && latest.is_some()).then(|| match latest {
-                            Some(v) => format!("{} {v}", i18n::t("modules.update")),
-                            None => i18n::t("modules.update"),
-                        });
-
-                        let mut labels: Vec<&str> = vec![open_lbl.as_str()];
-                        if let Some(u) = &update_lbl {
-                            labels.push(u);
-                        }
-                        labels.push(&remove_lbl);
-                        if from_git && m.repo.is_some() {
-                            labels.push(&github_lbl);
-                        }
-                        let max_text = labels
-                            .iter()
-                            .map(|l| {
-                                ui.fonts(|f| {
-                                    f.layout_no_wrap(
-                                        l.to_uppercase(),
-                                        btn_font.clone(),
-                                        egui::Color32::WHITE,
-                                    )
-                                    .size()
-                                    .x
-                                })
-                            })
-                            .fold(0.0_f32, f32::max);
-                        let bw = egui::vec2(max_text + 40.0, ui.spacing().interact_size.y);
                         if this_busy {
                             // Mid-update: spinner in place of the action buttons.
                             ui.allocate_ui_with_layout(
@@ -493,7 +489,7 @@ pub(crate) fn module_card(
                         if inactive.is_some() {
                             // There is no screen behind Open — the module is not
                             // running. The one thing left to do is read why.
-                            if ui::outline_button(ui, &i18n::t("module.show_panic"), bw).clicked() {
+                            if ui::outline_button(ui, &panic_lbl, bw).clicked() {
                                 *check_panic = Some(m.name.clone());
                             }
                         } else {
@@ -549,6 +545,24 @@ pub(crate) fn module_card(
         });
 }
 
+/// The size every action button on a card takes: the widest of its labels, as
+/// the buttons draw them (upper case), plus the padding of the larger, primary,
+/// button — so outline and primary buttons land at one width.
+fn button_size(ui: &egui::Ui, labels: &[&str]) -> egui::Vec2 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widest = labels
+        .iter()
+        .map(|l| {
+            ui.fonts(|f| {
+                f.layout_no_wrap(l.to_uppercase(), font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+        })
+        .fold(0.0_f32, f32::max);
+    egui::vec2(widest + 40.0, ui.spacing().interact_size.y)
+}
+
 /// An "available in the org, not installed" card, with an Install action.
 pub(crate) fn available_card(
     ui: &mut egui::Ui,
@@ -569,7 +583,12 @@ pub(crate) fn available_card(
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_top(|ui| {
-                let right_w = 112.0;
+                // The column is as wide as its buttons (Install / GitHub); the
+                // text beside it gets what is left.
+                let install_lbl = i18n::t("modules.install");
+                let github_lbl = i18n::t("modules.github");
+                let bw = button_size(ui, &[&install_lbl, &github_lbl]);
+                let right_w = bw.x.max(112.0);
                 let spacing = ui.spacing().item_spacing.x;
                 let left_w = (ui.available_width() - right_w - spacing).max(200.0);
 
@@ -642,25 +661,6 @@ pub(crate) fn available_card(
                     egui::vec2(right_w, 0.0),
                     egui::Layout::top_down(egui::Align::Max),
                     |ui| {
-                        // Uniform button width = the widest label (Install / GitHub).
-                        let btn_font = egui::TextStyle::Button.resolve(ui.style());
-                        let install_lbl = i18n::t("modules.install");
-                        let github_lbl = i18n::t("modules.github");
-                        let max_text = [&install_lbl, &github_lbl]
-                            .iter()
-                            .map(|l| {
-                                ui.fonts(|f| {
-                                    f.layout_no_wrap(
-                                        l.to_uppercase(),
-                                        btn_font.clone(),
-                                        egui::Color32::WHITE,
-                                    )
-                                    .size()
-                                    .x
-                                })
-                            })
-                            .fold(0.0_f32, f32::max);
-                        let bw = egui::vec2(max_text + 40.0, ui.spacing().interact_size.y);
                         if this_installing {
                             // This module is downloading — spinner + label.
                             ui.allocate_ui_with_layout(

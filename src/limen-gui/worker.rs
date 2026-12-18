@@ -328,6 +328,9 @@ fn update_check_refs(snap: &ModuleSnapshot) -> Vec<(String, String, String)> {
 /// version and report which have an update available.
 fn spawn_update_check(refs: Vec<(String, String, String)>, evt_tx: Sender<Event>) {
     if refs.is_empty() {
+        // Nothing left to check is an answer too: without it the last list
+        // stays, and a module no longer installed from git keeps its update.
+        let _ = evt_tx.send(Event::ModuleUpdates(HashMap::new()));
         return;
     }
     thread::spawn(move || {
