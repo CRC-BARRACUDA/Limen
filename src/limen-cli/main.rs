@@ -111,6 +111,13 @@ enum Command {
     Demo,
 }
 
+/// Tell the registry where the website is — the first source of modules —
+/// or that it is turned off in the settings. Settings that cannot be read
+/// are the defaults: it is on.
+fn ask_the_website_first() {
+    limen_registry::set_website(Config::load().unwrap_or_default().website_api());
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let dirs = resolve_search_dirs(&cli)?;
@@ -151,6 +158,7 @@ fn main() -> Result<()> {
             engine.shutdown();
         }
         Command::Add { reference, allow_unsigned } => {
+            ask_the_website_first();
             let reg = Registry::new(paths::home()).accept_unsigned(*allow_unsigned);
             let report = reg.add(reference).map_err(explain_unsigned).context("installing module")?;
             println!(
@@ -184,6 +192,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Update { name, allow_unsigned } => {
+            ask_the_website_first();
             let reg = Registry::new(paths::home()).accept_unsigned(*allow_unsigned);
             let report = reg.update(name.as_deref()).map_err(explain_unsigned)?;
             println!("updated {} module(s)", report.installed.len());

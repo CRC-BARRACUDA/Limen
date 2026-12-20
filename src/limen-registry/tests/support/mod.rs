@@ -35,6 +35,10 @@ impl Reply {
     }
 }
 
+/// A native module's library as the website publishes it: its file name,
+/// its bytes, and its signature when it has one.
+pub type Library<'a> = (&'a str, Vec<u8>, Option<Vec<u8>>);
+
 #[derive(Default)]
 pub struct Fake {
     pub base: String,
@@ -123,6 +127,59 @@ impl Fake {
         self.asked.lock().unwrap().iter().filter(|(p, _)| p.contains(slug)).map(|(_, h)| h.clone()).collect()
     }
 
+    /// The website's catalogue lists these: name, repository, newest version.
+    pub fn catalogue(&self, modules: &[(&str, &str, &str)]) {
+        let entries: Vec<String> = modules
+            .iter()
+            .map(|(name, repo, version)| {
+                format!(r#"{{"name":"{name}","repo":"{repo}","version":"{version}","language":"python"}}"#)
+            })
+            .collect();
+        self.put("/site/api/v1/modules", 200, format!(r#"{{"modules":[{}]}}"#, entries.join(",")));
+    }
+
+    /// The website publishes `version` of module `name`: the tree in `dir`
+    /// as its source, `signature` over its statement, and `libraries` — file
+    /// name, bytes, signature — for this machine. It is also the latest.
+    pub fn publish(
+        &self,
+        name: &str,
+        repo: &str,
+        version: &str,
+        dir: &Path,
+        signature: Option<&[u8]>,
+        libraries: &[Library],
+    ) {
+        let at = format!("/site/api/v1/modules/{name}/versions/{version}");
+        let source = archive(&format!("{name}-{version}"), dir);
+        let signed = |s: Option<&[u8]>| s.map(|s| format!(r#""{}""#, base64(s))).unwrap_or("null".into());
+        let assets: Vec<String> = libraries
+            .iter()
+            .map(|(filename, bytes, sig)| {
+                self.put(&format!("{at}/assets/{filename}"), 200, bytes.clone());
+                format!(
+                    r#"{{"os":"{}","arch":"{}","filename":"{filename}","size":{},"sha256":"{}","signature":{}}}"#,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    bytes.len(),
+                    sha256(bytes),
+                    signed(sig.as_deref())
+                )
+            })
+            .collect();
+        let document = format!(
+            r#"{{"name":"{name}","repo":"{repo}","version":"{version}","commit":"0123456789abcdef",
+                "signature":{},"source":{{"size":{},"sha256":"{}"}},"assets":[{}]}}"#,
+            signed(signature),
+            source.len(),
+            sha256(&source),
+            assets.join(",")
+        );
+        self.put(&format!("{at}/source"), 200, source);
+        self.put(&at, 200, document.clone());
+        self.put(&format!("/site/api/v1/modules/{name}/versions/latest"), 200, document);
+    }
+
     /// The website's API root on this server: one corner of it a test, so
     /// that tests do not answer each other's questions. The registry asks
     /// one website at a time, so [`site`] is held while a test uses it.
@@ -186,20 +243,45 @@ pub fn site() -> (std::sync::MutexGuard<'static, ()>, &'static Fake) {
 
 /// `dir` as GitHub archives a commit: one top directory, `owner-repo-<sha>`.
 fn tarball(slug: &str, dir: &Path) -> Vec<u8> {
+    archive(&format!("{}-abc1234def", slug.replace('/', "-")), dir)
+}
+
+/// `dir` as a `.tar.gz` with one top directory, `top`.
+pub fn archive(top: &str, dir: &Path) -> Vec<u8> {
     let work = tmp("tar");
-    let top = format!("{}-abc1234def", slug.replace('/', "-"));
-    copy(dir, &work.join(&top));
+    copy(dir, &work.join(top));
     let out = std::process::Command::new("tar")
         .arg("-czf")
         .arg("-")
         .arg("-C")
         .arg(&work)
-        .arg(&top)
+        .arg(top)
         .output()
         .unwrap();
     assert!(out.status.success());
     let _ = std::fs::remove_dir_all(&work);
     out.stdout
+}
+
+pub fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().fold(0u32, |n, b| (n << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 fn copy(from: &Path, to: &Path) {

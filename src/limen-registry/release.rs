@@ -237,42 +237,59 @@ pub(crate) fn fetch_native_asset(
         )
     })?;
 
-    let filename = native_lib_filename(entry);
-    let dest = dest_dir.join(&filename);
     let signature = match crate::signing::asset_signature(&assets, name) {
         Some(url) => Some(crate::signing::fetch(url).ok_or_else(|| anyhow::anyhow!("downloading the signature of {name} failed"))?),
         None => None,
     };
-    let judge = |file: &Path| -> Result<limen_sign::Verdict> {
-        let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-        Ok(keys.verify(&bytes, signature.as_deref()))
-    };
+    let staged = native_staging(dest_dir);
+    crate::http::download(url, &staged)?;
+    place_native(&staged, name, entry, dest_dir, signature.as_deref(), keys)
+}
 
+/// Where a native module's release file is downloaded to, inside the module's
+/// own directory, before [`place_native`] puts it in place.
+pub(crate) fn native_staging(dest_dir: &Path) -> std::path::PathBuf {
+    let staged = dest_dir.join(".native-download");
+    let _ = std::fs::remove_file(&staged);
+    staged
+}
+
+/// Put a native module's downloaded release file — `staged`, published as
+/// `name` — in place in `dest_dir`, named as the host expects: the library
+/// itself, or the library out of an archive. It is checked against
+/// `signature` as it came, before anything is unpacked from it; one that is
+/// refused is removed and nothing is put in place. The same for a file from
+/// GitHub and one from the website.
+pub(crate) fn place_native(
+    staged: &Path,
+    name: &str,
+    entry: &str,
+    dest_dir: &Path,
+    signature: Option<&[u8]>,
+    keys: &limen_sign::Keyring,
+) -> Result<(String, limen_sign::Verdict)> {
+    let filename = native_lib_filename(entry);
+    let dest = dest_dir.join(&filename);
+    let bytes = std::fs::read(staged).with_context(|| format!("reading {}", staged.display()))?;
+    let verdict = keys.verify(&bytes, signature);
+    drop(bytes);
+    if verdict.refuses() {
+        // Not unpacked, not kept.
+        let _ = std::fs::remove_file(staged);
+        return Ok((name.to_string(), verdict));
+    }
     if is_archive(&name.to_lowercase()) {
-        // Download the archive, extract, and move the library into place.
-        let staged = dest_dir.join(".native-download");
-        let _ = std::fs::remove_file(&staged);
-        crate::http::download(url, &staged)?;
-        let verdict = judge(&staged)?;
-        if verdict.refuses() {
-            // Not unpacked at all.
-            let _ = std::fs::remove_file(&staged);
-            return Ok((name.clone(), verdict));
-        }
-        let lib = extract_lib(&staged, name, dest_dir).inspect_err(|_| {
-            let _ = std::fs::remove_file(&staged);
+        let lib = extract_lib(staged, name, dest_dir).inspect_err(|_| {
+            let _ = std::fs::remove_file(staged);
         })?;
         let _ = std::fs::remove_file(&dest);
         std::fs::rename(&lib, &dest).context("installing extracted native library")?;
-        let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(staged);
         let _ = std::fs::remove_dir_all(dest_dir.join(".native-extract"));
         Ok((format!("{name} → {filename} (extracted)"), verdict))
     } else {
-        crate::http::download(url, &dest)?;
-        let verdict = judge(&dest)?;
-        if verdict.refuses() {
-            let _ = std::fs::remove_file(&dest);
-        }
+        let _ = std::fs::remove_file(&dest);
+        std::fs::rename(staged, &dest).context("installing the native library")?;
         Ok((format!("{name} → {filename}"), verdict))
     }
 }

@@ -209,9 +209,7 @@ fn fetch_tarball(slug: &str, version: Option<&str>, dest: &Path) -> Result<GitMe
         .with_context(|| format!("creating {}", parent.display()))?;
     let name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("module");
     let tarball = parent.join(format!(".{name}.download.tar.gz"));
-    let staging = parent.join(format!(".{name}.staging"));
     let _ = std::fs::remove_file(&tarball);
-    let _ = std::fs::remove_dir_all(&staging);
 
     // The API `tarball` endpoint 302-redirects to codeload; `-L` follows it.
     let url = match version {
@@ -221,18 +219,38 @@ fn fetch_tarball(slug: &str, version: Option<&str>, dest: &Path) -> Result<GitMe
     // Through the shared client, so a private repository's tarball is reachable
     // with a token set — this call used to send none.
     crate::http::download(&url, &tarball)?;
+    let top = unpack_archive(&tarball, dest)?;
+    // `owner-repo-<sha>` → the trailing segment is the abbreviated commit.
+    let commit = top.rsplit('-').next().map(|s| s.chars().take(7).collect::<String>()).unwrap_or_default();
 
+    let branch = match version {
+        Some(v) => v.to_string(),
+        None => default_branch(slug).unwrap_or_default(),
+    };
+    Ok(GitMeta { branch, commit })
+}
+
+/// Unpack a module's source archive — a `.tar.gz` holding one top directory —
+/// so that the directory's contents become `dest` (which must not exist yet).
+/// The archive is removed whether or not it could be read. Returns the top
+/// directory's name: GitHub's is `owner-repo-<sha>`, the website's
+/// `<name>-<version>`.
+pub(crate) fn unpack_archive(tarball: &Path, dest: &Path) -> Result<String> {
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("module");
+    let staging = parent.join(format!(".{name}.staging"));
+    let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)
         .with_context(|| format!("creating {}", staging.display()))?;
     let status = Command::new("tar")
         .arg("-xzf")
-        .arg(&tarball)
+        .arg(tarball)
         .arg("-C")
         .arg(&staging)
         .no_console()
         .status()
         .context("running tar (is it installed and on PATH?)");
-    let _ = std::fs::remove_file(&tarball);
+    let _ = std::fs::remove_file(tarball);
     let status = status?;
     if !status.success() {
         let _ = std::fs::remove_dir_all(&staging);
@@ -243,13 +261,7 @@ fn fetch_tarball(slug: &str, version: Option<&str>, dest: &Path) -> Result<GitMe
         let _ = std::fs::remove_dir_all(&staging);
         "module tarball had no top-level directory".to_string()
     })?;
-    // `owner-repo-<sha>` → the trailing segment is the abbreviated commit.
-    let commit = top
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|s| s.rsplit('-').next())
-        .map(|s| s.chars().take(7).collect::<String>())
-        .unwrap_or_default();
+    let top_name = top.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
 
     // Move the extracted tree to `dest` (rename within the same dir is cheap;
     // fall back to a copy if that ever crosses a filesystem boundary).
@@ -258,12 +270,7 @@ fn fetch_tarball(slug: &str, version: Option<&str>, dest: &Path) -> Result<GitMe
             .with_context(|| format!("installing module into {}", dest.display()))?;
     }
     let _ = std::fs::remove_dir_all(&staging);
-
-    let branch = match version {
-        Some(v) => v.to_string(),
-        None => default_branch(slug).unwrap_or_default(),
-    };
-    Ok(GitMeta { branch, commit })
+    Ok(top_name)
 }
 
 /// The single directory directly inside `dir` (a GitHub tarball's one root).
