@@ -179,6 +179,8 @@ pub fn site() -> (std::sync::MutexGuard<'static, ()>, &'static Fake) {
     let held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let fake = github();
     limen_registry::set_website(Some(fake.site_api()));
+    limen_registry::choice::forget();
+    limen_registry::choice::set_stay(limen_registry::choice::STAY);
     (held, fake)
 }
 

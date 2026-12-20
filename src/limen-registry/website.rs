@@ -29,7 +29,13 @@ static WEBSITE: RwLock<Option<String>> = RwLock::new(None);
 /// to be asked. Until this is called it is not.
 pub fn set_website(api: Option<String>) {
     let api = api.map(|a| a.trim().trim_end_matches('/').to_string()).filter(|a| !a.is_empty());
-    *WEBSITE.write().unwrap() = api;
+    let mut current = WEBSITE.write().unwrap();
+    if *current != api {
+        *current = api;
+        drop(current);
+        // Another website is not the one that was left.
+        crate::choice::forget();
+    }
 }
 
 /// The website's API root, when there is a website to ask.

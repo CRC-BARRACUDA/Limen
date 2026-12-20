@@ -5,6 +5,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use limen_registry::choice::{self, Source, Tried};
 use limen_registry::website::{self, Wait, WebError};
 use support::{site, tmp, Reply};
 
@@ -176,4 +177,63 @@ fn a_version_is_the_one_asked_for_and_its_files_come_from_the_website_itself() {
     assert!(matches!(website::asset(&sly, &sly.assets[0], &dir.join("sly")), Err(WebError::Missing { .. })));
     // Nor a module's name that is one.
     assert!(matches!(website::module("../limen", Wait::Yes), Err(WebError::Missing { .. })));
+}
+
+#[test]
+fn github_is_the_source_only_while_the_website_cannot_be_asked() {
+    let (_held, web) = site();
+    let ok = r#"{"name":"m","repo":"CRC-BARRACUDA/limen-m","latest":"1.0.0","versions":[]}"#;
+    let path = format!("{P}/modules/m");
+    web.put(&path, 200, ok);
+    assert_eq!(choice::source(), Source::NotAskedYet);
+
+    // Up: it answers, and it is the source.
+    assert!(matches!(choice::ask(|| website::module("m", Wait::Yes)), Tried::Website(m) if m.name == "m"));
+    assert_eq!(choice::source(), Source::Website);
+
+    // Its refusals are answers: GitHub is not the next stop, and it is not left.
+    web.say(&format!("{P}/modules/gone"), vec![missing("module_not_found")]);
+    assert!(matches!(
+        choice::ask(|| website::module("gone", Wait::Yes)),
+        Tried::Refused(WebError::Missing { .. })
+    ));
+    web.say(&format!("{P}/modules/busy"), vec![Reply::new(429, "{}")]);
+    assert_eq!(choice::ask(|| website::module("busy", Wait::Yes)), Tried::Refused(WebError::Busy));
+    assert_eq!(choice::source(), Source::Website);
+
+    // Down: GitHub — and for the time after, without the website being asked.
+    choice::set_stay(Duration::from_millis(600));
+    web.say(&path, vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
+    assert!(matches!(choice::ask(|| website::module("m", Wait::Yes)), Tried::GitHub { .. }));
+    let asked = web.asked(&path).len();
+    web.put(&path, 200, ok);
+    let mut ran = false;
+    let tried = choice::ask(|| {
+        ran = true;
+        website::module("m", Wait::Yes)
+    });
+    assert!(matches!(&tried, Tried::GitHub { why } if why.contains("registry_unavailable")), "{tried:?}");
+    assert!(!ran, "not asked at all while GitHub is the source");
+    assert_eq!(web.asked(&path).len(), asked);
+    assert!(matches!(choice::source(), Source::GitHub { again_in, .. } if again_in <= Duration::from_millis(600)));
+
+    // The time over: asked again, and it is back.
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(matches!(choice::ask(|| website::module("m", Wait::Yes)), Tried::Website(_)));
+    assert_eq!(choice::source(), Source::Website);
+
+    // Left again — and pointed at another address, that is forgotten: the
+    // new one has not failed anybody.
+    web.say(&path, vec![Reply::new(500, "")]);
+    choice::set_stay(Duration::from_secs(300));
+    assert!(matches!(choice::ask(|| website::module("m", Wait::Yes)), Tried::GitHub { .. }));
+    limen_registry::set_website(Some(format!("{}/", web.site_api())));
+    assert!(matches!(choice::source(), Source::GitHub { .. }), "the same address, spelled with a slash");
+    limen_registry::set_website(Some(format!("{}/site2/api/v1", web.base)));
+    assert_eq!(choice::source(), Source::NotAskedYet);
+
+    // Turned off: GitHub only, and the question is never put.
+    limen_registry::set_website(None);
+    assert_eq!(choice::source(), Source::GitHubOnly);
+    assert!(matches!(choice::ask(|| -> Result<(), WebError> { panic!("asked") }), Tried::GitHub { .. }));
 }

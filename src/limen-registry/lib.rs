@@ -17,6 +17,8 @@
 //! the user accepts it. Every installed module's SHA-256 digest is locked as
 //! well, so a change made after the install is detectable.
 
+#[doc(hidden)]
+pub mod choice;
 mod github;
 mod http;
 mod lockfile;
@@ -46,5 +48,6 @@ pub use registry::{
 pub use signing::{statement, NameTaken, UnsignedModule, UnsignedModules, SIGNATURE_ASSETS};
 pub use source::{same_repository, SourceSpec};
 pub use trust::TrustStore;
+pub use choice::Source as RegistrySource;
 pub use util::digest_dir;
 pub use website::set_website;
