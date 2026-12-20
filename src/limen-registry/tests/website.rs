@@ -237,3 +237,49 @@ fn github_is_the_source_only_while_the_website_cannot_be_asked() {
     assert_eq!(choice::source(), Source::GitHubOnly);
     assert!(matches!(choice::ask(|| -> Result<(), WebError> { panic!("asked") }), Tried::GitHub { .. }));
 }
+
+#[test]
+fn the_module_list_is_the_catalogue_as_this_machine_can_use_it() {
+    let (_held, web) = site();
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let other_os = if os == "windows" { "linux" } else { "windows" };
+    let entry = |name: &str, rest: &str| {
+        format!(r#"{{"name":"{name}","repo":"CRC-BARRACUDA/limen-{name}","version":"1.2.0",{rest}}}"#)
+    };
+    let body = format!(
+        r#"{{"modules":[{},{},{},{},{}]}}"#,
+        entry("zeta", r#""language":"python","tags":["t"],"capabilities":["z.run"],
+            "locales":{"en":{"title":"Zeta","description":"In English."},"uk":{"title":"Зета"}}"#),
+        entry("here", &format!(r#""language":"native","abi":"native","platforms":[{{"os":"{os}","arch":"{arch}"}}]"#)),
+        entry("elsewhere", &format!(r#""language":"native","abi":"native","platforms":[{{"os":"{other_os}","arch":"{arch}"}}]"#)),
+        entry("unbuilt", r#""language":"native","abi":"native","platforms":[]"#),
+        entry("foreign", &format!(r#""language":"python","os":["{other_os}"]"#)),
+    );
+    web.put(&format!("{P}/modules"), 200, body);
+
+    limen_proto::locale::set("uk");
+    let listed = limen_registry::list_website_modules("crc-barracuda");
+    limen_proto::locale::set("en");
+    let Tried::Website(listed) = listed else { panic!("{listed:?}") };
+    let names: Vec<&str> = listed.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["here", "zeta"], "sorted, and only what runs here");
+
+    let zeta = &listed[1];
+    assert_eq!(zeta.title.as_deref(), Some("Зета"), "in the language of the screen");
+    assert_eq!(zeta.description.as_deref(), Some("In English."), "and in English where it has no words");
+    assert_eq!(zeta.repo, "CRC-BARRACUDA/limen-zeta");
+    assert_eq!((zeta.version.as_deref(), zeta.release.as_deref()), (Some("1.2.0"), Some("1.2.0")));
+    assert_eq!(zeta.url, "https://github.com/CRC-BARRACUDA/limen-zeta");
+    assert_eq!((zeta.capabilities.as_slice(), zeta.tags.as_slice()), (&["z.run".to_string()][..], &["t".to_string()][..]));
+
+    // A list set to show another organization is not the website's to give.
+    let before = web.asked(&format!("{P}/modules")).len();
+    assert!(matches!(limen_registry::list_website_modules("acme"), Tried::GitHub { .. }));
+    assert_eq!(web.asked(&format!("{P}/modules")).len(), before, "not asked");
+
+    // Busy is an answer; down is GitHub's turn.
+    web.say(&format!("{P}/modules"), vec![Reply::new(429, "{}")]);
+    assert!(matches!(limen_registry::list_website_modules("CRC-BARRACUDA"), Tried::Refused(WebError::Busy)));
+    web.say(&format!("{P}/modules"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
+    assert!(matches!(limen_registry::list_website_modules("CRC-BARRACUDA"), Tried::GitHub { .. }));
+}

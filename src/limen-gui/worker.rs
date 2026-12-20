@@ -518,6 +518,25 @@ fn run(
                 let evt = evt_tx.clone();
                 let org = org();
                 thread::spawn(move || {
+                    // The website first: its catalogue is the whole list in
+                    // one answer. GitHub when it cannot be asked.
+                    match limen_registry::list_website_modules(&org) {
+                        limen_registry::Tried::Website(modules) => {
+                            for m in modules {
+                                let _ = evt.send(Event::RemoteFound(m));
+                            }
+                            let _ = evt.send(Event::RemoteDone(Ok(())));
+                            return;
+                        }
+                        // Its "try again later" is the answer: not GitHub's turn.
+                        limen_registry::Tried::Refused(no) => {
+                            let _ = evt.send(Event::RemoteDone(Err(no.to_string())));
+                            return;
+                        }
+                        limen_registry::Tried::GitHub { why } => {
+                            let _ = evt.send(Event::Log(format!("[modules] listing from GitHub: {why}")));
+                        }
+                    }
                     let candidates = match list_org_module_repos(&org) {
                         Ok(c) => c,
                         Err(e) => {

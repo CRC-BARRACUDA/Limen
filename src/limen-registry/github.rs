@@ -18,6 +18,8 @@ use std::sync::RwLock;
 
 use anyhow::{bail, Context, Result};
 use limen_proto::NoConsole;
+
+use crate::choice::Tried;
 use serde::{Deserialize, Serialize};
 
 
@@ -309,6 +311,62 @@ pub fn fetch_remote_module(c: &RepoCandidate) -> Option<RemoteModule> {
         branch: release.is_none().then(|| c.default_branch.clone()),
         release,
     })
+}
+
+/// The modules there are to install, from the website's catalogue: one
+/// request for all of them, where GitHub takes several for each.
+///
+/// The catalogue is the team's, so it is asked only when `org` — the
+/// organization the list is set to show — is the team's; a list pointed at
+/// another organization is that organization's on GitHub, as before.
+///
+/// Shown as GitHub's list is: a module that does not run on this system is
+/// left out, and so is a native one with no library for this machine — told
+/// from the catalogue itself, with no request per module. The card's words
+/// come in every language at once.
+///
+/// [`Tried::GitHub`] is for the caller to act on: list from GitHub instead.
+pub fn list_website_modules(org: &str) -> Tried<Vec<RemoteModule>> {
+    if !org.eq_ignore_ascii_case(crate::release::TEAM_ORG) {
+        return Tried::GitHub { why: format!("the list is set to show {org}, and the website's is the Limen team's") };
+    }
+    let listed = match crate::choice::ask(|| crate::website::catalogue(crate::website::Wait::Yes)) {
+        Tried::Website(listed) => listed,
+        Tried::Refused(no) => return Tried::Refused(no),
+        Tried::GitHub { why } => return Tried::GitHub { why },
+    };
+    let lang = limen_proto::locale::current();
+    let os = std::env::consts::OS;
+    let archs = crate::release::running_arch_aliases();
+    let mut modules: Vec<RemoteModule> = listed
+        .into_iter()
+        .filter(|m| m.os.is_empty() || m.os.iter().any(|declared| limen_proto::os_matches(declared, os)))
+        .filter(|m| {
+            let native = m.language == "native" && m.abi == "native";
+            !native || m.platforms.iter().any(|p| p.os == os && archs.contains(&p.arch.as_str()))
+        })
+        .map(|m| {
+            let words = |pick: fn(&crate::website::Words) -> &Option<String>| {
+                [lang.as_str(), "en"].iter().find_map(|l| m.locales.get(*l).and_then(|w| pick(w).clone()))
+            };
+            RemoteModule {
+                title: words(|w| &w.title),
+                description: words(|w| &w.description),
+                url: format!("https://github.com/{}", m.repo),
+                // What an install fetches is this version, as published.
+                release: Some(m.version.clone()),
+                version: Some(m.version),
+                name: m.name,
+                repo: m.repo,
+                capabilities: m.capabilities,
+                tags: m.tags,
+                branch: None,
+                commit: None,
+            }
+        })
+        .collect();
+    modules.sort_by(|a, b| a.name.cmp(&b.name));
+    Tried::Website(modules)
 }
 
 /// List the modules published under `org`, metadata included — sequential. The

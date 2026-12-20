@@ -32,7 +32,7 @@ mod util;
 pub mod website;
 
 pub use github::{
-    fetch_remote_module, list_org_module_repos, list_org_modules,
+    fetch_remote_module, list_org_module_repos, list_org_modules, list_website_modules,
     set_cache_dir as set_registry_cache_dir,
     test_token as test_github_token, RemoteModule, RepoCandidate,
 };
@@ -48,6 +48,6 @@ pub use registry::{
 pub use signing::{statement, NameTaken, UnsignedModule, UnsignedModules, SIGNATURE_ASSETS};
 pub use source::{same_repository, SourceSpec};
 pub use trust::TrustStore;
-pub use choice::Source as RegistrySource;
+pub use choice::{Source as RegistrySource, Tried};
 pub use util::digest_dir;
 pub use website::set_website;

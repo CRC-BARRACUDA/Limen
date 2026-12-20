@@ -343,6 +343,9 @@ impl LimenApp {
         limen_registry::set_github_token(
             limen_core::Config::load().ok().and_then(|c| c.github_token),
         );
+        // Where the website is — the first source of modules — or that it is
+        // turned off. Settings that cannot be read are the defaults: it is on.
+        limen_registry::set_website(limen_core::Config::load().unwrap_or_default().website_api());
         // The saved scale, as a percentage. Nothing saved (or a zero left by an
         // older settings file) means the unscaled 100%.
         let ui_scale = {
