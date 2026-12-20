@@ -26,6 +26,8 @@ mod signing;
 mod source;
 mod trust;
 mod util;
+#[doc(hidden)]
+pub mod website;
 
 pub use github::{
     fetch_remote_module, list_org_module_repos, list_org_modules,
@@ -45,3 +47,4 @@ pub use signing::{statement, NameTaken, UnsignedModule, UnsignedModules, SIGNATU
 pub use source::{same_repository, SourceSpec};
 pub use trust::TrustStore;
 pub use util::digest_dir;
+pub use website::set_website;

@@ -75,23 +75,23 @@ pub fn set_cache_dir(dir: PathBuf) {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct CacheEntry {
-    etag: String,
-    body: String,
+pub(crate) struct CacheEntry {
+    pub(crate) etag: String,
+    pub(crate) body: String,
 }
 
 fn cache_path() -> Option<PathBuf> {
     CACHE_DIR.read().unwrap().clone().map(|d| d.join("registry-cache.json"))
 }
 
-fn load_cache() -> HashMap<String, CacheEntry> {
+pub(crate) fn load_cache() -> HashMap<String, CacheEntry> {
     cache_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn save_cache(cache: &HashMap<String, CacheEntry>) {
+pub(crate) fn save_cache(cache: &HashMap<String, CacheEntry>) {
     if let Some(p) = cache_path()
         && let Ok(s) = serde_json::to_string(cache)
     {

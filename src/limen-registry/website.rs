@@ -1,0 +1,434 @@
+//! The Limen website as a source: the module catalogue, a module's versions,
+//! and their files.
+//!
+//! Only the asking is here — what the website answers, and what each answer
+//! means for where to go next. Whether to ask it at all, and what to do when
+//! it cannot be asked, is the chooser's; what is trusted is nobody's here:
+//! every file from the website is checked against the team's signature
+//! exactly as one from GitHub is, and the website's own `digest` and `sha256`
+//! are a convenience, never a reason to trust anything.
+//!
+//! No sign-in, and never GitHub's token: that is GitHub's.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::RwLock;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::http::{self, Ask};
+
+/// The website's API root (`https://limen…/api/v1`), or `None`: no website,
+/// GitHub only.
+static WEBSITE: RwLock<Option<String>> = RwLock::new(None);
+
+/// Say where the website is — its API root — or, with `None`, that it is not
+/// to be asked. Until this is called it is not.
+pub fn set_website(api: Option<String>) {
+    let api = api.map(|a| a.trim().trim_end_matches('/').to_string()).filter(|a| !a.is_empty());
+    *WEBSITE.write().unwrap() = api;
+}
+
+/// The website's API root, when there is a website to ask.
+pub fn api() -> Option<String> {
+    WEBSITE.read().ok().and_then(|w| w.clone())
+}
+
+/// The longest the website is waited for when it says "too many requests".
+/// The server sets its limits and may change them; what is fixed here is only
+/// that one header cannot hang an install.
+pub const MAX_WAIT: Duration = Duration::from_secs(120);
+
+/// Whether a caller can wait when the website asks it to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// Somebody asked for this: wait as told, up to [`MAX_WAIT`], and ask once
+    /// more.
+    Yes,
+    /// A check in the background: skip this round, ask again at the next.
+    No,
+}
+
+/// Why the website did not give what was asked for. Which of these it is
+/// decides where to go next, and that is the whole reason they are apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebError {
+    /// The registry says there is no such thing: the module, the version, the
+    /// file. Not a reason to ask GitHub — a module withdrawn from the
+    /// catalogue, or a mistyped name, must not quietly come from elsewhere.
+    Missing { code: String, description: String },
+    /// Too many requests, and waiting did not help or was too long. Not a
+    /// reason to ask GitHub either: try again later.
+    Busy,
+    /// The website could not be asked, or what answered was not the registry:
+    /// no connection, a timeout, a TLS error, a server error, a page from a
+    /// captive portal, a site that has no registry yet. Ask GitHub.
+    Unavailable(String),
+}
+
+impl std::fmt::Display for WebError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WebError::Missing { code, description } if description.is_empty() => write!(f, "the website: {code}"),
+            WebError::Missing { description, .. } => write!(f, "the website: {description}"),
+            WebError::Busy => write!(f, "the website: too many requests, try again later"),
+            WebError::Unavailable(why) => write!(f, "the website is unavailable: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for WebError {}
+
+type R<T> = Result<T, WebError>;
+
+/// The codes with which the registry says "does not exist". Any other `404`
+/// — the site's generic `not_found`, a body that is not the error shape — did
+/// not come from a registry at all.
+const MISSING: [&str; 4] = ["module_not_found", "version_not_found", "asset_not_found", "release_not_found"];
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: String,
+    #[serde(default)]
+    error_description: String,
+}
+
+/// One request to the website, by the fallback table: a success gives the
+/// answer, and everything else says which of the three failures it is.
+/// `429` is waited out once here, when the caller can wait.
+fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<http::Response> {
+    let once = || {
+        http::ask(url, Ask { accept: Some("application/json"), etag, impatient: true, to_file, ..Ask::default() })
+            .map_err(|e| WebError::Unavailable(format!("{e:#}")))
+    };
+    let mut answer = once()?;
+    if answer.status == 429 {
+        let asked = answer.retry_after.map(Duration::from_secs);
+        match asked {
+            Some(asked) if wait == Wait::Yes && asked <= MAX_WAIT => {
+                eprintln!("[registry] the website asks to wait {} s", asked.as_secs());
+                std::thread::sleep(asked);
+                answer = once()?;
+            }
+            _ => return Err(WebError::Busy),
+        }
+    }
+    match answer.status {
+        200..=299 | 304 => Ok(answer),
+        429 => Err(WebError::Busy),
+        404 => match serde_json::from_slice::<ErrorBody>(&answer.body) {
+            Ok(e) if MISSING.contains(&e.error.as_str()) => {
+                Err(WebError::Missing { code: e.error, description: e.error_description })
+            }
+            _ => Err(WebError::Unavailable("it has no registry (HTTP 404)".into())),
+        },
+        other => Err(WebError::Unavailable(match serde_json::from_slice::<ErrorBody>(&answer.body) {
+            Ok(e) => format!("{} (HTTP {other})", e.error),
+            Err(_) => format!("HTTP {other}"),
+        })),
+    }
+}
+
+/// A `200` that is not what was asked for is a failure: a captive portal or a
+/// proxy answers `200` with a page of its own.
+fn parse<T: DeserializeOwned>(body: &[u8]) -> R<T> {
+    serde_json::from_slice(body).map_err(|e| WebError::Unavailable(format!("not the answer that was asked for: {e}")))
+}
+
+fn base() -> R<String> {
+    api().ok_or_else(|| WebError::Unavailable("it is turned off".into()))
+}
+
+fn get<T: DeserializeOwned>(path: &str, wait: Wait) -> R<T> {
+    parse(&ask(&format!("{}{path}", base()?), wait, None, None)?.body)
+}
+
+/// A name that goes into an address as it is: a module's, a version's, a
+/// file's. Anything else is not asked for — it is never one of ours, and it
+/// is not for the website to say where a request goes.
+fn plain(what: &str, value: &str) -> R<()> {
+    let ok = !value.is_empty()
+        && value.len() <= 200
+        && value != "."
+        && value != ".."
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(WebError::Missing { code: format!("{what}_not_found"), description: format!("{value:?} is not a {what}'s name") })
+    }
+}
+
+// --------------------------------------------------------------------------- //
+// What the website says.
+// --------------------------------------------------------------------------- //
+
+/// A platform a native module has a library for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Platform {
+    pub os: String,
+    pub arch: String,
+}
+
+/// A card's words in one language.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Words {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// A module as the catalogue lists it: its newest stable version.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CatalogueEntry {
+    pub name: String,
+    pub repo: String,
+    pub version: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub abi: String,
+    /// The systems it runs on; empty for all.
+    #[serde(default)]
+    pub os: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// Language code → the card's words in it.
+    #[serde(default)]
+    pub locales: BTreeMap<String, Words>,
+    /// For a native module, the platforms it has a library for.
+    #[serde(default)]
+    pub platforms: Vec<Platform>,
+    #[serde(default)]
+    pub published_at: String,
+}
+
+#[derive(Deserialize)]
+struct Catalogue {
+    modules: Vec<CatalogueEntry>,
+}
+
+/// One published version in a module's list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct VersionSummary {
+    pub version: String,
+    #[serde(default)]
+    pub platforms: Vec<Platform>,
+    #[serde(default)]
+    pub published_at: String,
+}
+
+/// A module and what is published of it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Module {
+    pub name: String,
+    pub repo: String,
+    /// The newest stable version.
+    #[serde(default)]
+    pub latest: Option<String>,
+    #[serde(default)]
+    pub versions: Vec<VersionSummary>,
+}
+
+/// A file of a version, as the website describes it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct File {
+    #[serde(default)]
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// A native module's library for one platform.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Asset {
+    pub os: String,
+    pub arch: String,
+    pub filename: String,
+    #[serde(default)]
+    pub size: u64,
+    pub sha256: String,
+    /// The team's detached signature of the file, base64.
+    #[serde(default)]
+    pub signature: Option<String>,
+}
+
+/// Everything needed to install one version of a module.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Version {
+    pub name: String,
+    pub repo: String,
+    pub version: String,
+    /// The commit the release was cut from.
+    #[serde(default)]
+    pub commit: String,
+    /// The team's detached signature over the module's statement, base64.
+    /// Checked here, against the files as fetched: nothing else in this
+    /// answer is believed.
+    #[serde(default)]
+    pub signature: Option<String>,
+    pub source: File,
+    #[serde(default)]
+    pub assets: Vec<Asset>,
+    #[serde(default)]
+    pub published_at: String,
+}
+
+impl Version {
+    /// The statement's signature, as the bytes of a signature file.
+    pub fn statement_signature(&self) -> Option<Vec<u8>> {
+        self.signature.as_deref().and_then(unbase64)
+    }
+}
+
+impl Asset {
+    /// The library's signature, as the bytes of a signature file.
+    pub fn file_signature(&self) -> Option<Vec<u8>> {
+        self.signature.as_deref().and_then(unbase64)
+    }
+}
+
+// --------------------------------------------------------------------------- //
+// The calls.
+// --------------------------------------------------------------------------- //
+
+/// The whole catalogue, in one request. Asked with the `ETag` of the last
+/// answer, so one that has not changed costs the website nothing to repeat.
+pub fn catalogue(wait: Wait) -> R<Vec<CatalogueEntry>> {
+    let url = format!("{}/modules", base()?);
+    let mut cache = crate::github::load_cache();
+    let kept = cache.get(&url).cloned();
+    let answer = ask(&url, wait, kept.as_ref().map(|k| k.etag.as_str()), None)?;
+    if answer.status == 304 {
+        // Unchanged — if what was kept still reads. If not, ask afresh.
+        return match kept.and_then(|k| serde_json::from_str::<Catalogue>(&k.body).ok()) {
+            Some(same) => Ok(same.modules),
+            None => {
+                cache.remove(&url);
+                crate::github::save_cache(&cache);
+                Ok(parse::<Catalogue>(&ask(&url, wait, None, None)?.body)?.modules)
+            }
+        };
+    }
+    let listed: Catalogue = parse(&answer.body)?;
+    if let (Some(etag), Ok(body)) = (answer.etag, String::from_utf8(answer.body)) {
+        cache.insert(url, crate::github::CacheEntry { etag, body });
+        crate::github::save_cache(&cache);
+    }
+    Ok(listed.modules)
+}
+
+/// A module and its published versions.
+pub fn module(name: &str, wait: Wait) -> R<Module> {
+    plain("module", name)?;
+    get(&format!("/modules/{name}"), wait)
+}
+
+/// One version of a module; `version` may be `latest`, the newest stable one.
+/// The answer has to be of the module that was asked for: one under another
+/// name is not an answer.
+pub fn version(name: &str, version: &str, wait: Wait) -> R<Version> {
+    plain("module", name)?;
+    plain("version", version)?;
+    let found: Version = get(&format!("/modules/{name}/versions/{version}"), wait)?;
+    if found.name != name || (version != "latest" && found.version != version) {
+        return Err(WebError::Unavailable(format!(
+            "asked for {name} {version}, answered with {} {}",
+            found.name, found.version
+        )));
+    }
+    plain("version", &found.version)?;
+    Ok(found)
+}
+
+/// Download a version's source archive to `dest`. The address is this
+/// client's own — never one the website gave.
+pub fn source(of: &Version, dest: &Path) -> R<()> {
+    download(&format!("/modules/{}/versions/{}/source", of.name, of.version), &of.source.sha256, dest)
+}
+
+/// Download one of a version's libraries to `dest`.
+pub fn asset(of: &Version, which: &Asset, dest: &Path) -> R<()> {
+    plain("asset", &which.filename)?;
+    download(
+        &format!("/modules/{}/versions/{}/assets/{}", of.name, of.version, which.filename),
+        &which.sha256,
+        dest,
+    )
+}
+
+/// A file from the website into `dest`, and nothing left there unless it is
+/// the file the website described. That is a check of the download, not of
+/// the file: a website that lies about one lies about both, and what is
+/// trusted is the signature, checked by the caller.
+fn download(path: &str, sha256: &str, dest: &Path) -> R<()> {
+    ask(&format!("{}{path}", base()?), Wait::Yes, None, Some(dest))?;
+    let got = file_sha256(dest).map_err(|e| WebError::Unavailable(format!("reading the download: {e}")))?;
+    if !got.eq_ignore_ascii_case(sha256.trim()) {
+        let _ = std::fs::remove_file(dest);
+        return Err(WebError::Unavailable("a download is not the file it was said to be".into()));
+    }
+    Ok(())
+}
+
+fn file_sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Standard base64, padded or not, line breaks allowed. `None` if it is not.
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut held) = (0u32, 0u8);
+    for c in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(v);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_reads_what_it_should_and_nothing_else() {
+        assert_eq!(unbase64("aGVsbG8=").as_deref(), Some(&b"hello"[..]));
+        assert_eq!(unbase64("aGVsbG8").as_deref(), Some(&b"hello"[..]));
+        assert_eq!(unbase64("aGVs\nbG8h\n").as_deref(), Some(&b"hello!"[..]));
+        assert_eq!(unbase64("/+8=").as_deref(), Some(&[0xff, 0xef][..]));
+        assert_eq!(unbase64("not base64!"), None);
+        assert_eq!(unbase64(""), None);
+    }
+
+    #[test]
+    fn only_plain_names_go_into_an_address() {
+        for ok in ["sysinfo", "1.2.3", "latest", "eml_analyzer-linux-x86_64.so", "a+b"] {
+            assert!(plain("module", ok).is_ok(), "{ok}");
+        }
+        for bad in ["", ".", "..", "a/b", "../x", "a b", "a?b=c", "a%2fb", "https://x"] {
+            assert!(matches!(plain("module", bad), Err(WebError::Missing { .. })), "{bad}");
+        }
+    }
+}

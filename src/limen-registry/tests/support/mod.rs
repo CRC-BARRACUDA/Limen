@@ -4,6 +4,9 @@
 //! One for the whole test binary — where GitHub is, is one setting for the
 //! process — so every test works in a repository of its own name.
 
+// Shared by several test binaries, none of which uses all of it.
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -13,11 +16,32 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use limen_sign::{KeyStatus, Keyring, TrustedKey};
 
+/// What the server says to one request.
+#[derive(Clone, Default)]
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Reply { status, headers: Vec::new(), body: body.into() }
+    }
+
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+}
+
 #[derive(Default)]
 pub struct Fake {
     pub base: String,
-    routes: Mutex<HashMap<String, (u16, Vec<u8>)>>,
-    asked: Mutex<Vec<String>>,
+    /// What each path answers, in turn: the last answer is then repeated.
+    routes: Mutex<HashMap<String, Vec<Reply>>>,
+    /// Every request: its path, and its headers as they were sent.
+    asked: Mutex<Vec<(String, String)>>,
 }
 
 /// The server, started on first use, with the registry pointed at it.
@@ -49,30 +73,61 @@ impl Fake {
                 Ok(n) => seen.extend_from_slice(&buf[..n]),
             }
         }
-        let head = String::from_utf8_lossy(&seen);
+        let head = String::from_utf8_lossy(&seen).into_owned();
         let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-        self.asked.lock().unwrap().push(path.clone());
-        let (status, body) = self
-            .routes
-            .lock()
-            .unwrap()
+        self.asked.lock().unwrap().push((path.clone(), head.clone()));
+        let mut reply = {
+            let mut routes = self.routes.lock().unwrap();
             // As GitHub: `Owner/Repo` is `owner/repo`.
-            .get(&path.to_lowercase())
-            .cloned()
-            .unwrap_or((404, br#"{"message":"Not Found"}"#.to_vec()));
+            match routes.get_mut(&path.to_lowercase()) {
+                Some(turns) if turns.len() > 1 => turns.remove(0),
+                Some(turns) => turns[0].clone(),
+                None => Reply::new(404, r#"{"message":"Not Found","error":"not_found"}"#),
+            }
+        };
+        // An answer with an ETag is not sent again to one who has it.
+        let etag = reply.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("etag")).map(|(_, v)| v.clone());
+        if let Some(etag) = etag
+            && head.lines().any(|l| l.to_lowercase().starts_with("if-none-match:") && l.contains(&etag))
+        {
+            reply = Reply::new(304, "").header("ETag", &etag);
+        }
+        let headers: String = reply.headers.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
         let _ = stream.write_all(
-            format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(),
+            format!(
+                "HTTP/1.1 {} X\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                reply.status,
+                reply.body.len()
+            )
+            .as_bytes(),
         );
-        let _ = stream.write_all(&body);
+        let _ = stream.write_all(&reply.body);
     }
 
     pub fn put(&self, path: &str, status: u16, body: impl Into<Vec<u8>>) {
-        self.routes.lock().unwrap().insert(path.to_lowercase(), (status, body.into()));
+        self.say(path, vec![Reply::new(status, body)]);
+    }
+
+    /// `path` answers with these, one after the other; the last from then on.
+    pub fn say(&self, path: &str, turns: Vec<Reply>) {
+        self.routes.lock().unwrap().insert(path.to_lowercase(), turns);
     }
 
     /// What was asked for, of the paths that name `slug`.
     pub fn asked(&self, slug: &str) -> Vec<String> {
-        self.asked.lock().unwrap().iter().filter(|p| p.contains(slug)).cloned().collect()
+        self.asked.lock().unwrap().iter().filter(|(p, _)| p.contains(slug)).map(|(p, _)| p.clone()).collect()
+    }
+
+    /// The requests, headers and all, for the paths that name `slug`.
+    pub fn requests(&self, slug: &str) -> Vec<String> {
+        self.asked.lock().unwrap().iter().filter(|(p, _)| p.contains(slug)).map(|(_, h)| h.clone()).collect()
+    }
+
+    /// The website's API root on this server: one corner of it a test, so
+    /// that tests do not answer each other's questions. The registry asks
+    /// one website at a time, so [`site`] is held while a test uses it.
+    pub fn site_api(&self) -> String {
+        format!("{}/site/api/v1", self.base)
     }
 
     /// The repository's latest release is `tag`.
@@ -115,6 +170,16 @@ impl Fake {
         self.put(&format!("/api/repos/{slug}"), 200, r#"{"default_branch":"main"}"#);
         self.put(&format!("/api/repos/{slug}/tarball"), 200, tarball(slug, dir));
     }
+}
+
+/// The website on this server, for one test at a time: the registry is
+/// pointed at it for as long as what is returned is held.
+pub fn site() -> (std::sync::MutexGuard<'static, ()>, &'static Fake) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = github();
+    limen_registry::set_website(Some(fake.site_api()));
+    (held, fake)
 }
 
 /// `dir` as GitHub archives a commit: one top directory, `owner-repo-<sha>`.
