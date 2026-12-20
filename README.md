@@ -168,6 +168,7 @@ limen-cli describe <cap>       show a capability provider's self-description
 limen-cli run <cap> <method>   invoke a capability method (--params JSON, --target ID)
 limen-cli add <ref>            install a module + deps (owner/repo[@ver], or a local path)
 limen-cli list                 list installed modules from the lockfile
+limen-cli source               show where modules come from: the website, or GitHub and why
 limen-cli update [name]        re-fetch and reinstall modules (all, or one by name)
 limen-cli remove <name>        uninstall a module
 limen-cli permissions          show every module's declared permissions and trust status

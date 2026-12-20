@@ -283,3 +283,32 @@ fn the_module_list_is_the_catalogue_as_this_machine_can_use_it() {
     web.say(&format!("{P}/modules"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
     assert!(matches!(limen_registry::list_website_modules("CRC-BARRACUDA"), Tried::GitHub { .. }));
 }
+
+#[test]
+fn which_source_answers_is_asked_afresh() {
+    use limen_registry::choice::Probe;
+    let (_held, web) = site();
+    let catalogue = format!("{P}/modules");
+    web.put(&catalogue, 200, r#"{"modules":[]}"#);
+    assert_eq!(choice::probe(), Probe::Website { modules: 0 });
+
+    // Down: GitHub, and why.
+    web.say(&catalogue, vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#), Reply::new(200, r#"{"modules":[]}"#)]);
+    let Probe::GitHub { why } = choice::probe() else { panic!("expected GitHub") };
+    assert!(why.contains("registry_unavailable") || why.contains("503"), "{why}");
+    // Asked again, not answered from the memory of having left.
+    assert!(matches!(choice::source(), Source::GitHub { .. }));
+    assert_eq!(choice::probe(), Probe::Website { modules: 0 });
+
+    // Busy: still the website's, and no waiting.
+    web.say(&catalogue, vec![Reply::new(429, "{}").header("Retry-After", "5")]);
+    let started = Instant::now();
+    assert_eq!(choice::probe(), Probe::Busy);
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    // Turned off: not asked at all.
+    let before = web.asked(&catalogue).len();
+    limen_registry::set_website(None);
+    assert_eq!(choice::probe(), Probe::Off);
+    assert_eq!(web.asked(&catalogue).len(), before);
+}

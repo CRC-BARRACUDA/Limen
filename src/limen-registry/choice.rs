@@ -115,6 +115,35 @@ pub fn source() -> Source {
     }
 }
 
+/// What came of asking the website now — see [`probe`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// It answered: the website is the source. How many modules it lists.
+    Website { modules: usize },
+    /// It said "too many requests": still the source, and to be asked later.
+    /// GitHub is not asked in its place.
+    Busy,
+    /// It could not be asked: GitHub is the source, and why.
+    GitHub { why: String },
+    /// It is turned off: GitHub is the only source.
+    Off,
+}
+
+/// Ask the website for its catalogue now, to say which source answers: the
+/// question `limen-cli source` puts. Asked afresh — what an earlier failure
+/// left behind is forgotten first — and without waiting.
+pub fn probe() -> Probe {
+    if website::api().is_none() {
+        return Probe::Off;
+    }
+    forget();
+    match ask(|| website::catalogue(website::Wait::No)) {
+        Tried::Website(listed) => Probe::Website { modules: listed.len() },
+        Tried::Refused(_) => Probe::Busy,
+        Tried::GitHub { why } => Probe::GitHub { why },
+    }
+}
+
 /// Forget that the website was left: ask it again at the next question. For
 /// when it is pointed somewhere else, or the user says to try again.
 pub fn forget() {

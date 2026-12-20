@@ -88,6 +88,9 @@ enum Command {
     },
     /// List installed modules from the lockfile.
     List,
+    /// Show where modules and updates come from: ask the Limen website now,
+    /// and say whether it answers or GitHub is used in its place.
+    Source,
     /// Re-fetch and reinstall installed modules (all, or one by name).
     Update {
         name: Option<String>,
@@ -187,6 +190,37 @@ fn main() -> Result<()> {
             for note in &report.notes {
                 println!("  {note}");
             }
+        }
+        Command::Source => {
+            use limen_registry::choice::Probe;
+            let config = Config::load().unwrap_or_default();
+            ask_the_website_first(cli.no_website);
+            match limen_registry::website::api() {
+                Some(api) => {
+                    let set_by = if std::env::var("LIMEN_WEBSITE_URL").is_ok_and(|v| !v.trim().is_empty()) {
+                        "LIMEN_WEBSITE_URL"
+                    } else if config.website_url.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                        "the settings"
+                    } else {
+                        "this build"
+                    };
+                    println!("website  {api}  (from {set_by})");
+                }
+                None if cli.no_website => println!("website  off  (--no-website)"),
+                None => println!("website  off  (turned off in the settings)"),
+            }
+            match limen_registry::choice::probe() {
+                Probe::Website { modules } => println!("source   the website: it answers, and lists {modules} module(s)"),
+                Probe::Busy => println!(
+                    "source   the website: it says \"too many requests\" — try again later; GitHub is not used in its place"
+                ),
+                Probe::GitHub { why } => {
+                    println!("source   GitHub: {why}");
+                    println!("         the website is asked again at the next command");
+                }
+                Probe::Off => println!("source   GitHub only"),
+            }
+            println!("team     {}  (its modules are the ones marked official)", limen_registry::TEAM_ORG);
         }
         Command::List => {
             let reg = Registry::new(paths::home());
