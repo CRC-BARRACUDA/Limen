@@ -30,6 +30,44 @@ pub fn latest_release_version(repo: &str) -> Option<String> {
     Some(tag_version(&tag).to_string())
 }
 
+/// Which of the installed modules have a newer version to move to: name →
+/// that version. `installed` is each module's name, repository and version.
+///
+/// The check that runs in the background. A module of the website's
+/// catalogue is compared with what the catalogue lists — one request for all
+/// of them; any other, and every one when the website cannot be asked, with
+/// its latest release on GitHub, a request each.
+///
+/// `None`: the website said "too many requests". A check nobody is waiting
+/// for does not wait and does not go to GitHub: it skips this round, and what
+/// was found the last time stands until the next.
+pub fn available_updates(installed: &[(String, String, String)]) -> Option<std::collections::HashMap<String, String>> {
+    use crate::choice::Tried;
+    let listed = if update_modules_dir().is_some() {
+        // Dev mode: updates are read from a local folder, not asked for.
+        Vec::new()
+    } else {
+        match crate::choice::ask(|| crate::website::catalogue(crate::website::Wait::No)) {
+            Tried::Website(listed) => listed,
+            Tried::Refused(_) => return None,
+            Tried::GitHub { .. } => Vec::new(),
+        }
+    };
+    let mut updates = std::collections::HashMap::new();
+    for (name, repo, version) in installed {
+        let latest = match listed.iter().find(|m| crate::source::same_repository(&m.repo, repo)) {
+            Some(listed) => Some(listed.version.clone()),
+            None => latest_release_version(repo),
+        };
+        if let Some(latest) = latest
+            && is_newer(&latest, version)
+        {
+            updates.insert(name.clone(), latest);
+        }
+    }
+    Some(updates)
+}
+
 /// The latest release of `owner/repo`: its tag exactly as it is written
 /// (`v1.2.0`), which is the name a tarball and a release are asked for by.
 ///

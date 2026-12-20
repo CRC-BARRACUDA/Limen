@@ -14,11 +14,11 @@ use std::collections::HashMap;
 
 use limen_core::{
     Config, Engine, ModuleSpec, UpdateInfo, apply_update, can_install, check_update,
-    install_runtime, is_newer, paths,
+    install_runtime, paths,
 };
 use limen_registry::{
     Lockfile, Registry, RemoteModule, TrustStore, digest_dir, fetch_remote_module,
-    latest_release_version, list_org_module_repos,
+    list_org_module_repos,
 };
 use serde_json::Value;
 
@@ -334,15 +334,12 @@ fn spawn_update_check(refs: Vec<(String, String, String)>, evt_tx: Sender<Event>
         return;
     }
     thread::spawn(move || {
-        let mut updates = HashMap::new();
-        for (name, repo, version) in refs {
-            if let Some(latest) = latest_release_version(&repo)
-                && is_newer(&latest, &version)
-            {
-                updates.insert(name, latest);
-            }
+        // The website's catalogue for the modules it lists, GitHub for the
+        // rest. Told "too many requests", the round is skipped: what the
+        // last one found stays on the screen.
+        if let Some(updates) = limen_registry::available_updates(&refs) {
+            let _ = evt_tx.send(Event::ModuleUpdates(updates));
         }
-        let _ = evt_tx.send(Event::ModuleUpdates(updates));
     });
 }
 

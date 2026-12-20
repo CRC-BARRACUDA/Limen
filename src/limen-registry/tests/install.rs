@@ -267,3 +267,49 @@ fn a_native_modules_library_comes_from_the_website_and_is_checked() {
     assert!(err.contains("refused"), "{err}");
     assert!(reg.list().unwrap().is_empty());
 }
+
+#[test]
+fn the_background_check_reads_the_catalogue_and_skips_a_busy_round() {
+    let (_held, web) = site();
+    let installed = |pairs: &[(&str, &str, &str)]| -> Vec<(String, String, String)> {
+        pairs.iter().map(|(n, r, v)| (n.to_string(), r.to_string(), v.to_string())).collect()
+    };
+    let mine = installed(&[
+        ("old", "CRC-BARRACUDA/limen-chk-old", "1.0.0"),
+        ("current", "https://github.com/crc-barracuda/limen-chk-current.git", "2.0.0"),
+        ("ahead", "CRC-BARRACUDA/limen-chk-ahead", "3.1.0"),
+        ("outside", "someone/limen-chk-outside", "0.1.0"),
+        ("unreleased", "someone/limen-chk-unreleased", "0.1.0"),
+    ]);
+    web.catalogue(&[
+        ("old", "CRC-BARRACUDA/limen-chk-old", "1.1.0"),
+        ("current", "CRC-BARRACUDA/limen-chk-current", "2.0.0"),
+        ("ahead", "CRC-BARRACUDA/limen-chk-ahead", "3.0.0"),
+    ]);
+    web.latest("someone/limen-chk-outside", "v0.2.0");
+
+    let found = available_updates(&mine).unwrap();
+    let mut names: Vec<(&str, &str)> = found.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+    names.sort();
+    assert_eq!(names, [("old", "1.1.0"), ("outside", "0.2.0")]);
+    // The catalogue's modules cost no request to GitHub.
+    for listed in ["limen-chk-old", "limen-chk-current", "limen-chk-ahead"] {
+        assert!(web.asked(&format!("/api/repos/CRC-BARRACUDA/{listed}")).is_empty(), "{listed}");
+    }
+
+    // Too many requests: no answer this round — and no waiting, no GitHub.
+    web.say(&format!("{P}/modules"), vec![Reply::new(429, "{}").header("Retry-After", "1"), Reply::new(200, r#"{"modules":[]}"#)]);
+    let asked_github = web.asked("/api/repos/").len();
+    let started = std::time::Instant::now();
+    assert_eq!(available_updates(&mine), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(web.asked("/api/repos/").len(), asked_github);
+
+    // The website down: GitHub is asked about every one of them.
+    web.say(&format!("{P}/modules"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
+    web.latest("CRC-BARRACUDA/limen-chk-old", "v1.0.5");
+    let found = available_updates(&mine).unwrap();
+    assert_eq!(found.get("old").map(String::as_str), Some("1.0.5"), "what GitHub has, though it lags");
+    assert_eq!(found.get("outside").map(String::as_str), Some("0.2.0"));
+    assert_eq!(found.len(), 2);
+}
