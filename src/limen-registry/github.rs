@@ -164,9 +164,13 @@ pub struct RemoteModule {
     pub capabilities: Vec<String>,
     /// Free-form tags from the manifest, for grouping/filtering in the manager.
     pub tags: Vec<String>,
-    /// The repo's default branch on GitHub.
+    /// The tag of its latest release: what a fresh install fetches. `None`
+    /// for a repository with no release, whose branch is installed instead.
+    pub release: Option<String>,
+    /// The repo's default branch on GitHub — set only when there is no
+    /// release, and the branch is what an install would take.
     pub branch: Option<String>,
-    /// Short commit of that branch's tip (what a fresh install would fetch).
+    /// Short commit of that branch's tip, likewise.
     pub commit: Option<String>,
 }
 
@@ -241,19 +245,39 @@ pub fn list_org_module_repos(org: &str) -> Result<Vec<RepoCandidate>> {
         .collect())
 }
 
-/// Resolve one candidate into a [`RemoteModule`] by reading its `limen.toml`
-/// (plus its tip commit). `None` if it has no parseable manifest, or it's a
-/// native module with no prebuilt binary for this platform — those are hidden.
-/// Two-to-three HTTP requests; the GUI runs many of these concurrently.
+/// Resolve one candidate into a [`RemoteModule`]: the module as a fresh
+/// install would fetch it, which is its latest release. The manifest and the
+/// translations are read at that release's tag, not at the branch, so the card
+/// shows the version that would be installed and not one still being written.
+///
+/// `None` — the module is hidden — if it has no parseable manifest, if it is
+/// the team's and not released yet (there is nothing to install), if GitHub
+/// would not say what its latest release is, or if it's a native module with
+/// no prebuilt binary for this platform. A repository outside the team's with
+/// no release is shown at its branch, which is what its install takes.
+/// Three-to-four HTTP requests; the GUI runs many of these concurrently.
 pub fn fetch_remote_module(c: &RepoCandidate) -> Option<RemoteModule> {
-    let m = fetch_manifest(&c.org, &c.name, &c.default_branch)?;
+    // The branch first: it is not a rate-limited call, and it is what tells a
+    // module from any other repository, before a counted request is spent.
+    let at_branch = fetch_manifest(&c.org, &c.name, &c.default_branch)?;
     let repo = format!("{}/{}", c.org, c.name);
+    let release = match crate::release::latest_release_tag(&repo) {
+        Ok(Some(tag)) => Some(tag),
+        Ok(None) if crate::release::is_team(&repo) => return None,
+        Ok(None) => None,
+        Err(_) => return None,
+    };
+    let m = match &release {
+        Some(tag) => fetch_manifest(&c.org, &c.name, tag)?,
+        None => at_branch,
+    };
+    let at = release.as_deref().unwrap_or(&c.default_branch);
     // A native (compiled) module can only run where a prebuilt library for this
     // exact OS/arch/bitness exists in its release — plus a checksum. If not,
     // hide it from this platform's manager rather than offering a broken install.
     let native = m.module.language == limen_proto::Language::Native
         && m.module.abi == limen_proto::Abi::Native;
-    if native && !crate::registry::native_release_ready(&repo) {
+    if native && !crate::registry::native_release_ready(&repo, release.as_deref()) {
         return None;
     }
     // Prefer a title/description translated for the active UI language, fetched
@@ -266,7 +290,7 @@ pub fn fetch_remote_module(c: &RepoCandidate) -> Option<RemoteModule> {
     let (title, description) = if lang == "en" {
         (manifest_title, manifest_desc)
     } else {
-        let (lt, ld) = fetch_locale_meta(&c.org, &c.name, &c.default_branch, &lang);
+        let (lt, ld) = fetch_locale_meta(&c.org, &c.name, at, &lang);
         (lt.or(manifest_title), ld.or(manifest_desc))
     };
     Some(RemoteModule {
@@ -278,8 +302,12 @@ pub fn fetch_remote_module(c: &RepoCandidate) -> Option<RemoteModule> {
         version: Some(m.module.version.clone()),
         capabilities: m.provides.capabilities.clone(),
         tags: m.module.tags.clone(),
-        commit: fetch_latest_commit(&c.org, &c.name, &c.default_branch),
-        branch: Some(c.default_branch.clone()),
+        commit: match release {
+            Some(_) => None,
+            None => fetch_latest_commit(&c.org, &c.name, &c.default_branch),
+        },
+        branch: release.is_none().then(|| c.default_branch.clone()),
+        release,
     })
 }
 
@@ -330,7 +358,7 @@ fn fetch_locale_meta(
     get().unwrap_or((None, None))
 }
 
-/// Fetch and parse `org/repo`'s root `limen.toml` from its default branch.
+/// Fetch and parse `org/repo`'s root `limen.toml` at `branch` — a branch or a tag.
 /// `None` if the repo has no manifest, it doesn't parse, or the fetch fails —
 /// which also serves to exclude non-module repos.
 fn fetch_manifest(org: &str, repo: &str, branch: &str) -> Option<limen_proto::Manifest> {

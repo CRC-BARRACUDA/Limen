@@ -629,20 +629,22 @@ pub(crate) fn available_card(
                                 }
                             });
                         }
-                        // Git status of what a fresh install would fetch — same
-                        // shape as installed modules (branch / commit).
-                        if let Some(b) = &r.branch {
-                            ui.add_space(4.0);
+                        // What a fresh install would fetch: the release, by its
+                        // tag — or, for a repository that has none, its branch
+                        // and that branch's commit.
+                        let fetched = [
+                            ("about.release", &r.release),
+                            ("about.branch", &r.branch),
+                            ("about.commit", &r.commit),
+                        ];
+                        let mut first = true;
+                        for (key, value) in fetched {
+                            let Some(value) = value else { continue };
+                            if std::mem::take(&mut first) {
+                                ui.add_space(4.0);
+                            }
                             ui.label(
-                                egui::RichText::new(format!("branch - {b}"))
-                                    .monospace()
-                                    .small()
-                                    .color(ui::color::TEXT_MUTED),
-                            );
-                        }
-                        if let Some(c) = &r.commit {
-                            ui.label(
-                                egui::RichText::new(format!("commit - {c}"))
+                                egui::RichText::new(format!("{} - {value}", i18n::t(key)))
                                     .monospace()
                                     .small()
                                     .color(ui::color::TEXT_MUTED),

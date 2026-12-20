@@ -40,6 +40,7 @@ no_tabs = "No open tabs — use the buttons above."
 
 [about]
 branch = "branch"
+release = "release"
 commit = "commit"
 signed_by = "signed by"
 unsigned = "not signed"

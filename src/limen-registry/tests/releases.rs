@@ -128,6 +128,45 @@ fn github_not_answering_is_an_error_never_the_branch() {
     assert!(reg.list().unwrap().is_empty());
 }
 
+fn candidate(org: &str, name: &str) -> RepoCandidate {
+    RepoCandidate {
+        org: org.into(),
+        name: name.into(),
+        default_branch: "main".into(),
+        description: None,
+        html_url: String::new(),
+    }
+}
+
+#[test]
+fn the_list_shows_a_module_as_its_release_has_it() {
+    let gh = github();
+    // Released at 1.2.3; the branch is already at 1.3.0.
+    let slug = "CRC-BARRACUDA/limen-listed";
+    gh.latest(slug, "v1.2.3");
+    gh.manifest(slug, "v1.2.3", &module("listed", "1.2.3"));
+    gh.manifest(slug, "main", &module("listed", "1.3.0"));
+    let shown = fetch_remote_module(&candidate("CRC-BARRACUDA", "limen-listed")).unwrap();
+    assert_eq!(shown.version.as_deref(), Some("1.2.3"));
+    assert_eq!(shown.release.as_deref(), Some("v1.2.3"));
+    assert_eq!((shown.branch, shown.commit), (None, None), "the branch is not what an install takes");
+
+    // The team's, not released: nothing to install, so not listed.
+    gh.manifest("CRC-BARRACUDA/limen-unlisted", "main", &module("unlisted", "0.1.0"));
+    assert!(fetch_remote_module(&candidate("CRC-BARRACUDA", "limen-unlisted")).is_none());
+
+    // Somebody else's, not released: listed at the branch its install takes.
+    gh.manifest("someone/limen-branchy", "main", &module("branchy", "0.4.0"));
+    let shown = fetch_remote_module(&candidate("someone", "limen-branchy")).unwrap();
+    assert_eq!((shown.version.as_deref(), shown.release), (Some("0.4.0"), None));
+    assert_eq!(shown.branch.as_deref(), Some("main"));
+
+    // GitHub would not say: not listed as something it may not be.
+    gh.manifest("someone/limen-unsure", "main", &module("unsure", "0.1.0"));
+    gh.put("/api/repos/someone/limen-unsure/releases/latest", 403, r#"{"message":"API rate limit exceeded"}"#);
+    assert!(fetch_remote_module(&candidate("someone", "limen-unsure")).is_none());
+}
+
 #[test]
 fn the_version_of_a_release_is_its_tag_without_the_v() {
     let gh = github();

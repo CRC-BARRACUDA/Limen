@@ -103,6 +103,12 @@ impl Fake {
         );
     }
 
+    /// The manifest of the tree in `dir` is what `slug` holds at `reference`,
+    /// read as a single file.
+    pub fn manifest(&self, slug: &str, reference: &str, dir: &Path) {
+        self.put(&format!("/raw/{slug}/{reference}/limen.toml"), 200, std::fs::read(dir.join("limen.toml")).unwrap());
+    }
+
     /// The tip of the repository's default branch, `main`, is the tree in `dir`.
     pub fn branch(&self, slug: &str, dir: &Path) {
         self.put(&format!("/api/repos/{slug}"), 200, r#"{"default_branch":"main"}"#);

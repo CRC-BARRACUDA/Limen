@@ -518,14 +518,14 @@ impl Registry {
 // Prebuilt native-library download.
 // --------------------------------------------------------------------------- //
 
-/// Whether `repo`'s latest release carries a prebuilt library **and** a matching
+/// Whether `repo`'s release `tag` (its latest, with none given) carries a prebuilt library **and** a matching
 /// checksum for the running OS/arch/bitness — i.e. a native module that can be
 /// installed and verified here. Used to hide incompatible native modules from
 /// the manager. Any error (no release, network) → `false`: don't advertise what
 /// we can't confirm will run.
-pub(crate) fn native_release_ready(repo: &str) -> bool {
+pub(crate) fn native_release_ready(repo: &str, tag: Option<&str>) -> bool {
     let slug = github_slug(repo);
-    match release_assets(slug, None) {
+    match release_assets(slug, tag) {
         Ok(assets) => assets
             .iter()
             .any(|(n, _)| is_platform_lib(n) && has_checksum(n, &assets)),

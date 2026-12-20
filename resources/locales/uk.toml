@@ -38,6 +38,7 @@ no_tabs = "Немає відкритих вкладок — скористайт
 
 [about]
 branch = "гілка"
+release = "реліз"
 commit = "коміт"
 signed_by = "підписано"
 unsigned = "без підпису"
