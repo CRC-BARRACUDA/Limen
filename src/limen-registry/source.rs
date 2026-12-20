@@ -160,7 +160,7 @@ pub struct GitMeta {
 
 /// The `owner/repo` slug if `repo` points at GitHub (shorthand or a github.com
 /// URL), else `None` — meaning "not a GitHub repo, use plain git".
-fn github_slug(repo: &str) -> Option<String> {
+pub(crate) fn github_slug(repo: &str) -> Option<String> {
     let slug = if let Some(rest) = repo
         .strip_prefix("https://github.com/")
         .or_else(|| repo.strip_prefix("http://github.com/"))
@@ -200,8 +200,8 @@ fn fetch_tarball(slug: &str, version: Option<&str>, dest: &Path) -> Result<GitMe
 
     // The API `tarball` endpoint 302-redirects to codeload; `-L` follows it.
     let url = match version {
-        Some(v) => format!("https://api.github.com/repos/{slug}/tarball/{v}"),
-        None => format!("https://api.github.com/repos/{slug}/tarball"),
+        Some(v) => crate::http::api(&format!("/repos/{slug}/tarball/{v}")),
+        None => crate::http::api(&format!("/repos/{slug}/tarball")),
     };
     // Through the shared client, so a private repository's tarball is reachable
     // with a token set — this call used to send none.
@@ -262,7 +262,7 @@ fn single_child_dir(dir: &Path) -> Option<PathBuf> {
 
 /// The repo's default branch, via the GitHub API. `None` on any error.
 fn default_branch(slug: &str) -> Option<String> {
-    let url = format!("https://api.github.com/repos/{slug}");
+    let url = crate::http::api(&format!("/repos/{slug}"));
     let out = crate::http::get(&["-fsSL"], Some("application/vnd.github+json"), &url).ok()?;
     if !out.status.success() {
         return None;

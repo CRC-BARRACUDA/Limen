@@ -56,6 +56,23 @@ pub(crate) fn local_module_version(dir: &Path, repo: &str) -> Option<String> {
 #[derive(Debug, Default)]
 pub struct InstallReport {
     pub installed: Vec<LockEntry>,
+    /// What there is to say of it, a line a module: which release was taken,
+    /// that a repository has none and its branch was, that nothing newer is
+    /// released.
+    pub notes: Vec<String>,
+}
+
+/// Which revision of a repository an install takes.
+#[derive(Debug, Clone)]
+enum Pin {
+    /// Its latest release, by the tag: what an install that names no version
+    /// takes. Source, signature and library then come from that one release.
+    Release(String),
+    /// Its default branch: a repository outside the team's with no release.
+    Branch,
+    /// What was asked for by name — a tag, a branch — or a source with no
+    /// releases to ask about: a local path, a git remote that is not GitHub.
+    AsGiven,
 }
 
 /// The result of verifying one installed module against the lockfile.
@@ -82,6 +99,8 @@ struct Resolved {
     tempdir: PathBuf,
     branch: String,
     commit: String,
+    /// Which release, or that it was the branch: for the report.
+    note: Option<String>,
     /// What its signature says. None: from a local path, not checked.
     signature: Option<limen_sign::Verdict>,
 }
@@ -163,13 +182,13 @@ impl Registry {
     /// `owner/repo@1.2.0`, a `file:`/local path, updating the lockfile.
     pub fn add(&self, reference: &str) -> Result<InstallReport> {
         let root = SourceSpec::parse_ref(reference);
-        self.install_from(root)
+        self.install_from(root, None)
     }
 
     /// Install a module (and its dependency graph) from a source already
     /// worked out — a manifest's own entry, which is not a ref to be parsed.
     pub fn add_source(&self, source: SourceSpec) -> Result<InstallReport> {
-        self.install_from(source)
+        self.install_from(source, None)
     }
 
     /// List the currently locked (installed) modules.
@@ -220,8 +239,58 @@ impl Registry {
         Ok(existed)
     }
 
-    /// Re-fetch and reinstall locked modules (all, or just `name`), refreshing
-    /// their digests — e.g. to pick up a moved git tag or an edited local path.
+    /// Which revision an install of `spec` takes when it names none: the
+    /// latest release. A repository with no release is an error for the team's
+    /// — "not released yet" is the honest answer — and its default branch for
+    /// anyone else's. That GitHub could not be asked is an error too, never a
+    /// reason to take the branch: one command must not install different
+    /// things by GitHub's mood.
+    fn pin(&self, spec: &SourceSpec) -> Result<Pin> {
+        let SourceSpec::Git { repo, version: None } = spec else {
+            return Ok(Pin::AsGiven);
+        };
+        let Some(slug) = crate::source::github_slug(repo) else {
+            return Ok(Pin::AsGiven);
+        };
+        match latest_release_tag(&slug).with_context(|| format!("asking for the latest release of {slug}"))? {
+            Some(tag) => Ok(Pin::Release(tag)),
+            None if is_team(&slug) => bail!("{slug} is not released on GitHub yet"),
+            None => Ok(Pin::Branch),
+        }
+    }
+
+    /// What an update of `entry` installs: `None` when there is nothing to.
+    ///
+    /// A module from a repository moves to its latest release, and only
+    /// upwards: a release that is not newer than what is installed is left
+    /// alone, which is also what keeps an update from ever being a downgrade.
+    /// The one exception is the same version installed from somewhere other
+    /// than its release — a branch that has since been released — which is
+    /// put on the release.
+    fn newer(&self, entry: &LockEntry) -> Result<Option<(SourceSpec, Pin)>> {
+        let spec = SourceSpec::from_lock_latest(&entry.source, &entry.reference);
+        let SourceSpec::Git { repo, .. } = &spec else {
+            return Ok(Some((spec, Pin::AsGiven)));
+        };
+        let Some(slug) = crate::source::github_slug(repo) else {
+            return Ok(Some((spec, Pin::AsGiven)));
+        };
+        match latest_release_tag(&slug).with_context(|| format!("asking for the latest release of {slug}"))? {
+            Some(tag) => {
+                let released = tag_version(&tag);
+                let moves = is_newer(released, &entry.version)
+                    || (released == entry.version && entry.branch != tag);
+                Ok(moves.then_some((spec, Pin::Release(tag))))
+            }
+            // The team's, with no release: nothing to move to.
+            None if is_team(&slug) => Ok(None),
+            None => Ok(Some((spec, Pin::Branch))),
+        }
+    }
+
+    /// Bring locked modules (all, or just `name`) to their latest release, or
+    /// re-read an edited local path. A module with nothing newer released is
+    /// left as it is, and said so in the report's notes.
     pub fn update(&self, name: Option<&str>) -> Result<InstallReport> {
         let lock = Lockfile::load(&self.lock_path())?;
         let targets: Vec<&LockEntry> = lock
@@ -235,24 +304,33 @@ impl Registry {
 
         let mut report = InstallReport::default();
         for entry in targets {
-            // Update re-resolves to the latest (unpinned), so a git module can
-            // actually move past the version it was first installed at. In debug
-            // builds a `--update-modules-dir` override installs from a local copy.
-            let spec = match update_modules_dir() {
-                Some(dir) => SourceSpec::Path { path: dir.join(&entry.name) },
-                None => SourceSpec::from_lock_latest(&entry.source, &entry.reference),
+            // In dev mode a `--update-modules-dir` override installs from a
+            // local copy instead.
+            let (spec, pin) = match update_modules_dir() {
+                Some(dir) => (SourceSpec::Path { path: dir.join(&entry.name) }, Pin::AsGiven),
+                None => match self.newer(entry)? {
+                    Some(found) => found,
+                    None => {
+                        report.notes.push(format!("{}: nothing newer released", entry.name));
+                        continue;
+                    }
+                },
             };
-            let sub = self.install_from(spec)?;
+            let sub = self.install_from(spec, Some(pin))?;
             report.installed.extend(sub.installed);
+            report.notes.extend(sub.notes);
         }
         Ok(report)
     }
 
     /// Core flow: resolve the graph rooted at `root`, install every module,
     /// digest it, and upsert the lockfile.
-    fn install_from(&self, root: SourceSpec) -> Result<InstallReport> {
+    ///
+    /// `pin` is the revision of `root` when the caller has already worked it
+    /// out (an update has: it asked what is newest to know whether to move).
+    fn install_from(&self, root: SourceSpec, pin: Option<Pin>) -> Result<InstallReport> {
         let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
-        let result = self.resolve(root, &mut resolved);
+        let result = self.resolve(root, pin, &mut resolved);
 
         // Whatever happens, don't leave temp dirs behind.
         let cleanup = |resolved: &BTreeMap<String, Resolved>| {
@@ -300,6 +378,9 @@ impl Registry {
             };
             lock.upsert(entry.clone());
             report.installed.push(entry);
+            if let Some(note) = &r.note {
+                report.notes.push(format!("{name}: {note}"));
+            }
         }
 
         lock.save(&self.lock_path())?;
@@ -308,7 +389,17 @@ impl Registry {
     }
 
     /// Recursively fetch `spec` and its dependencies into temp dirs.
-    fn resolve(&self, spec: SourceSpec, acc: &mut BTreeMap<String, Resolved>) -> Result<()> {
+    fn resolve(&self, spec: SourceSpec, pin: Option<Pin>, acc: &mut BTreeMap<String, Resolved>) -> Result<()> {
+        let pin = match pin {
+            Some(pin) => pin,
+            None => self.pin(&spec)?,
+        };
+        // A release is asked for by its tag from here on, so the source, the
+        // statement's signature and a native library all come from it.
+        let spec = match (&pin, spec) {
+            (Pin::Release(tag), SourceSpec::Git { repo, .. }) => SourceSpec::Git { repo, version: Some(tag.clone()) },
+            (_, spec) => spec,
+        };
         let tempdir = self.new_temp()?;
         let meta = spec
             .fetch(&tempdir)
@@ -318,6 +409,26 @@ impl Registry {
             .with_context(|| format!("reading manifest of {}", spec.describe()))?;
         let name = manifest.module.name.clone();
         let version = manifest.module.version.clone();
+
+        // A release carries its own version. One that does not — `v0.2.0`
+        // whose manifest says 0.1.9 — is not what its signature was made
+        // over, and would install as unsigned. The team's is refused, said
+        // plainly; another's is theirs to get right, and is only remarked on.
+        if let (Pin::Release(tag), SourceSpec::Git { repo, .. }) = (&pin, &spec)
+            && tag_version(tag) != version
+        {
+            let said = format!("release {tag} of {repo} says version {version} in its limen.toml");
+            if crate::source::github_slug(repo).is_some_and(|slug| is_team(&slug)) {
+                let _ = std::fs::remove_dir_all(&tempdir);
+                bail!("{said}: a broken release, not installed");
+            }
+            eprintln!("[registry] warning: {said}");
+        }
+        let note = match &pin {
+            Pin::Release(tag) => Some(format!("release {tag}")),
+            Pin::Branch => Some(format!("branch {}, no releases", meta.branch)),
+            Pin::AsGiven => None,
+        };
 
         // Relative `path` dependencies resolve against the module's *original*
         // location (a local dir), not its temp copy. A git module's path deps —
@@ -379,6 +490,7 @@ impl Registry {
                 tempdir: tempdir.clone(),
                 branch: meta.branch,
                 commit: meta.commit,
+                note,
                 signature,
             },
         );
@@ -386,7 +498,7 @@ impl Registry {
         for (dep_name, dep_spec) in &manifest.dependencies {
             let sub = SourceSpec::from_dep(dep_spec, &origin_dir)
                 .with_context(|| format!("dependency {dep_name} of {name}"))?;
-            self.resolve(sub, acc)?;
+            self.resolve(sub, None, acc)?;
         }
         Ok(())
     }

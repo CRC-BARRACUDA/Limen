@@ -38,8 +38,8 @@ pub fn test_token(token: &str) -> Result<(), String> {
         .args([
             "-w",
             "\n@@LIMEN_META@@ %{http_code}",
-            "https://api.github.com/rate_limit",
         ])
+        .arg(crate::http::api("/rate_limit"))
         .no_console()
         .output()
         .map_err(|e| format!("running curl: {e}"))?;
@@ -210,7 +210,7 @@ pub struct RepoCandidate {
 /// prefix, not archived) — **without** fetching their manifests. Cheap: one
 /// request. The caller resolves each candidate via [`fetch_remote_module`].
 pub fn list_org_module_repos(org: &str) -> Result<Vec<RepoCandidate>> {
-    let url = format!("https://api.github.com/orgs/{org}/repos?per_page=100&type=public");
+    let url = crate::http::api(&format!("/orgs/{org}/repos?per_page=100&type=public"));
     // Conditional: a 304 (unchanged) reuses the cached body and, when
     // authenticated, doesn't count against the rate limit.
     let body = conditional_get(&["-sSL"], Some("application/vnd.github+json"), &url)
@@ -298,7 +298,7 @@ pub fn list_org_modules(org: &str) -> Result<Vec<RemoteModule>> {
 /// The short commit of `org/repo`'s `branch` tip on GitHub — the revision a
 /// fresh install would fetch. `None` on any error.
 fn fetch_latest_commit(org: &str, repo: &str, branch: &str) -> Option<String> {
-    let url = format!("https://api.github.com/repos/{org}/{repo}/commits/{branch}");
+    let url = crate::http::api(&format!("/repos/{org}/{repo}/commits/{branch}"));
     let body = conditional_get(&["-sSL"], Some("application/vnd.github+json"), &url)?;
     let json: serde_json::Value = serde_json::from_str(&body).ok()?;
     let sha = json.get("sha")?.as_str()?;
@@ -316,8 +316,7 @@ fn fetch_locale_meta(
     lang: &str,
 ) -> (Option<String>, Option<String>) {
     let get = || -> Option<(Option<String>, Option<String>)> {
-        let url =
-            format!("https://raw.githubusercontent.com/{org}/{repo}/{branch}/locales/{lang}.toml");
+        let url = crate::http::raw(&format!("/{org}/{repo}/{branch}/locales/{lang}.toml"));
         let out = crate::http::get(&["-fsSL"], None, &url).ok()?;
         if !out.status.success() {
             return None;
@@ -335,7 +334,7 @@ fn fetch_locale_meta(
 /// `None` if the repo has no manifest, it doesn't parse, or the fetch fails —
 /// which also serves to exclude non-module repos.
 fn fetch_manifest(org: &str, repo: &str, branch: &str) -> Option<limen_proto::Manifest> {
-    let url = format!("https://raw.githubusercontent.com/{org}/{repo}/{branch}/limen.toml");
+    let url = crate::http::raw(&format!("/{org}/{repo}/{branch}/limen.toml"));
     // raw.githubusercontent is a CDN (not the rate-limited API); auth is harmless
     // and lets private-repo manifests resolve too.
     let out = crate::http::get(&["-fsSL"], None, &url).ok()?;

@@ -32,6 +32,84 @@ pub(crate) fn token() -> Option<String> {
     TOKEN.read().ok().and_then(|t| t.clone())
 }
 
+/// Where GitHub is, when not at its own address: a test puts a server of its
+/// own there. `None` — always, outside tests — is GitHub.
+static GITHUB: RwLock<Option<String>> = RwLock::new(None);
+
+/// Send what is meant for GitHub to `base` instead: its API under `/api`, a
+/// repository's raw files under `/raw`. For tests.
+#[doc(hidden)]
+pub fn set_github_base(base: Option<String>) {
+    *GITHUB.write().unwrap() = base.map(|b| b.trim_end_matches('/').to_string());
+}
+
+/// The address of a GitHub API call: `path` begins with `/`.
+pub(crate) fn api(path: &str) -> String {
+    match GITHUB.read().ok().and_then(|b| b.clone()) {
+        Some(base) => format!("{base}/api{path}"),
+        None => format!("https://api.github.com{path}"),
+    }
+}
+
+/// The address of a file as a repository holds it: `path` begins with `/`.
+pub(crate) fn raw(path: &str) -> String {
+    match GITHUB.read().ok().and_then(|b| b.clone()) {
+        Some(base) => format!("{base}/raw{path}"),
+        None => format!("https://raw.githubusercontent.com{path}"),
+    }
+}
+
+/// What a server answered: not only whether it did.
+///
+/// "No such release" and "ask again in an hour" are both failures to `curl -f`,
+/// and they call for opposite things. A caller that has to tell them apart
+/// asks through [`request`] and reads the status.
+pub(crate) struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// The `message` of a GitHub error body, or the status alone.
+    pub(crate) fn github_error(&self) -> String {
+        serde_json::from_slice::<serde_json::Value>(&self.body)
+            .ok()
+            .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(String::from))
+            .map(|m| format!("GitHub: {m} (HTTP {})", self.status))
+            .unwrap_or_else(|| format!("GitHub answered HTTP {}", self.status))
+    }
+}
+
+const META: &[u8] = b"\n@@LIMEN_META@@ ";
+
+/// A GET whose answer is read whatever its status. An error is no answer at
+/// all: curl could not run, or reached nobody.
+pub(crate) fn request(accept: Option<&str>, url: &str) -> Result<Response> {
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sSL"]);
+    with_headers(&mut cmd, accept, token().as_deref());
+    // The status, after the body.
+    cmd.arg("-w").arg("\n@@LIMEN_META@@ %{http_code}");
+    let out = cmd
+        .arg(url)
+        .no_console()
+        .output()
+        .context("running curl (is it installed and on PATH?)")?;
+    if !out.status.success() {
+        bail!("no answer from {url}: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let at = out
+        .stdout
+        .windows(META.len())
+        .rposition(|w| w == META)
+        .with_context(|| format!("no answer from {url}"))?;
+    let meta = String::from_utf8_lossy(&out.stdout[at + META.len()..]).into_owned();
+    let status = meta.trim().parse().with_context(|| format!("no answer from {url}"))?;
+    let mut body = out.stdout;
+    body.truncate(at);
+    Ok(Response { status, body })
+}
+
 /// The headers every request carries: who we are, what we accept, and who we
 /// are authenticated as.
 pub(crate) fn with_headers(cmd: &mut Command, accept: Option<&str>, token: Option<&str>) {

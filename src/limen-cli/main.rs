@@ -167,6 +167,9 @@ fn main() -> Result<()> {
                     short_digest(&e.digest)
                 );
             }
+            for note in &report.notes {
+                println!("  {note}");
+            }
         }
         Command::List => {
             let reg = Registry::new(paths::home());
@@ -186,6 +189,9 @@ fn main() -> Result<()> {
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {
                 println!("  {} v{} {}", e.name, e.version, short_digest(&e.digest));
+            }
+            for note in &report.notes {
+                println!("  {note}");
             }
         }
         Command::Remove { name } => {

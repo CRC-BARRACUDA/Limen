@@ -10,21 +10,66 @@ use limen_proto::{NoConsole};
 
 use crate::registry::*;
 
+/// The organization whose modules are the team's own. Not a setting: what the
+/// user points the module list at (`default_org`) does not make a repository
+/// the team's.
+pub const TEAM_ORG: &str = "CRC-BARRACUDA";
+
+/// Whether an `owner/repo` is one of the team's repositories.
+pub(crate) fn is_team(slug: &str) -> bool {
+    slug.split_once('/').is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(TEAM_ORG))
+}
+
 /// The latest release tag for a repo (`owner/repo` or URL), version-normalized
 /// (leading `v` stripped). `None` if there's no release, or on any error.
 pub fn latest_release_version(repo: &str) -> Option<String> {
     if let Some(dir) = update_modules_dir() {
         return local_module_version(&dir, repo);
     }
-    let slug = github_slug(repo);
-    let url = format!("https://api.github.com/repos/{slug}/releases/latest");
-    let out = crate::http::get(&["-sSL"], Some("application/vnd.github+json"), &url).ok()?;
-    if !out.status.success() {
-        return None;
+    let tag = latest_release_tag(github_slug(repo)).ok()??;
+    Some(tag_version(&tag).to_string())
+}
+
+/// The latest release of `owner/repo`: its tag exactly as it is written
+/// (`v1.2.0`), which is the name a tarball and a release are asked for by.
+///
+/// `None` is "this repository has no release" and nothing else. A rate limit,
+/// or no network, is an error: GitHub did not say, and a caller must not take
+/// that for "there is none" and install something else in its place.
+/// (`releases/latest` already leaves drafts and pre-releases out.)
+pub(crate) fn latest_release_tag(slug: &str) -> Result<Option<String>> {
+    let url = crate::http::api(&format!("/repos/{slug}/releases/latest"));
+    let answer = crate::http::request(Some("application/vnd.github+json"), &url)?;
+    match answer.status {
+        200 => {
+            let json: serde_json::Value =
+                serde_json::from_slice(&answer.body).context("parsing release JSON")?;
+            let tag = json
+                .get("tag_name")
+                .and_then(|t| t.as_str())
+                .filter(|t| !t.is_empty())
+                .context("the latest release has no tag")?;
+            Ok(Some(tag.to_string()))
+        }
+        404 => Ok(None),
+        _ => bail!("{}", answer.github_error()),
     }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let tag = json.get("tag_name")?.as_str()?;
-    Some(tag.trim_start_matches('v').to_string())
+}
+
+/// The version a release tag stands for: `v1.2.0` and `1.2.0` are both 1.2.0.
+pub(crate) fn tag_version(tag: &str) -> &str {
+    tag.strip_prefix('v').unwrap_or(tag)
+}
+
+/// Whether version `latest` is above `current`, by their `major.minor.patch`.
+pub(crate) fn is_newer(latest: &str, current: &str) -> bool {
+    fn parts(s: &str) -> (u32, u32, u32) {
+        let mut it = s.trim().trim_start_matches('v').split('.').map(|p| {
+            p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)
+        });
+        (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+    }
+    parts(latest) > parts(current)
 }
 
 /// The GitHub `owner/repo` slug from a repo ref (short form or full URL).
@@ -49,8 +94,8 @@ pub(crate) fn native_lib_filename(entry: &str) -> String {
 /// the release for `version` (a git tag) if given, else the latest release.
 pub(crate) fn release_assets(slug: &str, version: Option<&str>) -> Result<Vec<(String, String)>> {
     let url = match version {
-        Some(tag) => format!("https://api.github.com/repos/{slug}/releases/tags/{tag}"),
-        None => format!("https://api.github.com/repos/{slug}/releases/latest"),
+        Some(tag) => crate::http::api(&format!("/repos/{slug}/releases/tags/{tag}")),
+        None => crate::http::api(&format!("/repos/{slug}/releases/latest")),
     };
     let output = crate::http::get(&["-sSL"], Some("application/vnd.github+json"), &url)
         .context("running curl")?;

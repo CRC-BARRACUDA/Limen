@@ -32,9 +32,11 @@ pub use github::{
     set_cache_dir as set_registry_cache_dir,
     test_token as test_github_token, RemoteModule, RepoCandidate,
 };
+#[doc(hidden)]
+pub use http::set_github_base;
 pub use http::set_token as set_github_token;
 pub use lockfile::{LockEntry, Lockfile};
-pub use release::latest_release_version;
+pub use release::{latest_release_version, TEAM_ORG};
 pub use registry::{
     set_update_modules_dir, InstallReport, Registry, VerifyItem,
     VerifyStatus,
