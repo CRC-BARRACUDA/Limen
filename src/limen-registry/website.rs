@@ -299,9 +299,60 @@ impl Asset {
     }
 }
 
+/// One file of a release of Limen itself.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LimenAsset {
+    /// As the packaging scripts name it: `Limen-<ver>-<os>-<arch>.{tar.gz,7z,exe}`.
+    pub filename: String,
+    #[serde(default)]
+    pub size: u64,
+    pub sha256: String,
+    /// The team's detached signature of the file, base64.
+    #[serde(default)]
+    pub signature: Option<String>,
+}
+
+impl LimenAsset {
+    /// The file's signature, as the bytes of a signature file.
+    pub fn file_signature(&self) -> Option<Vec<u8>> {
+        self.signature.as_deref().and_then(unbase64)
+    }
+}
+
+/// A published release of Limen itself.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LimenRelease {
+    pub version: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub assets: Vec<LimenAsset>,
+    #[serde(default)]
+    pub published_at: String,
+}
+
 // --------------------------------------------------------------------------- //
 // The calls.
 // --------------------------------------------------------------------------- //
+
+/// A release of Limen itself; `version` may be `latest`, the newest stable
+/// one. (Under `/limen/releases`: the site's `/releases` is another thing.)
+pub fn limen_release(version: &str, wait: Wait) -> R<LimenRelease> {
+    plain("release", version)?;
+    let found: LimenRelease = get(&format!("/limen/releases/{version}"), wait)?;
+    if version != "latest" && found.version != version {
+        return Err(WebError::Unavailable(format!("asked for Limen {version}, answered with {}", found.version)));
+    }
+    plain("release", &found.version)?;
+    Ok(found)
+}
+
+/// Download one file of a release of Limen to `dest`.
+pub fn limen_asset(version: &str, which: &LimenAsset, dest: &Path) -> R<()> {
+    plain("release", version)?;
+    plain("asset", &which.filename)?;
+    download(&format!("/limen/releases/{version}/assets/{}", which.filename), &which.sha256, dest)
+}
 
 /// The whole catalogue, in one request. Asked with the `ETag` of the last
 /// answer, so one that has not changed costs the website nothing to repeat.

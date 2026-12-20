@@ -2943,6 +2943,7 @@ dependencies = [
  "keyring",
  "limen-host",
  "limen-proto",
+ "limen-registry",
  "limen-sign",
  "serde",
  "serde_json",

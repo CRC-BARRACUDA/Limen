@@ -44,7 +44,7 @@ pub fn set_github_base(base: Option<String>) {
 }
 
 /// The address of a GitHub API call: `path` begins with `/`.
-pub(crate) fn api(path: &str) -> String {
+pub fn api(path: &str) -> String {
     match GITHUB.read().ok().and_then(|b| b.clone()) {
         Some(base) => format!("{base}/api{path}"),
         None => format!("https://api.github.com{path}"),

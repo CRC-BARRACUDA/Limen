@@ -37,7 +37,7 @@ pub use github::{
     test_token as test_github_token, RemoteModule, RepoCandidate,
 };
 #[doc(hidden)]
-pub use http::set_github_base;
+pub use http::{api as github_api_url, set_github_base};
 pub use http::set_token as set_github_token;
 pub use lockfile::{LockEntry, Lockfile};
 pub use release::{available_updates, latest_release_version, TEAM_ORG};

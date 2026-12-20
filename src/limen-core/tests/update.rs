@@ -3,6 +3,11 @@
 use std::process::Command;
 
 use limen_core::update::*;
+
+/// The registry's stand-in for the website and for GitHub: the same one,
+/// since Limen's own update goes through the same choice of source.
+#[path = "../../limen-registry/tests/support/mod.rs"]
+mod support;
 #[test]
 fn local_update_dir_picks_newest_matching_archive() {
     let (os, arch) = platform_needle();
@@ -223,4 +228,66 @@ fn a_local_builds_signature_is_the_file_beside_it() {
     let info = check_update_local(&dir, "0.1.0").unwrap();
     assert_eq!(info.signature_url.as_deref(), Some(format!("{}.sig", build.display()).as_str()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn limens_own_update_asks_the_website_first_and_never_goes_back() {
+    use support::{site, Reply};
+    let (_held, web) = site();
+    let (os, arch) = platform_needle();
+    let latest = "/site/api/v1/limen/releases/latest";
+    let github = "/api/repos/CRC-BARRACUDA/Limen/releases/latest";
+    let release = |version: &str| {
+        format!(
+            r#"{{"version":"{version}","notes":"What is new.","published_at":"2026-12-20T10:18:29Z","assets":[
+                {{"filename":"Limen-{version}-{os}-{arch}.tar.gz","os":"{os}","arch":"{arch}","kind":"archive",
+                  "url":"https://elsewhere.example/x","size":5,"sha256":"00","signature":"aGVsbG8="}},
+                {{"filename":"Limen-{version}-other-arch.tar.gz","os":"other","arch":"arch","kind":"archive",
+                  "size":5,"sha256":"11","signature":null}}]}}"#
+        )
+    };
+
+    // A newer release on the website: the update, with this machine's build.
+    web.put(latest, 200, release("9.1.0"));
+    let info = check_update("9.0.0").expect("an update");
+    assert_eq!((info.current.as_str(), info.latest.as_str(), info.notes.as_str()), ("9.0.0", "9.1.0", "What is new."));
+    let build = info.website.as_ref().expect("to be downloaded from the website");
+    assert_eq!(build.filename, format!("Limen-9.1.0-{os}-{arch}.tar.gz"));
+    assert_eq!(build.file_signature().as_deref(), Some(&b"hello"[..]));
+    assert_eq!(info.asset_url.as_deref(), Some(build.filename.as_str()));
+    assert!(web.asked(github).is_empty(), "GitHub was not asked");
+
+    // The same version, or an older one: not an update, whoever offers it.
+    assert!(check_update("9.1.0").is_none());
+    assert!(check_update("9.2.0").is_none(), "a website offering an older build");
+
+    // No release there, or too many requests: nothing — and not GitHub's turn.
+    web.put(github, 200, r#"{"tag_name":"v9.9.9","html_url":"https://x","body":"","assets":[]}"#);
+    web.say(latest, vec![Reply::new(404, r#"{"error":"release_not_found"}"#)]);
+    assert!(check_update("9.0.0").is_none());
+    web.say(latest, vec![Reply::new(429, "{}").header("Retry-After", "1")]);
+    let started = std::time::Instant::now();
+    assert!(check_update("9.0.0").is_none());
+    assert!(started.elapsed() < std::time::Duration::from_secs(1), "the background check does not wait");
+    assert!(web.asked(github).is_empty());
+
+    // The website down: GitHub, as it always was.
+    web.say(latest, vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
+    let name = format!("Limen-9.9.9-{os}-{arch}.tar.gz");
+    web.put(
+        github,
+        200,
+        format!(
+            r#"{{"tag_name":"v9.9.9","html_url":"https://x/rel","body":"From GitHub.","assets":[
+                {{"name":"{name}","browser_download_url":"https://x/{name}"}},
+                {{"name":"{name}.sig","browser_download_url":"https://x/{name}.sig"}}]}}"#
+        ),
+    );
+    let info = check_update("9.0.0").expect("an update, from GitHub");
+    assert_eq!((info.latest.as_str(), info.notes.as_str()), ("9.9.9", "From GitHub."));
+    assert!(info.website.is_none());
+    assert_eq!(info.asset_url.as_deref(), Some(format!("https://x/{name}").as_str()));
+    assert_eq!(info.signature_url.as_deref(), Some(format!("https://x/{name}.sig").as_str()));
+    // And GitHub behind what is running: not an update either.
+    assert!(check_update("9.9.9").is_none());
 }
