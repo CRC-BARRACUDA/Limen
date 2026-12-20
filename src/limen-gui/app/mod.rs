@@ -184,6 +184,9 @@ pub struct LimenApp {
     // Modules available in the GitHub org
     pub(crate) remote: Vec<RemoteModule>,
     pub(crate) remote_error: Option<String>,
+    /// The list of available modules came from GitHub because the website
+    /// was unavailable: said on the page, so it is not taken for the usual.
+    pub(crate) remote_from_github: bool,
     pub(crate) remote_loading: bool,
     pub(crate) remote_fetched: bool,
     /// The repo currently being installed, if any (disables Install + shows a spinner).
@@ -211,6 +214,9 @@ pub struct LimenApp {
     pub(crate) animations: bool,
     /// Whether passing notices are shown (persisted in settings).
     pub(crate) alerts: bool,
+    /// Whether the Limen website is asked for modules and updates before
+    /// GitHub (persisted in settings).
+    pub(crate) use_website: bool,
 
     /// The active UI language (persisted in settings; mirrors `i18n`'s global).
     pub(crate) language: i18n::Lang,
@@ -419,6 +425,7 @@ impl LimenApp {
             filter: ModuleFilter::All,
             remote: Vec::new(),
             remote_error: None,
+            remote_from_github: false,
             remote_loading: false,
             remote_fetched: false,
             installing: None,
@@ -434,6 +441,7 @@ impl LimenApp {
             zoom: ui::Glide::resting(ui_scale),
             animations,
             alerts,
+            use_website: limen_core::Config::load().map(|c| c.use_website).unwrap_or(true),
             language,
             page_at: None,
             about_revealed_at: None,
@@ -815,6 +823,16 @@ impl LimenApp {
         }
     }
 
+    /// Persist whether the website is asked first, tell the registry, and
+    /// list the available modules again: they may now come from elsewhere.
+    pub(crate) fn save_use_website(&mut self) {
+        let mut cfg = limen_core::Config::load().unwrap_or_default();
+        cfg.use_website = self.use_website;
+        let _ = cfg.save();
+        limen_registry::set_website(cfg.website_api());
+        self.remote_fetched = false;
+    }
+
     pub(crate) fn save_alerts(&self) {
         if let Ok(mut cfg) = limen_core::Config::load() {
             cfg.alerts = self.alerts;
@@ -1099,6 +1117,9 @@ impl LimenApp {
                         self.remote.sort_by(|a, b| a.name.cmp(&b.name));
                     }
                     self.remote_error = None;
+                }
+                Event::RemoteFromGitHub => {
+                    self.remote_from_github = true;
                 }
                 Event::RemoteDone(result) => {
                     self.remote_loading = false;

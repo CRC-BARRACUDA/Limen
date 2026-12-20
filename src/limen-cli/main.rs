@@ -30,6 +30,10 @@ struct Cli {
     #[arg(long, global = true)]
     allow_untrusted: bool,
 
+    /// Do not ask the Limen website for modules: GitHub only, for this run.
+    #[arg(long, global = true)]
+    no_website: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -116,8 +120,11 @@ enum Command {
 /// Tell the registry where the website is — the first source of modules —
 /// or that it is turned off in the settings. Settings that cannot be read
 /// are the defaults: it is on.
-fn ask_the_website_first() {
-    limen_registry::set_website(Config::load().unwrap_or_default().website_api());
+///
+/// `not_this_run`: `--no-website` — GitHub only, whatever the settings say.
+fn ask_the_website_first(not_this_run: bool) {
+    let api = if not_this_run { None } else { Config::load().unwrap_or_default().website_api() };
+    limen_registry::set_website(api);
 }
 
 fn main() -> Result<()> {
@@ -160,7 +167,7 @@ fn main() -> Result<()> {
             engine.shutdown();
         }
         Command::Add { reference, allow_unsigned } => {
-            ask_the_website_first();
+            ask_the_website_first(cli.no_website);
             let reg = Registry::new(paths::home()).accept_unsigned(*allow_unsigned);
             let report = reg.add(reference).map_err(explain_unsigned).context("installing module")?;
             println!(
@@ -194,7 +201,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Update { name, allow_unsigned } => {
-            ask_the_website_first();
+            ask_the_website_first(cli.no_website);
             let reg = Registry::new(paths::home()).accept_unsigned(*allow_unsigned);
             let report = reg.update(name.as_deref()).map_err(explain_unsigned)?;
             println!("updated {} module(s)", report.installed.len());

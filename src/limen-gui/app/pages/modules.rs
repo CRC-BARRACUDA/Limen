@@ -27,6 +27,7 @@ pub(crate) fn modules_page(
     remote: &[RemoteModule],
     remote_loading: bool,
     remote_error: &Option<String>,
+    remote_from_github: bool,
     installing: &Option<String>,
     installing_runtime: &Option<String>,
     filter: &mut ModuleFilter,
@@ -239,6 +240,12 @@ pub(crate) fn modules_page(
             shown += 1;
         }
 
+        // Said, so that a list from the fallback is not taken for the usual
+        // one: GitHub may be behind the website.
+        if remote_from_github {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(i18n::t("modules.from_github")).small().color(ui::color::TEXT_MUTED));
+        }
         if let Some(err) = remote_error {
             ui.add_space(8.0);
             ui.label(
@@ -756,6 +763,7 @@ mod entrance {
                         &[],
                         false,
                         &None,
+                        false,
                         &None,
                         &None,
                         &mut ModuleFilter::All,

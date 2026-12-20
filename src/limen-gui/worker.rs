@@ -147,6 +147,10 @@ pub enum Event {
     RemoteFound(RemoteModule),
     /// The available-module listing finished (`Ok`) or the org list failed.
     RemoteDone(Result<(), String>),
+    /// The list being streamed comes from GitHub because the website could
+    /// not be asked — not because it is turned off, or the list is another
+    /// organization's: those are what the user chose.
+    RemoteFromGitHub,
     /// A run finished.
     RunDone {
         tag: RunTag,
@@ -532,6 +536,9 @@ fn run(
                         }
                         limen_registry::Tried::GitHub { why } => {
                             let _ = evt.send(Event::Log(format!("[modules] listing from GitHub: {why}")));
+                            if matches!(limen_registry::choice::source(), limen_registry::RegistrySource::GitHub { .. }) {
+                                let _ = evt.send(Event::RemoteFromGitHub);
+                            }
                         }
                     }
                     let candidates = match list_org_module_repos(&org) {
