@@ -72,9 +72,11 @@ enum Command {
         #[arg(long = "target", value_name = "ID")]
         targets: Vec<String>,
     },
-    /// Install a module (and its dependencies) from GitHub or a local path.
+    /// Install a module (and its dependencies): one of the catalogue by its
+    /// name, one from a repository, or a local path.
     Add {
-        /// e.g. `owner/repo`, `owner/repo@1.2.0`, `./path/to/module`, `file:/abs`.
+        /// e.g. `sysinfo`, `sysinfo@0.2.0`, `owner/repo`, `owner/repo@1.2.0`,
+        /// `./path/to/module`, `file:/abs`.
         reference: String,
         /// Install it even if it is not signed by the Limen team.
         #[arg(long)]

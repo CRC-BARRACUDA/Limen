@@ -36,11 +36,7 @@ impl SourceSpec {
         if let Some(rest) = input.strip_prefix("file:") {
             return SourceSpec::Path { path: PathBuf::from(rest) };
         }
-        let looks_like_path = input.starts_with("./")
-            || input.starts_with("../")
-            || input.starts_with('/')
-            || Path::new(input).exists();
-        if looks_like_path {
+        if looks_like_path(input) || Path::new(input).exists() {
             return SourceSpec::Path { path: PathBuf::from(input) };
         }
         match input.split_once('@') {
@@ -149,6 +145,36 @@ impl SourceSpec {
             },
         }
     }
+}
+
+/// Whether a reference is written as a path — whether or not anything is
+/// there. `.\module` and `C:\work\module` are paths as `./module` is: one
+/// that is mistyped is a directory that is not there, and is told so, and is
+/// not looked for anywhere else under that name.
+fn looks_like_path(input: &str) -> bool {
+    let drive = {
+        let b = input.as_bytes();
+        b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+    };
+    input.starts_with("./") || input.starts_with("../") || input.starts_with('/') || input.contains('\\') || drive
+}
+
+/// A reference that is a module's name in the website's catalogue — `sysinfo`,
+/// `sysinfo@0.2.0` — and the version asked for, if one was.
+///
+/// What is not a path and not a repository: no `/`, so it is neither
+/// `owner/repo` nor a URL. A directory of that name comes first, as it always
+/// has — a local path has always meant "mine" — which is why this is asked
+/// only of what is not on the disk.
+pub(crate) fn catalogue_name(input: &str) -> Option<(&str, Option<&str>)> {
+    if input.starts_with("file:") || looks_like_path(input) || input.contains('/') || input.starts_with("git@") {
+        return None;
+    }
+    let (name, version) = match input.split_once('@') {
+        Some((name, version)) => (name, Some(version)),
+        None => (input, None),
+    };
+    (!name.is_empty() && !Path::new(input).exists()).then_some((name, version))
 }
 
 /// Git revision a module was installed from.
@@ -369,6 +395,31 @@ mod tests {
         // Malformed shorthands → None.
         assert_eq!(github_slug("justaword"), None);
         assert_eq!(github_slug("owner/repo/extra"), None);
+    }
+
+    #[test]
+    fn a_reference_is_a_path_a_repository_or_a_name() {
+        // A name in the catalogue: a bare word, with a version or without.
+        assert_eq!(catalogue_name("sysinfo"), Some(("sysinfo", None)));
+        assert_eq!(catalogue_name("sysinfo@0.2.0"), Some(("sysinfo", Some("0.2.0"))));
+        // A repository, in any spelling, is not one.
+        for repo in ["owner/repo", "owner/repo@1.0.0", "https://github.com/owner/repo", "git@github.com:owner/repo.git"] {
+            assert_eq!(catalogue_name(repo), None, "{repo}");
+            assert!(matches!(SourceSpec::parse_ref(repo), SourceSpec::Git { .. }), "{repo}");
+        }
+        // Nor is anything written as a path — there or not: a mistyped path
+        // is a missing directory, not a module to look up.
+        for path in ["./nope", "../nope", "/nope", "file:nope", r".\nope", r"C:\work\nope", "C:nope", r"nope\sub"] {
+            assert_eq!(catalogue_name(path), None, "{path}");
+            assert!(matches!(SourceSpec::parse_ref(path), SourceSpec::Path { .. }), "{path}");
+        }
+        // A directory of the name wins over the catalogue.
+        let here = std::env::temp_dir().join(format!("limen-name-{}", std::process::id()));
+        std::fs::create_dir_all(&here).unwrap();
+        assert_eq!(catalogue_name(here.to_str().unwrap()), None);
+        let _ = std::fs::remove_dir_all(&here);
+        assert_eq!(catalogue_name(""), None);
+        assert_eq!(catalogue_name("@1.0.0"), None);
     }
 
     #[test]

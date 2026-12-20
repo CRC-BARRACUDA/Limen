@@ -231,9 +231,55 @@ impl Registry {
 
     /// Install a module (and its dependency graph) from a ref like
     /// `owner/repo@1.2.0`, a `file:`/local path, updating the lockfile.
+    ///
+    /// A bare name — `sysinfo`, `sysinfo@0.2.0` — is a module of the website's
+    /// catalogue, unless a directory of that name is here: that comes first,
+    /// and the report says it did.
     pub fn add(&self, reference: &str) -> Result<InstallReport> {
+        if let Some((name, version)) = crate::source::catalogue_name(reference) {
+            return self.add_by_name(name, version);
+        }
         let root = SourceSpec::parse_ref(reference);
-        self.install_from(root, None, &Catalogue::default())
+        let shadows = matches!(&root, SourceSpec::Path { .. })
+            && !reference.contains(['/', '\\', ':'])
+            && !reference.starts_with('.');
+        let mut report = self.install_from(root, None, &Catalogue::default())?;
+        if shadows {
+            report.notes.push(format!(
+                "installed the directory {reference} that is here, not a module of that name from the catalogue"
+            ));
+        }
+        Ok(report)
+    }
+
+    /// Install a module of the website's catalogue by its name, at `version`
+    /// or at its newest.
+    ///
+    /// Only the website can say which repository a name means, so there is
+    /// no going to GitHub for it: with the website out of reach the error
+    /// says so, and to name the repository. A name the catalogue does not
+    /// have is not tried as anything else.
+    fn add_by_name(&self, name: &str, version: Option<&str>) -> Result<InstallReport> {
+        use crate::choice::Tried;
+        use crate::website::{self, Wait, WebError};
+        let asked = version.unwrap_or("latest");
+        let found = match crate::choice::ask(|| website::version(name, asked, Wait::Yes)) {
+            Tried::Website(found) => found,
+            Tried::Refused(WebError::Missing { code, .. }) if code == "version_not_found" && version.is_some() => {
+                bail!("the catalogue has no version {asked} of {name}")
+            }
+            Tried::Refused(WebError::Missing { .. }) => bail!("no such module in the catalogue: {name}"),
+            Tried::Refused(no) => return Err(no.into()),
+            Tried::GitHub { why } => bail!(
+                "{name} is a name in the website's catalogue, and {why}; \
+                 install it by its repository instead: `owner/repo`"
+            ),
+        };
+        // From here on it is the module of that repository, as if it had
+        // been asked for by it: the lockfile entry is the same.
+        let spec = SourceSpec::Git { repo: found.repo.clone(), version: None };
+        let pin = Pin::Website { name: found.name, version: found.version };
+        self.install_from(spec, Some(pin), &Catalogue::default())
     }
 
     /// Install a module (and its dependency graph) from a source already
@@ -522,8 +568,21 @@ impl Registry {
             match self.fetch_from_website(name, version, &tempdir)? {
                 Some(fetched) => from_website = Some(fetched),
                 None => {
+                    // GitHub, then — for this same version. It may lag behind
+                    // the website, and an older release in place of the one
+                    // that was listed is not what was asked for: for an
+                    // update it would be a downgrade.
                     let _ = std::fs::remove_dir_all(&tempdir);
-                    pin = self.github_pin(&spec)?;
+                    let on_github = self.github_pin(&spec)?;
+                    if let Pin::Release(tag) = &on_github
+                        && tag_version(tag) != version
+                    {
+                        bail!(
+                            "the website stopped answering, and GitHub does not have {name} {version} \
+                             (its latest is {tag}): try again later"
+                        );
+                    }
+                    pin = on_github;
                 }
             }
         }

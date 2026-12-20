@@ -313,3 +313,84 @@ fn the_background_check_reads_the_catalogue_and_skips_a_busy_round() {
     assert_eq!(found.get("outside").map(String::as_str), Some("0.2.0"));
     assert_eq!(found.len(), 2);
 }
+
+#[test]
+fn a_module_is_added_by_its_name_in_the_catalogue() {
+    let (_held, web) = site();
+    let slug = "CRC-BARRACUDA/limen-byname";
+    web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), Some(&signature()), &[]);
+
+    // By name: the website says which repository it is, and the lockfile
+    // entry is the one `add owner/repo` would have made.
+    let reg = registry();
+    let report = reg.add("signed-demo").unwrap();
+    let entry = &report.installed[0];
+    assert_eq!((entry.source.as_str(), entry.reference.as_str()), ("git", slug));
+    assert_eq!((entry.version.as_str(), entry.signed_by.as_str()), ("1.2.3", "test team"));
+    assert_eq!(report.notes, ["signed-demo: release 1.2.3, from the website"]);
+    // A version asked for by name.
+    assert_eq!(registry().add("signed-demo@1.2.3").unwrap().installed[0].version, "1.2.3");
+    web.say(&format!("{P}/modules/signed-demo/versions/9.9.9"), vec![Reply::new(404, r#"{"error":"version_not_found"}"#)]);
+    let err = format!("{:#}", registry().add("signed-demo@9.9.9").unwrap_err());
+    assert!(err.contains("the catalogue has no version 9.9.9 of signed-demo"), "{err}");
+
+    // A name the catalogue does not have is not tried as anything else.
+    web.say(&format!("{P}/modules/nosuch/versions/latest"), vec![Reply::new(404, r#"{"error":"module_not_found"}"#)]);
+    let err = format!("{:#}", registry().add("nosuch").unwrap_err());
+    assert!(err.contains("no such module in the catalogue: nosuch"), "{err}");
+    assert!(web.asked("/api/repos/nosuch").is_empty() && web.asked("nosuch/tarball").is_empty());
+
+    // A name cannot fall back: without the website there is no knowing
+    // which repository it means.
+    web.say(&format!("{P}/modules/signed-demo/versions/latest"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
+    let err = format!("{:#}", registry().add("signed-demo").unwrap_err());
+    assert!(err.contains("owner/repo") && err.contains("registry_unavailable"), "{err}");
+    limen_registry::set_website(None);
+    let err = format!("{:#}", registry().add("signed-demo").unwrap_err());
+    assert!(err.contains("turned off") && err.contains("owner/repo"), "{err}");
+    assert!(github_asked(web, slug).is_empty());
+}
+
+#[test]
+fn a_directory_of_the_name_comes_before_the_catalogue_and_says_so() {
+    let (_held, web) = site();
+    let before = web.asked(P).len();
+    // A module's directory, by a bare name, from where the command is run.
+    let work = tmp("cwd");
+    let made = module("localmod", "0.0.1");
+    std::fs::rename(&made, work.join("localmod-here")).unwrap();
+    let was = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&work).unwrap();
+    let report = registry().add("localmod-here");
+    std::env::set_current_dir(was).unwrap();
+    let report = report.unwrap();
+    assert_eq!(report.installed[0].source, "path");
+    assert!(report.notes.iter().any(|n| n.contains("the directory localmod-here that is here")), "{:?}", report.notes);
+    assert_eq!(web.asked(P).len(), before, "the website was not asked");
+
+    // A path that is mistyped is a missing directory — not a name to look up.
+    let err = format!("{:#}", registry().add(r".\no-such-module").unwrap_err());
+    assert!(err.contains("is not a directory"), "{err}");
+    assert_eq!(web.asked(P).len(), before);
+}
+
+#[test]
+fn github_lagging_behind_is_not_taken_for_the_version_the_website_listed() {
+    let (_held, web) = site();
+    let slug = "someone/limen-web-lag";
+    web.catalogue(&[("lag", slug, "0.1.0")]);
+    web.publish("lag", slug, "0.1.0", &module("lag", "0.1.0"), None, &[]);
+    let reg = registry().accept_unsigned(true);
+    reg.add(slug).unwrap();
+
+    // 0.2.0 is listed, then the website stops answering; GitHub still has
+    // only 0.1.0. Not installed in its place — on an update least of all.
+    web.catalogue(&[("lag", slug, "0.2.0")]);
+    web.say(&format!("{P}/modules/lag/versions/0.2.0"), vec![Reply::new(502, "")]);
+    web.latest(slug, "v0.1.0");
+    web.release(slug, "v0.1.0", &module("lag", "0.1.0"), &[]);
+    let err = format!("{:#}", reg.update(Some("lag")).unwrap_err());
+    assert!(err.contains("GitHub does not have lag 0.2.0") && err.contains("v0.1.0"), "{err}");
+    assert_eq!(reg.list().unwrap()[0].version, "0.1.0");
+    assert!(github_asked(web, slug).iter().all(|p| !p.contains("/tarball")));
+}
