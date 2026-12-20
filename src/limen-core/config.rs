@@ -114,6 +114,17 @@ pub struct Config {
     #[serde(default)]
     pub avatar_asset_base: Option<String>,
 
+    /// The Limen website's API root (`https://limen…/api/v1`): where modules
+    /// and Limen's own releases are asked for first, before GitHub. Absent =
+    /// this build's [environment](crate::environment). `LIMEN_WEBSITE_URL` wins.
+    #[serde(default)]
+    pub website_url: Option<String>,
+
+    /// Whether the website is asked at all. Off = GitHub only, as before the
+    /// website was a source. Defaults to on.
+    #[serde(default = "default_true")]
+    pub use_website: bool,
+
     /// Lock the vault after this many minutes without use. Absent = 15;
     /// 0 = never.
     #[serde(default)]
@@ -159,6 +170,8 @@ impl Default for Config {
             account: None,
             avatar_url: None,
             avatar_asset_base: None,
+            website_url: None,
+            use_website: true,
             vault_lock_minutes: None,
             vault_keyfile: None,
             gpg_key: None,
@@ -231,6 +244,27 @@ impl Config {
         let mut raw = serde_json::to_value(self)?;
         raw["version"] = Value::from(VERSION);
         write(&raw)
+    }
+
+    /// The website's API root to ask first, without a trailing `/` — or
+    /// `None` when the website is turned off and GitHub is the only source.
+    /// `LIMEN_WEBSITE_URL` in the environment wins over the settings, and
+    /// those over this build's environment.
+    pub fn website_api(&self) -> Option<String> {
+        self.website_api_with(std::env::var("LIMEN_WEBSITE_URL").ok())
+    }
+
+    /// [`Config::website_api`], given what the environment variable holds.
+    #[doc(hidden)]
+    pub fn website_api_with(&self, variable: Option<String>) -> Option<String> {
+        if !self.use_website {
+            return None;
+        }
+        let set = |v: Option<String>| v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let url = set(variable)
+            .or_else(|| set(self.website_url.clone()))
+            .unwrap_or_else(|| crate::environment::current().website_api.to_string());
+        Some(url.trim_end_matches('/').to_string())
     }
 
     /// The directories to search for modules: the default modules dir first,

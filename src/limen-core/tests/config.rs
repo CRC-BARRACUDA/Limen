@@ -120,3 +120,30 @@ fn a_file_without_a_version_is_upgraded() {
         assert_eq!(file["animations"], true);
     });
 }
+
+#[test]
+fn the_website_is_this_builds_unless_told_otherwise_and_can_be_turned_off() {
+    let mut cfg = Config::default();
+    let built_in = limen_core::environment::current().website_api;
+    assert_eq!(cfg.website_api_with(None).as_deref(), Some(built_in));
+    assert!(built_in.ends_with("/api/v1"));
+
+    // The settings over the build, the variable over the settings; a blank
+    // one is not one, and a trailing `/` is not part of the address.
+    cfg.website_url = Some(" https://limen-dev.barracuda-team.tech/api/v1/ ".into());
+    assert_eq!(cfg.website_api_with(None).as_deref(), Some("https://limen-dev.barracuda-team.tech/api/v1"));
+    assert_eq!(cfg.website_api_with(Some("  ".into())).as_deref(), Some("https://limen-dev.barracuda-team.tech/api/v1"));
+    assert_eq!(cfg.website_api_with(Some("http://127.0.0.1:8080/api/v1".into())).as_deref(), Some("http://127.0.0.1:8080/api/v1"));
+
+    // Turned off: nothing to ask, whatever else is set.
+    cfg.use_website = false;
+    assert_eq!(cfg.website_api_with(Some("http://127.0.0.1:8080/api/v1".into())), None);
+
+    // A settings file from before the website was a source has it on.
+    let old: Config = serde_json::from_str(r#"{"animations": false}"#).unwrap();
+    assert!(old.use_website && old.website_url.is_none());
+
+    for env in [&limen_core::environment::LOCAL, &limen_core::environment::DEV, &limen_core::environment::PRODUCTION] {
+        assert!(env.website_api.starts_with("https://") && env.website_api.ends_with("/api/v1"), "{}", env.name);
+    }
+}
