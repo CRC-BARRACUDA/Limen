@@ -14,9 +14,13 @@
 #   limen-module.asc   the signature of the module's statement — one line:
 #                      its name, version and the digest of its files
 #   <FILE>.sig         one per FILE
+#   <name>-<version>.tar.gz
+#                      the module's files, exactly those the statement is of:
+#                      the source archive the Limen website serves
 #
-# Upload them to the module's GitHub release for that version, beside its other
-# files:   gh release upload v<version> <out>\limen-module.asc <out>\*.sig
+# Upload the signatures to the module's GitHub release for that version, beside
+# its other files:   gh release upload v<version> <out>\limen-module.asc <out>\*.sig
+# The website takes the archive, the signatures and FILEs.
 #
 # The statement is worked out from an export of REF — the files exactly as the
 # repository has them, which is what Limen downloads — never from the working
@@ -129,6 +133,29 @@ try {
         Write-Host "   note: this is the commit's content, not the working copy's"
     }
 
+    $name = ($said -split '\s+')[1]
+    $version = ($said -split '\s+')[2]
+
+    # The same export, kept: what the website serves as this version's source.
+    # Under one top directory, as GitHub's archive is — Limen takes that off.
+    $archive = Join-Path $Out "$name-$version.tar.gz"
+    & git -C $Repo -c core.autocrlf=false archive --format=tar.gz "--prefix=$name-$version/" -o $archive $commit
+    if ($LASTEXITCODE -ne 0) { Stop-With "git could not write $archive" 1 }
+    # And it is what was stated: unpacked, it gives the same statement.
+    $checkDir = Join-Path $work 'check'
+    $checkStatement = Join-Path $work 'check-statement'
+    New-Item -ItemType Directory -Force -Path $checkDir | Out-Null
+    & tar -xzf $archive -C $checkDir
+    if ($LASTEXITCODE -ne 0) { Stop-With "tar could not unpack $archive" 1 }
+    $again = ''
+    if ((Invoke-Quiet $cli @('module-statement', (Join-Path $checkDir "$name-$version")) -Stdout $checkStatement) -eq 0) {
+        $again = [IO.File]::ReadAllText($checkStatement).Trim()
+    }
+    if ($again -ne $said) {
+        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+        Stop-With ">> $archive does not hold the files the statement is of" 1
+    }
+
     Write-Host ">> signing with $signKey"
     $moduleSig = Join-Path $Out 'limen-module.asc'
     & gpg --batch --yes --local-user $signKey --armor --detach-sign -o $moduleSig $statement
@@ -163,12 +190,13 @@ try {
         }
     }
 
-    $version = ($said -split '\s+')[2]
     Write-Host ''
     Write-Host 'written:'
     foreach ($w in $written) { Write-Host "  $w" }
-    Write-Host 'upload them to the release of this version, for example:'
+    Write-Host "  $archive"
+    Write-Host 'upload the signatures to the release of this version, for example:'
     Write-Host "  gh release upload v$version $(($written | ForEach-Object { '"' + $_ + '"' }) -join ' ')"
+    Write-Host "the website takes them and the archive: $archive"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

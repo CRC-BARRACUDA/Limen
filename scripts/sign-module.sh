@@ -14,9 +14,13 @@
 #   limen-module.asc   the signature of the module's statement — one line:
 #                      its name, version and the digest of its files
 #   <FILE>.sig         one per FILE
+#   <name>-<version>.tar.gz
+#                      the module's files, exactly those the statement is of:
+#                      the source archive the Limen website serves
 #
-# Upload them to the module's GitHub release for that version, beside its other
-# files:   gh release upload v<version> <out>/limen-module.asc <out>/*.sig
+# Upload the signatures to the module's GitHub release for that version, beside
+# its other files:   gh release upload v<version> <out>/limen-module.asc <out>/*.sig
+# The website takes the archive, the signatures and FILEs.
 #
 # The statement is worked out from an export of REF — the files exactly as the
 # repository has them, which is what Limen downloads — never from the working
@@ -72,6 +76,23 @@ if [ "$commit" != "$(git -C "$repo" rev-parse HEAD)" ] || [ -n "$(git -C "$repo"
     echo "   note: this is the commit's content, not the working copy's"
 fi
 
+name=$(awk '{print $2}' "$export_dir.statement")
+version=$(awk '{print $3}' "$export_dir.statement")
+
+# The same export, kept: what the website serves as this version's source.
+# Under one top directory, as GitHub's archive is — Limen takes that off.
+archive="$out/$name-$version.tar.gz"
+git -C "$repo" -c core.autocrlf=false archive --format=tar.gz --prefix="$name-$version/" -o "$archive" "$commit"
+# And it is what was stated: unpacked, it gives the same statement.
+check_dir=$(mktemp -d)
+trap 'rm -rf "$export_dir" "$export_dir.statement" "$check_dir"' EXIT
+tar -xzf "$archive" -C "$check_dir"
+if [ "$("$cli" module-statement "$check_dir/$name-$version")" != "$(cat "$export_dir.statement")" ]; then
+    echo ">> $archive does not hold the files the statement is of" >&2
+    rm -f "$archive"
+    exit 1
+fi
+
 echo ">> signing with $sign_key"
 gpg --batch --yes --local-user "$sign_key" --armor --detach-sign -o "$out/limen-module.asc" "$export_dir.statement"
 written=("$out/limen-module.asc")
@@ -98,9 +119,9 @@ if [ "$ok" = 0 ]; then
     fi
 fi
 
-version=$(awk '{print $3}' "$export_dir.statement")
 echo
 echo "written:"
-printf '  %s\n' "${written[@]}"
-echo "upload them to the release of this version, for example:"
+printf '  %s\n' "${written[@]}" "$archive"
+echo "upload the signatures to the release of this version, for example:"
 echo "  gh release upload v$version ${written[*]}"
+echo "the website takes them and the archive: $archive"
