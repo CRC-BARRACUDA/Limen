@@ -23,6 +23,7 @@ pub(crate) fn modules_page(
     inactive: &HashMap<String, Inactive>,
     git_installed: &HashSet<String>,
     git_meta: &HashMap<String, (String, String, String)>,
+    standing: &HashMap<String, (limen_registry::Standing, String)>,
     available_updates: &HashMap<String, String>,
     remote: &[RemoteModule],
     remote_loading: bool,
@@ -188,6 +189,7 @@ pub(crate) fn modules_page(
                     inactive.get(&m.name),
                     git_installed.contains(&m.name),
                     git_meta.get(&m.name),
+                    standing.get(&m.name),
                     // Asked again against the version installed now. The list
                     // is filled by background checks that may land out of
                     // order: one begun before an update can answer after it,
@@ -286,6 +288,9 @@ pub(crate) fn module_card(
     inactive: Option<&Inactive>,
     from_git: bool,
     git_meta: Option<&(String, String, String)>,
+    // What Limen says of it, and where it was installed from. None: it is
+    // not in the lockfile — put in the modules directory by hand.
+    standing: Option<&(limen_registry::Standing, String)>,
     latest: Option<&str>,
     installing: &Option<String>,
     installing_runtime: &Option<String>,
@@ -366,6 +371,7 @@ pub(crate) fn module_card(
                                     .monospace()
                                     .color(ui::color::TEXT_MUTED),
                             );
+                            mark_badge(ui, standing.map(|(s, _)| *s).unwrap_or(limen_registry::Standing::Local));
                             for cap in &m.capabilities {
                                 badge(ui, cap);
                             }
@@ -428,11 +434,25 @@ pub(crate) fn module_card(
                             }
                             // Whose signature it was installed under, or that
                             // it had none of the team's.
-                            lines.push(if signed_by.is_empty() {
-                                i18n::t("about.unsigned")
-                            } else {
-                                format!("{} - {signed_by}", i18n::t("about.signed_by"))
-                            });
+                            use limen_registry::Standing;
+                            match standing {
+                                // The explanation, in place of the bare
+                                // "signed by": what the mark claims.
+                                Some((Standing::Official, _)) => lines.push(i18n::t("about.official")),
+                                Some((Standing::Modified, _)) => lines.push(i18n::t("about.modified")),
+                                _ => {
+                                    lines.push(if signed_by.is_empty() {
+                                        i18n::t("about.unsigned")
+                                    } else {
+                                        format!("{} - {signed_by}", i18n::t("about.signed_by"))
+                                    });
+                                    // Not the team's: say whose, by where it
+                                    // came from.
+                                    if let Some((Standing::ThirdParty, from)) = standing {
+                                        lines.push(format!("{} - {from}", i18n::t("about.third_party")));
+                                    }
+                                }
+                            }
                             if !lines.is_empty() {
                                 ui.add_space(4.0);
                                 for line in lines {
@@ -617,6 +637,7 @@ pub(crate) fn available_card(
                                         .color(ui::color::TEXT_MUTED),
                                 );
                             }
+                            mark_badge_pending(ui, limen_registry::is_team_repo(&r.repo));
                             for cap in &r.capabilities {
                                 badge(ui, cap);
                             }
@@ -758,6 +779,7 @@ mod entrance {
                         &mods,
                         &HashMap::new(),
                         &HashSet::new(),
+                        &HashMap::new(),
                         &HashMap::new(),
                         &HashMap::new(),
                         &[],

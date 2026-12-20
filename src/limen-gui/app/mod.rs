@@ -62,6 +62,13 @@ pub struct LimenApp {
     pub(crate) git_installed: HashSet<String>,
     /// name → (branch, short commit) for git-installed modules.
     pub(crate) git_meta: HashMap<String, (String, String, String)>,
+    /// name → what Limen says of the module (official, modified, third-party,
+    /// local) and where it was installed from.
+    pub(crate) standing: HashMap<String, (limen_registry::Standing, String)>,
+    /// A refused install to show: (name, installed from, asked for from).
+    pub(crate) name_taken: Option<String>,
+    pub(crate) name_taken_title: String,
+    pub(crate) name_taken_text: Option<String>,
     /// Installed git modules with a newer release available: name → latest version.
     pub(crate) available_updates: HashMap<String, String>,
     /// Modules that failed to start: name → error (shown in the module's tab).
@@ -367,6 +374,10 @@ impl LimenApp {
             modules: Vec::new(),
             git_installed: HashSet::new(),
             git_meta: HashMap::new(),
+            standing: HashMap::new(),
+            name_taken: None,
+            name_taken_title: String::new(),
+            name_taken_text: None,
             available_updates: HashMap::new(),
             failed: HashMap::new(),
             trusted: HashSet::new(),
@@ -993,6 +1004,30 @@ impl LimenApp {
         }
     }
 
+    /// Draw the refusal of a module whose name another repository's module
+    /// holds, and report the installed one's name once the user says to
+    /// remove it. Called every frame, as the removal's is.
+    pub(crate) fn confirmed_taken(&mut self, ctx: &egui::Context) -> Option<String> {
+        let answer = ui::confirm_dialog(
+            ctx,
+            "name_taken",
+            self.name_taken.is_some(),
+            &self.name_taken_title,
+            self.name_taken_text.as_deref(),
+            &i18n::t("confirm.taken_yes"),
+            &i18n::t("confirm.cancel"),
+            self.content_rect,
+        );
+        match answer {
+            Some(true) => self.name_taken.take(),
+            Some(false) => {
+                self.name_taken = None;
+                None
+            }
+            None => None,
+        }
+    }
+
     /// Draw the question about modules the team did not sign, and report what
     /// to install once the user says to go on. Called every frame, as the
     /// removal's is, so that it can fade out.
@@ -1071,6 +1106,7 @@ impl LimenApp {
                     self.modules = snap.specs;
                     self.git_installed = snap.git_installed.into_iter().collect();
                     self.git_meta = snap.git_meta;
+                    self.standing = snap.standing;
                     self.failed = snap.failed;
                     // Trust was digested on the worker thread — just take the result.
                     self.trusted = snap.trusted.into_iter().collect();
@@ -1080,13 +1116,28 @@ impl LimenApp {
                     self.installing = None;
                     self.status = format!("{} module(s) loaded", self.modules.len());
                 }
+                Event::NameTaken { name, installed, wanted } => {
+                    self.name_taken_title = i18n::t("confirm.taken_title").replace("{name}", &name);
+                    self.name_taken_text = Some(
+                        i18n::t("confirm.taken_text").replace("{installed}", &installed).replace("{wanted}", &wanted),
+                    );
+                    self.name_taken = Some(name);
+                }
                 Event::ModulesUnsigned { what, modules } => {
-                    // One line per module: which, and what is wrong with it.
+                    // One line per module: which, where from, and what is
+                    // wrong with it.
                     let lines: Vec<String> = modules
                         .iter()
-                        .map(|m| match &m.unknown_key {
-                            Some(key) => format!("{} {} — {}", m.name, m.version, i18n::t("confirm.unsigned_unknown").replace("{key}", key)),
-                            None => format!("{} {} — {}", m.name, m.version, i18n::t("confirm.unsigned_none")),
+                        .map(|m| {
+                            let what = match &m.unknown_key {
+                                Some(key) => i18n::t("confirm.unsigned_unknown").replace("{key}", key),
+                                None => i18n::t("confirm.unsigned_none"),
+                            };
+                            if m.repo.is_empty() {
+                                format!("{} {} — {what}", m.name, m.version)
+                            } else {
+                                format!("{} {} ({}) — {what}", m.name, m.version, m.repo)
+                            }
                         })
                         .collect();
                     self.push_log(format!("[modules] held back, not signed by the Limen team: {}", lines.join("; ")));

@@ -258,6 +258,47 @@ pub(crate) fn tag_chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The chip that says whose a module is: "official" in green, "modified" in
+/// the warning colour, "third-party" and "local" muted — so that the lack of
+/// the green one is not the only sign. Hovering explains it.
+pub(crate) fn mark_badge(ui: &mut egui::Ui, standing: limen_registry::Standing) {
+    use limen_registry::Standing;
+    let (label, explain, colour) = match standing {
+        Standing::Official => ("modules.mark_official", "about.official", Some(ui::color::SUCCESS)),
+        Standing::Modified => ("modules.mark_modified", "about.modified", Some(ui::color::WARNING)),
+        Standing::ThirdParty => ("modules.mark_third_party", "about.third_party", None),
+        Standing::Local => ("modules.mark_local", "about.local", None),
+    };
+    chip(ui, &i18n::t(label), colour).on_hover_text(i18n::t(explain));
+}
+
+/// The "official" chip on a module that is not installed yet: the team's, by
+/// where it is listed — its signature is checked when it is installed.
+pub(crate) fn mark_badge_pending(ui: &mut egui::Ui, official: bool) {
+    if official {
+        chip(ui, &i18n::t("modules.mark_official"), Some(ui::color::SUCCESS))
+            .on_hover_text(i18n::t("about.official_pending"));
+    } else {
+        chip(ui, &i18n::t("modules.mark_third_party"), None);
+    }
+}
+
+/// A chip: outlined and written in `colour`, or muted with none.
+fn chip(ui: &mut egui::Ui, text: &str, colour: Option<egui::Color32>) -> egui::Response {
+    egui::Frame::none()
+        .fill(ui::color::BG_WIDGET)
+        .stroke(match colour {
+            Some(c) => egui::Stroke::new(1.0_f32, c),
+            None => egui::Stroke::NONE,
+        })
+        .rounding(egui::Rounding::same(4.0))
+        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).size(11.0).color(colour.unwrap_or(ui::color::TEXT_MUTED)));
+        })
+        .response
+}
+
 pub(crate) fn badge(ui: &mut egui::Ui, text: &str) {
     egui::Frame::none()
         .fill(ui::color::BG_WIDGET)

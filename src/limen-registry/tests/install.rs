@@ -394,3 +394,64 @@ fn github_lagging_behind_is_not_taken_for_the_version_the_website_listed() {
     assert_eq!(reg.list().unwrap()[0].version, "0.1.0");
     assert!(github_asked(web, slug).iter().all(|p| !p.contains("/tarball")));
 }
+
+#[test]
+fn official_is_the_teams_signature_on_the_teams_module_unchanged() {
+    let (_held, web) = site();
+    let signed = fixture("signed-module");
+    let standing = |reg: &Registry, name: &str| {
+        let entry = reg.list().unwrap().into_iter().find(|e| e.name == name).unwrap();
+        reg.standing(&entry)
+    };
+
+    // The team's module, signed, from the website.
+    let slug = "CRC-BARRACUDA/limen-mark-web";
+    web.catalogue(&[("signed-demo", slug, "1.2.3")]);
+    web.publish("signed-demo", slug, "1.2.3", &signed, Some(&signature()), &[]);
+    let reg = registry();
+    reg.add(slug).unwrap();
+    assert_eq!(standing(&reg, "signed-demo"), Standing::Official);
+    // A file changed after install: "modified", until it is reinstalled.
+    let installed = reg.modules_dir().join("signed-demo");
+    std::fs::write(installed.join("added.txt"), "x").unwrap();
+    assert_eq!(standing(&reg, "signed-demo"), Standing::Modified);
+    std::fs::remove_file(installed.join("added.txt")).unwrap();
+    assert_eq!(standing(&reg, "signed-demo"), Standing::Official);
+
+    // The same, from GitHub with the website down.
+    let slug = "CRC-BARRACUDA/limen-mark-github";
+    web.say(&format!("{P}/modules"), vec![Reply::new(503, "")]);
+    web.latest(slug, "v1.2.3");
+    web.release(slug, "v1.2.3", &signed, &[("limen-module.asc", signature())]);
+    let reg = registry();
+    reg.add(slug).unwrap();
+    assert_eq!(standing(&reg, "signed-demo"), Standing::Official);
+
+    // The same signed files, republished in another repository: genuine, and
+    // another module.
+    let slug = "someone/limen-mark-copy";
+    web.latest(slug, "v1.2.3");
+    web.release(slug, "v1.2.3", &signed, &[("limen-module.asc", signature())]);
+    let reg = registry();
+    let report = reg.add(slug).unwrap();
+    assert_eq!(report.installed[0].signed_by, "test team", "the signature does verify");
+    assert_eq!(standing(&reg, "signed-demo"), Standing::ThirdParty);
+
+    // The team's repository, not signed: held back, naming the repository —
+    // and when the user says to install it all the same, not marked.
+    let slug = "CRC-BARRACUDA/limen-mark-unsigned";
+    web.latest(slug, "v1.2.3");
+    web.release(slug, "v1.2.3", &signed, &[]);
+    let reg = registry();
+    let held = reg.add(slug).unwrap_err();
+    let held = held.downcast_ref::<UnsignedModules>().expect("to be asked about");
+    assert_eq!(held.modules[0].repo, slug);
+    let reg = reg.accept_unsigned(true);
+    reg.add(slug).unwrap();
+    assert_eq!(standing(&reg, "signed-demo"), Standing::ThirdParty);
+
+    // A local path is never official, though it is the team's own code.
+    let reg = registry();
+    reg.add(signed.to_str().unwrap()).unwrap();
+    assert_eq!(standing(&reg, "signed-demo"), Standing::Local);
+}

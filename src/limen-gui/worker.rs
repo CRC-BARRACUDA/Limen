@@ -30,6 +30,10 @@ pub struct ModuleSnapshot {
     /// name → (branch, short commit) for git-installed modules.
     /// And which of the team's keys signed it (empty: none did).
     pub git_meta: std::collections::HashMap<String, (String, String, String)>,
+    /// name → what Limen says of it (official, modified, third-party,
+    /// local) and where it was installed from. Worked out here: it reads
+    /// each module's files.
+    pub standing: HashMap<String, (limen_registry::Standing, String)>,
     /// name → error, for modules that failed to start (shown in their tab).
     pub failed: HashMap<String, String>,
     /// Sensitive modules whose current on-disk digest matches the trust store.
@@ -139,6 +143,9 @@ pub enum Event {
     /// team. Nothing was installed; `what` is what to send again if the user
     /// says to go on.
     ModulesUnsigned { what: HeldInstall, modules: Vec<limen_registry::UnsignedModule> },
+    /// An install was refused: a module of that name is already installed
+    /// from another repository. To be shown, with removing it as the way on.
+    NameTaken { name: String, installed: String, wanted: String },
     /// An [`Command::AddOptional`] is over, and whatever it installed has been
     /// started. `restarted` are modules that were running and were started
     /// again, on new files; `error` is why it did not go through.
@@ -271,6 +278,14 @@ fn start_engine(dirs: &[PathBuf], evt_tx: &Sender<Event>) -> Result<Engine, Stri
 /// What to say of an install that did not go through. Held back as not signed
 /// by the team: the GUI is told, to ask the user; anything else is a failure.
 fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sender<Event>) -> String {
+    if let Some(taken) = e.downcast_ref::<limen_registry::NameTaken>() {
+        let _ = evt.send(Event::NameTaken {
+            name: taken.name.clone(),
+            installed: taken.installed.clone(),
+            wanted: taken.wanted.clone(),
+        });
+        return format!("not installed: {taken}");
+    }
     match e.downcast_ref::<limen_registry::UnsignedModules>() {
         Some(held) => {
             let _ = evt.send(Event::ModulesUnsigned { what, modules: held.modules.clone() });
@@ -285,7 +300,12 @@ fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sende
 fn snapshot(engine: &Engine) -> ModuleSnapshot {
     let mut git_installed = Vec::new();
     let mut git_meta = std::collections::HashMap::new();
+    let mut standing = HashMap::new();
     if let Ok(lock) = Lockfile::load(&paths::home().join("limen.lock")) {
+        let registry = Registry::new(paths::home());
+        for e in &lock.modules {
+            standing.insert(e.name.clone(), (registry.standing(e), e.reference.clone()));
+        }
         for e in lock.modules.into_iter().filter(|e| e.source == "git") {
             git_meta.insert(e.name.clone(), (e.branch, e.commit, e.signed_by));
             git_installed.push(e.name);
@@ -307,6 +327,7 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
         specs,
         git_installed,
         git_meta,
+        standing,
         failed: engine.failed_modules().clone(),
         trusted,
         loaded: engine.capabilities(),

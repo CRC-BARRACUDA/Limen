@@ -15,6 +15,11 @@ use crate::registry::*;
 /// the team's.
 pub const TEAM_ORG: &str = "CRC-BARRACUDA";
 
+/// Whether a repository, however it is written, is one of the team's.
+pub fn is_team_repo(reference: &str) -> bool {
+    crate::source::github_slug(reference).is_some_and(|slug| is_team(&slug))
+}
+
 /// Whether an `owner/repo` is one of the team's repositories.
 pub(crate) fn is_team(slug: &str) -> bool {
     slug.split_once('/').is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(TEAM_ORG))

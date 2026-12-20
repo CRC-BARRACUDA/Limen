@@ -83,12 +83,13 @@ pub(crate) fn admit(modules: &[(String, String, Option<Verdict>)], accept_unsign
         match verdict {
             Some(Verdict::Bad(why)) => anyhow::bail!("{name} {version} is refused: {why}"),
             Some(Verdict::Unsigned) => {
-                unsigned.push(UnsignedModule { name: name.clone(), version: version.clone(), unknown_key: None })
+                unsigned.push(UnsignedModule { name: name.clone(), version: version.clone(), unknown_key: None, repo: String::new() })
             }
             Some(Verdict::UnknownSigner { key }) => unsigned.push(UnsignedModule {
                 name: name.clone(),
                 version: version.clone(),
                 unknown_key: Some(key.clone()),
+                repo: String::new(),
             }),
             Some(Verdict::Valid(_)) | None => {}
         }
@@ -136,6 +137,9 @@ pub struct UnsignedModule {
     pub name: String,
     pub version: String,
     pub unknown_key: Option<String>,
+    /// Where it comes from — its repository — to be named in the question.
+    /// Empty when that is not known.
+    pub repo: String,
 }
 
 /// Why an install stopped short: these modules are not signed by the team.

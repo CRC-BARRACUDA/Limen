@@ -380,6 +380,18 @@ pub fn catalogue(wait: Wait) -> R<Vec<CatalogueEntry>> {
     Ok(listed.modules)
 }
 
+/// The catalogue as it was last read, from what is kept on the disk: no
+/// request is made. Empty when the website is not to be asked, or has never
+/// answered.
+pub fn remembered_catalogue() -> Vec<CatalogueEntry> {
+    let Ok(base) = base() else { return Vec::new() };
+    crate::github::load_cache()
+        .get(&format!("{base}/modules"))
+        .and_then(|kept| serde_json::from_str::<Catalogue>(&kept.body).ok())
+        .map(|kept| kept.modules)
+        .unwrap_or_default()
+}
+
 /// A module and its published versions.
 pub fn module(name: &str, wait: Wait) -> R<Module> {
     plain("module", name)?;

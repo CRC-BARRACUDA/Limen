@@ -194,9 +194,19 @@ fn main() -> Result<()> {
             if locked.is_empty() {
                 println!("no modules installed");
             } else {
-                println!("{:<14} {:<9} {:<6} REFERENCE", "MODULE", "VERSION", "SOURCE");
+                // MARK: whose it is — "official" is the team's signature on
+                // the team's module, with its files unchanged since.
+                ask_the_website_first(cli.no_website);
+                println!("{:<14} {:<9} {:<6} {:<11} REFERENCE", "MODULE", "VERSION", "SOURCE", "MARK");
                 for e in &locked {
-                    println!("{:<14} {:<9} {:<6} {}", e.name, e.version, e.source, e.reference);
+                    println!(
+                        "{:<14} {:<9} {:<6} {:<11} {}",
+                        e.name,
+                        e.version,
+                        e.source,
+                        reg.standing(e).word(),
+                        e.reference
+                    );
                 }
             }
         }
@@ -413,8 +423,8 @@ fn explain_unsigned(e: anyhow::Error) -> anyhow::Error {
     let mut lines = vec!["nothing was installed: not signed by the Limen team —".to_string()];
     for m in &held.modules {
         lines.push(match &m.unknown_key {
-            Some(key) => format!("  {} {} (signed by an unknown key, {key})", m.name, m.version),
-            None => format!("  {} {} (no signature)", m.name, m.version),
+            Some(key) => format!("  {} {} from {} (signed by an unknown key, {key})", m.name, m.version, m.repo),
+            None => format!("  {} {} from {} (no signature)", m.name, m.version, m.repo),
         });
     }
     lines.push("Limen cannot tell that these are genuine. To install them anyway, add --allow-unsigned.".to_string());

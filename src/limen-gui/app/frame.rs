@@ -805,6 +805,7 @@ impl eframe::App for LimenApp {
                 modules,
                 git_installed,
                 git_meta,
+                standing,
                 available_updates,
                 view,
                 view_error,
@@ -896,6 +897,7 @@ impl eframe::App for LimenApp {
                             &inactive_modules,
                             git_installed,
                             git_meta,
+                            standing,
                             available_updates,
                             remote,
                             *remote_loading,
@@ -1147,7 +1149,11 @@ impl eframe::App for LimenApp {
         // pop-up in front of it is doing.
         ui::toast::draw(ctx);
 
-        if let Some(name) = self.confirmed_removal(ctx) {
+        // Removing a module to make way for another of its name is the same
+        // removal: it was already asked about, in the refusal.
+        let removal = self.confirmed_removal(ctx);
+        let making_way = self.confirmed_taken(ctx);
+        if let Some(name) = removal.or(making_way) {
             self.status = format!("removing {name}…");
             if self.animations {
                 // Play the exit animation first; the actual removal fires when it
@@ -1286,6 +1292,10 @@ impl eframe::App for LimenApp {
             let mut decision: Option<bool> = None;
             if let Some(pending) = self.consent_showing.clone() {
                 let module = self.module_of(&pending.action.capability).cloned();
+                // Whose module is asking: said beside its name.
+                let mark = module.as_ref().map(|m| {
+                    self.standing.get(&m.name).map(|(s, _)| *s).unwrap_or(limen_registry::Standing::Local)
+                });
                 let gone = ui::consent_dialog(ctx, open, self.content_rect, |ui| {
                     let fallback = i18n::t("perm.this_module");
                     let name = module
@@ -1300,6 +1310,10 @@ impl eframe::App for LimenApp {
                         )
                         .size(15.0),
                     );
+                    if let Some(mark) = mark {
+                        ui.add_space(6.0);
+                        mark_badge(ui, mark);
+                    }
                     if let Some(m) = &module {
                         let perms = m.permissions.summary();
                         if !perms.is_empty() {

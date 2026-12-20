@@ -40,7 +40,8 @@ pub use github::{
 pub use http::{api as github_api_url, set_github_base};
 pub use http::set_token as set_github_token;
 pub use lockfile::{LockEntry, Lockfile};
-pub use release::{available_updates, latest_release_version, TEAM_ORG};
+pub use registry::Standing;
+pub use release::{available_updates, is_team_repo, latest_release_version, TEAM_ORG};
 pub use registry::{
     set_update_modules_dir, InstallReport, Registry, VerifyItem,
     VerifyStatus,

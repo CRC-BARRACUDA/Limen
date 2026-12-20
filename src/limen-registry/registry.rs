@@ -96,6 +96,37 @@ pub enum VerifyStatus {
     Missing,
 }
 
+/// What Limen says of an installed module: whose it is, and whether it is
+/// still what was installed.
+///
+/// Never taken from what a module says of itself, and never from where it is
+/// listed alone: "official" is the team's signature, checked on this machine,
+/// on files that came from the team's repository and have not changed since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Published by the Limen team, and these are exactly the files they
+    /// signed.
+    Official,
+    /// It was official when it was installed; its files have changed since.
+    Modified,
+    /// From a repository, and not the team's — or not signed by the team.
+    ThirdParty,
+    /// From a local directory: the developer's own, whoever wrote it.
+    Local,
+}
+
+impl Standing {
+    /// The word for it in a listing.
+    pub fn word(self) -> &'static str {
+        match self {
+            Standing::Official => "official",
+            Standing::Modified => "modified",
+            Standing::ThirdParty => "third-party",
+            Standing::Local => "local",
+        }
+    }
+}
+
 /// What one install — a module and its dependencies, or an update of several
 /// — knows of the website's catalogue, asked once.
 #[derive(Default)]
@@ -291,6 +322,36 @@ impl Registry {
     /// List the currently locked (installed) modules.
     pub fn list(&self) -> Result<Vec<LockEntry>> {
         Ok(Lockfile::load(&self.lock_path())?.modules)
+    }
+
+    /// What to say of an installed module — see [`Standing`]. Reads the
+    /// module's files (to see that they are the ones that were signed) and
+    /// nothing over the network: where the catalogue is needed it is the one
+    /// last read.
+    pub fn standing(&self, entry: &LockEntry) -> Standing {
+        if entry.source != "git" {
+            return Standing::Local;
+        }
+        // The team's signature, verified when it was installed…
+        if entry.signed_by.is_empty() {
+            return Standing::ThirdParty;
+        }
+        // …on a module from the team's repository, or one the website lists
+        // under this name. The signature alone does not say where the files
+        // are hosted: the team's signed files republished elsewhere are
+        // genuine, and are another module.
+        let theirs = crate::release::is_team_repo(&entry.reference)
+            || crate::website::remembered_catalogue()
+                .iter()
+                .any(|m| m.name == entry.name && crate::source::same_repository(&m.repo, &entry.reference));
+        if !theirs {
+            return Standing::ThirdParty;
+        }
+        // …and the files are still those.
+        match digest_dir(&self.modules_dir().join(&entry.name)) {
+            Ok(now) if now == entry.digest => Standing::Official,
+            _ => Standing::Modified,
+        }
     }
 
     /// Recompute each installed module's digest and compare to the lockfile,
@@ -505,7 +566,15 @@ impl Registry {
         // it all the same?
         let verdicts: Vec<_> =
             resolved.iter().map(|(name, r)| (name.clone(), r.version.clone(), r.signature.clone())).collect();
-        if let Err(e) = crate::signing::admit(&verdicts, self.accept_unsigned) {
+        if let Err(mut e) = crate::signing::admit(&verdicts, self.accept_unsigned) {
+            // Held back to be asked about: say where each comes from.
+            if let Some(held) = e.downcast_mut::<crate::signing::UnsignedModules>() {
+                for (name, r) in &resolved {
+                    if let Some(m) = held.modules.iter_mut().find(|m| &m.name == name) {
+                        m.repo = r.source.reference();
+                    }
+                }
+            }
             cleanup(&resolved);
             return Err(e);
         }
