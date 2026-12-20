@@ -54,6 +54,11 @@ const CHALLENGE_LEN: usize = 64;
 /// Limen's own compartment.
 pub const LIMEN: &str = "limen";
 
+/// Where the vault keeps, for each module's compartment, the repository the
+/// module that filled it came from. Limen's own bookkeeping: it is nobody's
+/// compartment and is not listed as one.
+const OWNERS: &str = "limen:owners";
+
 /// The namespace of a module's compartment.
 pub fn module_ns(module: &str) -> String {
     format!("module:{module}")
@@ -702,17 +707,68 @@ impl Vault {
     /// Every compartment and the names in it — for the Vault page.
     pub fn contents(&self) -> R<Vec<(String, Vec<String>)>> {
         let o = self.open.as_ref().ok_or(VaultError::Locked)?;
-        Ok(o.secrets.iter().map(|(ns, m)| (ns.clone(), m.keys().cloned().collect())).collect())
+        Ok(o.secrets
+            .iter()
+            .filter(|(ns, _)| ns.as_str() != OWNERS)
+            .map(|(ns, m)| (ns.clone(), m.keys().cloned().collect()))
+            .collect())
     }
 
-    /// Remove a whole compartment: a module that was uninstalled.
+    /// Remove a whole compartment: a module that was uninstalled. Whose it
+    /// was is forgotten with it.
     pub fn remove_ns(&mut self, ns: &str) -> R<bool> {
         let o = self.open.as_mut().ok_or(VaultError::Locked)?;
-        let gone = o.secrets.remove(ns).is_some();
-        if gone {
+        let gone = match o.secrets.remove(ns) {
+            Some(mut kept) => {
+                kept.values_mut().for_each(|v| v.zeroize());
+                true
+            }
+            None => false,
+        };
+        let disowned = o.secrets.get_mut(OWNERS).is_some_and(|owners| owners.remove(ns).is_some());
+        if o.secrets.get(OWNERS).is_some_and(|m| m.is_empty()) {
+            o.secrets.remove(OWNERS);
+        }
+        if gone || disowned {
             self.write()?;
         }
         Ok(gone)
+    }
+
+    /// Take compartment `ns` for the module that came from `owner` — a
+    /// repository — before that module reaches into it.
+    ///
+    /// A compartment is kept under a module's name, and a name outlives the
+    /// module: removed with the vault locked, a module leaves its secrets
+    /// behind, and a module from somewhere else that later takes the name
+    /// would find them. So the compartment remembers where the module that
+    /// filled it came from, and what another one left is wiped before this
+    /// one sees it. `same` says whether two repositories are one.
+    ///
+    /// `Some(previous owner)` when secrets of theirs were wiped. A
+    /// compartment nobody is on record for — made before this was kept — is
+    /// taken as it is.
+    pub fn claim(&mut self, ns: &str, owner: &str, same: impl Fn(&str, &str) -> bool) -> R<Option<String>> {
+        let o = self.open.as_mut().ok_or(VaultError::Locked)?;
+        let recorded = o.secrets.get(OWNERS).and_then(|owners| owners.get(ns)).cloned();
+        if recorded.as_deref().is_some_and(|old| same(old, owner)) {
+            return Ok(None);
+        }
+        let wiped = match (&recorded, o.secrets.remove(ns)) {
+            (Some(_), Some(mut left)) => {
+                left.values_mut().for_each(|v| v.zeroize());
+                true
+            }
+            // Nobody on record: theirs to keep.
+            (None, Some(kept)) => {
+                o.secrets.insert(ns.into(), kept);
+                false
+            }
+            (_, None) => false,
+        };
+        o.secrets.entry(OWNERS.into()).or_default().insert(ns.into(), owner.into());
+        self.write()?;
+        Ok(recorded.filter(|_| wiped))
     }
 
     /// A new master password, keeping no other factors. See [`Vault::change_key`].

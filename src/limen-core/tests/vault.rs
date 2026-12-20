@@ -88,6 +88,58 @@ fn compartments_keep_to_themselves() {
 }
 
 #[test]
+fn a_compartment_does_not_pass_to_a_module_from_another_repository() {
+    let keys = MemKeys::default();
+    let (mut v, path) = new_vault("owners", &keys);
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let ns = module_ns("sysinfo");
+
+    // The first to use it: taken, nothing to wipe.
+    assert_eq!(v.claim(&ns, "team/limen-sysinfo", same).unwrap(), None);
+    v.set(&ns, "token", "the team's").unwrap();
+    // The same module again — and its repository spelled another way.
+    assert_eq!(v.claim(&ns, "Team/Limen-Sysinfo", same).unwrap(), None);
+    assert_eq!(v.get(&ns, "token").unwrap().as_deref(), Some("the team's"));
+
+    // Whose it is, is kept in the file, and is not a compartment to show.
+    let mut v = Vault::load(&path, Box::new(keys.clone())).unwrap();
+    v.unlock("correct horse").unwrap();
+    assert_eq!(v.contents().unwrap(), [(ns.clone(), vec!["token".to_string()])]);
+
+    // A module of that name from elsewhere: it finds nothing.
+    assert_eq!(v.claim(&ns, "someone/limen-sysinfo", same).unwrap().as_deref(), Some("team/limen-sysinfo"));
+    assert_eq!(v.get(&ns, "token").unwrap(), None);
+    assert_eq!(v.names(&ns).unwrap(), Vec::<String>::new());
+    // And it is theirs now: asked again, nothing more is wiped.
+    v.set(&ns, "token", "someone's").unwrap();
+    assert_eq!(v.claim(&ns, "someone/limen-sysinfo", same).unwrap(), None);
+    assert_eq!(v.get(&ns, "token").unwrap().as_deref(), Some("someone's"));
+
+    // Another module's compartment is not touched by any of it.
+    v.set(&module_ns("other"), "key", "K").unwrap();
+    v.claim(&ns, "team/limen-sysinfo", same).unwrap();
+    assert_eq!(v.get(&module_ns("other"), "key").unwrap().as_deref(), Some("K"));
+
+    // Removed with the vault open, whose it was goes too: the next is the first.
+    v.set(&ns, "token", "again").unwrap();
+    assert!(v.remove_ns(&ns).unwrap());
+    assert_eq!(v.claim(&ns, "anyone/limen-sysinfo", same).unwrap(), None);
+
+    v.lock();
+    assert_eq!(v.claim(&ns, "team/limen-sysinfo", same), Err(VaultError::Locked));
+}
+
+#[test]
+fn a_compartment_from_before_owners_were_kept_stays_with_its_module() {
+    let keys = MemKeys::default();
+    let (mut v, _) = new_vault("owners-legacy", &keys);
+    let ns = module_ns("old");
+    v.set(&ns, "token", "kept").unwrap();
+    assert_eq!(v.claim(&ns, "team/limen-old", |a, b| a == b).unwrap(), None);
+    assert_eq!(v.get(&ns, "token").unwrap().as_deref(), Some("kept"), "nobody was on record: not wiped");
+}
+
+#[test]
 fn a_changed_file_opens_for_no_one() {
     let keys = MemKeys::default();
     let (mut v, path) = new_vault("tamper", &keys);

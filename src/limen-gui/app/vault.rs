@@ -143,12 +143,34 @@ impl VaultStore {
             }
         }
         self.0.touch();
-        f(&mut v).map_err(|e| match e {
+        claim(&mut v, module).and_then(|()| f(&mut v)).map_err(|e| match e {
             VaultError::Locked => SecretError::Locked,
             VaultError::Missing => SecretError::NoVault,
             e => SecretError::Failed(e.to_string()),
         })
     }
+}
+
+/// Before `module` reaches its compartment: if a module of that name from
+/// another repository filled it — one removed while the vault was locked, or
+/// from the command line, neither of which can clear it — what it left is
+/// wiped first.
+///
+/// Only a module installed from a repository is held to this. A local copy,
+/// or a module put in the folder by hand, is the developer's own, testing the
+/// same module against the same secrets: it neither claims nor loses them.
+fn claim(v: &mut Vault, module: &str) -> Result<(), VaultError> {
+    let lock = limen_registry::Lockfile::load(&limen_core::paths::home().join("limen.lock")).unwrap_or_default();
+    let Some(from) = lock.modules.into_iter().find(|e| e.name == module && e.source == "git") else {
+        return Ok(());
+    };
+    if let Some(previous) = v.claim(&vault::module_ns(module), &from.reference, limen_registry::same_repository)? {
+        eprintln!(
+            "[vault] {module}: wiped the secrets left by the module from {previous}; this one is from {}",
+            from.reference
+        );
+    }
+    Ok(())
 }
 
 impl SecretStore for VaultStore {
