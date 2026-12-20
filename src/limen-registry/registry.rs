@@ -343,8 +343,44 @@ impl Registry {
             cleanup(&resolved);
             return Err(e);
         }
-        // Before anything is put in place: is all of it the team's — and if
-        // not, did the user say to install it all the same?
+        // Before anything is put in place: is each name free, or held by this
+        // same module? One that another repository's module holds stops it
+        // all — the root and its dependencies are in this one set. A local
+        // path is the developer's own copy and may take the place of any; it
+        // is only said what it took the place of.
+        let lock = match Lockfile::load(&self.lock_path()) {
+            Ok(lock) => lock,
+            Err(e) => {
+                cleanup(&resolved);
+                return Err(e);
+            }
+        };
+        let mut replaced = Vec::new();
+        for (name, r) in &resolved {
+            let Some(held) = lock.modules.iter().find(|m| &m.name == name) else { continue };
+            let wanted = r.source.reference();
+            match (held.source.as_str(), &r.source) {
+                ("git", SourceSpec::Git { .. }) if !crate::source::same_repository(&held.reference, &wanted) => {
+                    cleanup(&resolved);
+                    return Err(crate::signing::NameTaken {
+                        name: name.clone(),
+                        installed: held.reference.clone(),
+                        wanted,
+                    }
+                    .into());
+                }
+                ("git", SourceSpec::Path { .. }) => {
+                    replaced.push(format!("{name}: this local copy replaced the one from {}", held.reference))
+                }
+                ("path", SourceSpec::Git { .. }) => {
+                    replaced.push(format!("{name}: replaced the local copy from {}", held.reference))
+                }
+                _ => {}
+            }
+        }
+
+        // Is all of it the team's — and if not, did the user say to install
+        // it all the same?
         let verdicts: Vec<_> =
             resolved.iter().map(|(name, r)| (name.clone(), r.version.clone(), r.signature.clone())).collect();
         if let Err(e) = crate::signing::admit(&verdicts, self.accept_unsigned) {
@@ -352,8 +388,8 @@ impl Registry {
             return Err(e);
         }
 
-        let mut lock = Lockfile::load(&self.lock_path())?;
-        let mut report = InstallReport::default();
+        let mut lock = lock;
+        let mut report = InstallReport { notes: replaced, ..InstallReport::default() };
         std::fs::create_dir_all(self.modules_dir())
             .with_context(|| format!("creating {}", self.modules_dir().display()))?;
 

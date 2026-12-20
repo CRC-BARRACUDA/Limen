@@ -56,7 +56,8 @@ impl Fake {
             .routes
             .lock()
             .unwrap()
-            .get(&path)
+            // As GitHub: `Owner/Repo` is `owner/repo`.
+            .get(&path.to_lowercase())
             .cloned()
             .unwrap_or((404, br#"{"message":"Not Found"}"#.to_vec()));
         let _ = stream.write_all(
@@ -66,7 +67,7 @@ impl Fake {
     }
 
     pub fn put(&self, path: &str, status: u16, body: impl Into<Vec<u8>>) {
-        self.routes.lock().unwrap().insert(path.to_string(), (status, body.into()));
+        self.routes.lock().unwrap().insert(path.to_lowercase(), (status, body.into()));
     }
 
     /// What was asked for, of the paths that name `slug`.

@@ -182,6 +182,21 @@ pub(crate) fn github_slug(repo: &str) -> Option<String> {
     Some(format!("{owner}/{name}"))
 }
 
+/// A repository in one spelling, to tell whether two references are the same
+/// one. `owner/repo`, `https://github.com/owner/repo` and `…/repo.git` are one
+/// repository, and GitHub does not tell `Owner/Repo` from `owner/repo`. Any
+/// other remote is itself, less a trailing `/` or `.git`: what is alike there
+/// is not ours to say.
+pub fn same_repository(a: &str, b: &str) -> bool {
+    fn key(reference: &str) -> String {
+        match github_slug(reference) {
+            Some(slug) => format!("github.com/{}", slug.to_lowercase()),
+            None => reference.trim().trim_end_matches('/').trim_end_matches(".git").to_string(),
+        }
+    }
+    key(a) == key(b)
+}
+
 /// Fetch a GitHub repo's **source tarball** via `curl` + `tar` (no `git`).
 ///
 /// `version` is an optional git ref (tag or branch); with none, GitHub's API
@@ -347,5 +362,26 @@ mod tests {
         // Malformed shorthands → None.
         assert_eq!(github_slug("justaword"), None);
         assert_eq!(github_slug("owner/repo/extra"), None);
+    }
+
+    #[test]
+    fn a_repository_is_one_however_it_is_spelled() {
+        for other in [
+            "owner/repo",
+            "Owner/Repo",
+            "https://github.com/owner/repo",
+            "https://github.com/OWNER/repo.git",
+            "https://github.com/owner/repo/",
+            "git@github.com:owner/repo.git",
+        ] {
+            assert!(same_repository("owner/repo", other), "{other}");
+        }
+        assert!(!same_repository("owner/repo", "other/repo"));
+        assert!(!same_repository("owner/repo", "owner/repo2"));
+        // GitHub's is not another host's of the same path.
+        assert!(!same_repository("owner/repo", "https://gitlab.com/owner/repo"));
+        assert!(same_repository("https://gitlab.com/owner/repo.git", "https://gitlab.com/owner/repo/"));
+        // Elsewhere the case of a path may matter: not assumed alike.
+        assert!(!same_repository("https://gitlab.com/Owner/repo", "https://gitlab.com/owner/repo"));
     }
 }

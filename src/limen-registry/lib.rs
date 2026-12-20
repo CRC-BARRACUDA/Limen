@@ -41,7 +41,7 @@ pub use registry::{
     set_update_modules_dir, InstallReport, Registry, VerifyItem,
     VerifyStatus,
 };
-pub use signing::{statement, UnsignedModule, UnsignedModules, SIGNATURE_ASSETS};
-pub use source::SourceSpec;
+pub use signing::{statement, NameTaken, UnsignedModule, UnsignedModules, SIGNATURE_ASSETS};
+pub use source::{same_repository, SourceSpec};
 pub use trust::TrustStore;
 pub use util::digest_dir;

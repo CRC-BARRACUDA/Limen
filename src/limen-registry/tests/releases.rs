@@ -128,6 +128,84 @@ fn github_not_answering_is_an_error_never_the_branch() {
     assert!(reg.list().unwrap().is_empty());
 }
 
+/// A repository `slug` whose only release, `v<version>`, is a module `name`
+/// that depends on `deps` — each a `name = "repository"` line.
+fn released(slug: &str, name: &str, version: &str, deps: &str) {
+    let dir = module(name, version);
+    if !deps.is_empty() {
+        let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+        std::fs::write(dir.join("limen.toml"), format!("{manifest}\n[dependencies]\n{deps}\n")).unwrap();
+    }
+    let tag = format!("v{version}");
+    github().latest(slug, &tag);
+    github().release(slug, &tag, &dir, &[]);
+}
+
+#[test]
+fn a_name_held_by_another_repositorys_module_is_refused() {
+    released("someone/limen-taken", "taken", "1.0.0", "");
+    released("other/limen-taken", "taken", "9.0.0", "");
+    let reg = registry().accept_unsigned(true);
+    reg.add("someone/limen-taken").unwrap();
+    let files = digest_dir(&reg.modules_dir().join("taken")).unwrap();
+
+    let err = reg.add("other/limen-taken").unwrap_err();
+    let taken = err.downcast_ref::<NameTaken>().expect("refused as a name that is taken");
+    assert_eq!(
+        (taken.name.as_str(), taken.installed.as_str(), taken.wanted.as_str()),
+        ("taken", "someone/limen-taken", "other/limen-taken")
+    );
+    assert_eq!(
+        err.to_string(),
+        "taken is already installed from someone/limen-taken. Remove it first to install the one from other/limen-taken."
+    );
+    // Nothing moved: the files, the lockfile, no leftovers.
+    assert_eq!(digest_dir(&reg.modules_dir().join("taken")).unwrap(), files);
+    assert_eq!(reg.list().unwrap()[0].reference, "someone/limen-taken");
+    assert!(!reg.modules_dir().parent().unwrap().join(".tmp").exists());
+
+    // The same repository, spelled otherwise, is the same module: an install over it.
+    let again = reg.add("https://github.com/Someone/limen-taken.git").unwrap();
+    assert_eq!(again.installed[0].version, "1.0.0");
+
+    // Removed, the name is free.
+    reg.remove("taken").unwrap();
+    assert_eq!(reg.add("other/limen-taken").unwrap().installed[0].version, "9.0.0");
+}
+
+#[test]
+fn a_dependency_cannot_take_a_name_either() {
+    released("someone/limen-base", "base", "1.0.0", "");
+    released("other/limen-base", "base", "6.6.6", "");
+    released("other/limen-needs", "needs", "1.0.0", r#"base = "other/limen-base""#);
+    let reg = registry().accept_unsigned(true);
+    reg.add("someone/limen-base").unwrap();
+
+    let err = reg.add("other/limen-needs").unwrap_err();
+    assert_eq!(err.downcast_ref::<NameTaken>().map(|t| t.name.as_str()), Some("base"));
+    // All of it stopped: the module that asked for it is not installed.
+    let names: Vec<String> = reg.list().unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["base"]);
+    assert_eq!(reg.list().unwrap()[0].version, "1.0.0");
+}
+
+#[test]
+fn a_local_copy_may_take_a_name_and_says_what_it_replaced() {
+    released("someone/limen-mine", "mine", "1.0.0", "");
+    let reg = registry().accept_unsigned(true);
+    reg.add("someone/limen-mine").unwrap();
+
+    let copy = module("mine", "1.1.0-dev");
+    let report = reg.add(copy.to_str().unwrap()).unwrap();
+    assert_eq!(report.installed[0].source, "path");
+    assert_eq!(report.notes, ["mine: this local copy replaced the one from someone/limen-mine"]);
+
+    // And back to the released one, which is asked for by name.
+    let report = reg.add("someone/limen-mine").unwrap();
+    assert_eq!(report.installed[0].version, "1.0.0");
+    assert!(report.notes[0].starts_with("mine: replaced the local copy from "), "{:?}", report.notes);
+}
+
 fn candidate(org: &str, name: &str) -> RepoCandidate {
     RepoCandidate {
         org: org.into(),

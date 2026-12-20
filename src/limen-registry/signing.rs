@@ -100,6 +100,36 @@ pub(crate) fn admit(modules: &[(String, String, Option<Verdict>)], accept_unsign
     }
 }
 
+/// Why an install stopped short: a module of this name is already installed,
+/// from another repository. Nothing was installed.
+///
+/// A module is its repository and its name together. Everything a module owns
+/// is kept under its name — its directory, its line in the lockfile, the trust
+/// it was given, its secrets in the vault — so a module from elsewhere that
+/// took the name would take all of that with it. It is refused until the
+/// installed one is removed; a module that wants to live beside it takes
+/// another name in its manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameTaken {
+    pub name: String,
+    /// The repository the installed module came from.
+    pub installed: String,
+    /// The repository the refused one would have come from.
+    pub wanted: String,
+}
+
+impl std::fmt::Display for NameTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is already installed from {}. Remove it first to install the one from {}.",
+            self.name, self.installed, self.wanted
+        )
+    }
+}
+
+impl std::error::Error for NameTaken {}
+
 /// A module that is not signed by the team: by an unknown key, or by none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsignedModule {
