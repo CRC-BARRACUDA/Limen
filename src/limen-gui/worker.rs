@@ -46,6 +46,37 @@ pub struct ModuleSnapshot {
     pub update_refs: Vec<(String, String, String)>,
 }
 
+/// Why the website gave nothing: what the Modules page says in the user's
+/// language, with a way to ask again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// It could not be asked. The reason, as it came: for the small print.
+    Unavailable(String),
+    /// It says "too many requests".
+    Busy,
+    /// It answered, and the answer was a refusal: in its own words.
+    Refused(String),
+}
+
+impl NoAnswer {
+    pub fn of(error: &limen_registry::WebError) -> Self {
+        use limen_registry::WebError;
+        match error {
+            WebError::Unavailable(why) => NoAnswer::Unavailable(why.clone()),
+            WebError::Busy => NoAnswer::Busy,
+            WebError::Missing { .. } => NoAnswer::Refused(error.to_string()),
+        }
+    }
+
+    /// The website being away or busy, when that is why `error` happened.
+    /// A refusal is about the one thing asked for, and stays the error it is.
+    pub fn behind(error: &anyhow::Error) -> Option<Self> {
+        limen_registry::website_error(error)
+            .map(Self::of)
+            .filter(|no| !matches!(no, NoAnswer::Refused(_)))
+    }
+}
+
 /// An install or update that was held back, to be sent again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldInstall {
@@ -157,9 +188,20 @@ pub enum Event {
     OptionalDone { restarted: Vec<String>, error: Option<String> },
     /// One available module resolved (streamed as it's fetched, in parallel).
     RemoteFound(RemoteModule),
-    /// The available-module listing finished (`Ok`), or the website could
-    /// not be asked for it.
-    RemoteDone(Result<(), String>),
+    /// The website gave no list. This is the one it gave last, read from
+    /// the disk: to be shown as old, with nothing to install from it.
+    RemoteRemembered(Vec<RemoteModule>),
+    /// The available-module listing finished (`Ok`), or the website gave
+    /// none.
+    RemoteDone(Result<(), NoAnswer>),
+    /// An install or update did not happen because the website is away or
+    /// busy. `update`: it was an update. Said in the user's language, in
+    /// place of the failure's own words.
+    WebsiteDown {
+        name: String,
+        update: bool,
+        why: NoAnswer,
+    },
     /// A run finished.
     RunDone {
         tag: RunTag,
@@ -301,7 +343,17 @@ fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sende
             let _ = evt.send(Event::ModulesUnsigned { what, modules: held.modules.clone() });
             "not installed: not signed by the Limen team".to_string()
         }
-        None => format!("{failed}: {e:#}"),
+        None => {
+            let asked = match &what {
+                HeldInstall::Add { name } => Some((name.clone(), false)),
+                HeldInstall::Update(name) => Some((name.clone(), true)),
+                HeldInstall::Optional => None,
+            };
+            if let (Some(why), Some((name, update))) = (NoAnswer::behind(&e), asked) {
+                let _ = evt.send(Event::WebsiteDown { name, update, why });
+            }
+            format!("{failed}: {e:#}")
+        }
     }
 }
 
@@ -604,9 +656,13 @@ fn run(
                             }
                             let _ = evt.send(Event::RemoteDone(Ok(())));
                         }
-                        // There is nowhere else to ask.
+                        // There is nowhere else to ask. What it said last
+                        // is still on the disk.
                         Err(no) => {
-                            let _ = evt.send(Event::RemoteDone(Err(no.to_string())));
+                            let _ = evt.send(Event::RemoteRemembered(
+                                limen_registry::remembered_modules(),
+                            ));
+                            let _ = evt.send(Event::RemoteDone(Err(NoAnswer::of(&no))));
                         }
                     }
                 });

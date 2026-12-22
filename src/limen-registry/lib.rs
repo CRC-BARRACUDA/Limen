@@ -54,4 +54,4 @@ pub use signing::{NameTaken, SIGNATURE_ASSETS, UnsignedModule, UnsignedModules, 
 pub use source::{SourceSpec, same_repository};
 pub use trust::TrustStore;
 pub use util::digest_dir;
-pub use website::{Wait, WebError, set_website};
+pub use website::{Wait, WebError, set_website, website_error};

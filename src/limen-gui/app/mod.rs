@@ -37,6 +37,7 @@ mod optional;
 // own.
 mod frame;
 mod pages;
+mod remote;
 mod search;
 mod tabs;
 
@@ -196,7 +197,15 @@ pub struct LimenApp {
     pub(crate) filter: ModuleFilter,
     // Modules available on the website
     pub(crate) remote: Vec<RemoteModule>,
-    pub(crate) remote_error: Option<String>,
+    /// Why the website gave no list, or no module: said on the Modules
+    /// page, with a way to ask again.
+    pub(crate) remote_error: Option<crate::worker::NoAnswer>,
+    /// The list shown is the one the website gave last, not one it gives
+    /// now: nothing is installed from it.
+    pub(crate) remote_old: bool,
+    /// What to say, in the user's language, in place of the next failure's
+    /// own words: the website was away.
+    pub(crate) down_status: Option<String>,
     pub(crate) remote_loading: bool,
     pub(crate) remote_fetched: bool,
     /// The repo currently being installed, if any (disables Install + shows a spinner).
@@ -435,6 +444,8 @@ impl LimenApp {
             filter: ModuleFilter::All,
             remote: Vec::new(),
             remote_error: None,
+            remote_old: false,
+            down_status: None,
             remote_loading: false,
             remote_fetched: false,
             installing: None,
@@ -1107,6 +1118,16 @@ impl LimenApp {
         }
     }
 
+    /// The list of modules there are to install, to take an answer in.
+    fn listing(&mut self) -> remote::Listing<'_> {
+        remote::Listing {
+            modules: &mut self.remote,
+            arrivals: &mut self.remote_arrivals,
+            old: &mut self.remote_old,
+            problem: &mut self.remote_error,
+        }
+    }
+
     pub(crate) fn drain_events(&mut self, now: f64) {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
@@ -1167,21 +1188,24 @@ impl LimenApp {
                 Event::RuntimeInstalling(rt) => {
                     self.installing_runtime = rt;
                 }
-                Event::RemoteFound(m) => {
-                    // Streamed in as fetched (parallel, out of order). Append,
-                    // keep alphabetical, and stamp arrival for the entrance anim.
-                    if !self.remote.iter().any(|r| r.name == m.name) {
-                        self.remote_arrivals.insert(m.name.clone(), now);
-                        self.remote.push(m);
-                        self.remote.sort_by(|a, b| a.name.cmp(&b.name));
-                    }
-                    self.remote_error = None;
-                }
+                Event::RemoteFound(m) => self.listing().found(m, now),
+                Event::RemoteRemembered(listed) => self.listing().remembered(listed),
                 Event::RemoteDone(result) => {
                     self.remote_loading = false;
-                    if let Err(e) = result {
-                        self.remote_error = Some(e);
+                    if let Err(why) = &result {
+                        self.push_log(format!("[modules] no list from the website: {why:?}"));
                     }
+                    self.listing().done(result);
+                }
+                Event::WebsiteDown { name, update, why } => {
+                    let key = match (&why, update) {
+                        (crate::worker::NoAnswer::Busy, false) => "modules.busy_install",
+                        (crate::worker::NoAnswer::Busy, true) => "modules.busy_update",
+                        (_, false) => "modules.down_install",
+                        (_, true) => "modules.down_update",
+                    };
+                    self.down_status = Some(i18n::t(key).replace("{name}", &name));
+                    self.listing().website_down(why);
                 }
                 Event::RunDone { tag, result } => match tag {
                     RunTag::Ui { module } => {
@@ -1396,7 +1420,9 @@ impl LimenApp {
                         self.update_unsigned = None;
                     }
                     self.push_log(format!("[status] {msg}"));
-                    self.status = msg;
+                    // The website being away is said in the user's language;
+                    // the failure's own words are in the log.
+                    self.status = self.down_status.take().unwrap_or(msg);
                 }
                 Event::Log(line) => self.push_log(line),
                 Event::UpdateAvailable(info) => {

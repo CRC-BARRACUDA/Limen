@@ -82,6 +82,15 @@ impl std::fmt::Display for WebError {
 
 impl std::error::Error for WebError {}
 
+/// The website's own refusal, when that is what `error` comes down to —
+/// whatever was said around it. For telling the user "the website is
+/// unavailable" in their language, and not as a failure of the module.
+pub fn website_error(error: &anyhow::Error) -> Option<&WebError> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<WebError>())
+}
+
 type R<T> = Result<T, WebError>;
 
 /// The codes with which the registry says "does not exist". Any other `404`

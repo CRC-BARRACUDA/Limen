@@ -27,7 +27,11 @@ pub(crate) fn modules_page(
     available_updates: &HashMap<String, String>,
     remote: &[RemoteModule],
     remote_loading: bool,
-    remote_error: &Option<String>,
+    remote_error: &Option<crate::worker::NoAnswer>,
+    // The list is the one the website gave last: shown, not installed from.
+    remote_old: bool,
+    // "Try again" was clicked: ask the website for the list once more.
+    retry_list: &mut bool,
     installing: &Option<String>,
     installing_runtime: &Option<String>,
     filter: &mut ModuleFilter,
@@ -163,6 +167,15 @@ pub(crate) fn modules_page(
         let mut shown = 0;
         let animate = ui::animations_enabled();
 
+        // The website gave nothing: said first, where it is seen, with the
+        // way to ask again. What is installed is below, as ever.
+        if let Some(why) = remote_error {
+            if no_answer_notice(ui, why, remote_old && !remote.is_empty(), remote_loading) {
+                *retry_list = true;
+            }
+            ui.add_space(8.0);
+        }
+
         for m in favorites_first(modules, favorites) {
             if *filter == ModuleFilter::Available || !module_matches(m, &terms) {
                 continue;
@@ -236,19 +249,11 @@ pub(crate) fn modules_page(
                 _ => (reveal_at, shown),
             };
             reveal_card(ui, id, k, start, now, animate, 0.0, |ui| {
-                available_card(ui, r, installing, add, &mut tag_click);
+                available_card(ui, r, remote_old, installing, add, &mut tag_click);
             });
             shown += 1;
         }
 
-        if let Some(err) = remote_error {
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(format!("{} {err}", i18n::t("modules.org_error")))
-                    .small()
-                    .color(ui::color::TEXT_MUTED),
-            );
-        }
         if shown == 0 && !remote_loading {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
@@ -595,6 +600,7 @@ fn button_size(ui: &egui::Ui, labels: &[&str]) -> egui::Vec2 {
 pub(crate) fn available_card(
     ui: &mut egui::Ui,
     r: &RemoteModule,
+    old: bool,
     installing: &Option<String>,
     add: &mut Option<String>,
     tag_click: &mut Option<String>,
@@ -644,6 +650,9 @@ pub(crate) fn available_card(
                                 badge(ui, cap);
                             }
                             badge(ui, "not installed");
+                            if old {
+                                badge(ui, &i18n::t("modules.mark_old"));
+                            }
                         });
                         if let Some(desc) = &r.description {
                             ui.add_space(6.0);
@@ -674,7 +683,10 @@ pub(crate) fn available_card(
                     egui::vec2(right_w, 0.0),
                     egui::Layout::top_down(egui::Align::Max),
                     |ui| {
-                        if this_installing {
+                        if old {
+                            // As the website last listed it: there is no
+                            // saying it is still there, or at this version.
+                        } else if this_installing {
                             // This module is downloading — spinner + label.
                             ui.allocate_ui_with_layout(
                                 bw,
@@ -709,6 +721,54 @@ pub(crate) fn available_card(
                 );
             });
         });
+}
+
+/// The website gave no list, or no module: why, in the user's language, and
+/// a button to ask again. `old`: the list below is the one it gave last.
+/// Whether the button was clicked.
+fn no_answer_notice(
+    ui: &mut egui::Ui,
+    why: &crate::worker::NoAnswer,
+    old: bool,
+    asking: bool,
+) -> bool {
+    use crate::worker::NoAnswer;
+    let mut retry = false;
+    egui::Frame::none()
+        .fill(ui::color::BG_ELEVATED)
+        .stroke(egui::Stroke::new(1.0_f32, ui::color::WARNING))
+        .rounding(egui::Rounding::same(8.0))
+        .inner_margin(egui::Margin::same(14.0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let (title, detail) = match why {
+                NoAnswer::Unavailable(detail) => ("modules.website_down", Some(detail)),
+                NoAnswer::Busy => ("modules.website_busy", None),
+                NoAnswer::Refused(detail) => ("modules.list_refused", Some(detail)),
+            };
+            ui.label(egui::RichText::new(i18n::t(title)).strong());
+            ui.add_space(2.0);
+            ui.label(i18n::t("modules.website_down_hint"));
+            if old {
+                ui.add_space(2.0);
+                ui.label(i18n::t("modules.old_list"));
+            }
+            // The reason as it came, for whoever has to find out why.
+            if let Some(detail) = detail {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(detail)
+                        .small()
+                        .color(ui::color::TEXT_MUTED),
+                );
+            }
+            ui.add_space(8.0);
+            ui.add_enabled_ui(!asking, |ui| {
+                let label = i18n::t("modules.retry");
+                retry = ui::outline_button(ui, &label, egui::Vec2::ZERO).clicked();
+            });
+        });
+    retry
 }
 
 #[cfg(test)]
@@ -769,6 +829,8 @@ mod entrance {
                         &[],
                         false,
                         &None,
+                        false,
+                        &mut false,
                         &None,
                         &None,
                         &mut ModuleFilter::All,
@@ -829,5 +891,198 @@ mod entrance {
             early < settled || faint < 255,
             "part-way through, the list is still arriving: {early} of {settled}, faintest {faint}"
         );
+    }
+}
+
+#[cfg(test)]
+mod no_answer {
+    use super::*;
+    use crate::worker::NoAnswer;
+
+    fn listed(name: &str) -> RemoteModule {
+        RemoteModule {
+            name: name.into(),
+            title: None,
+            repo: String::new(),
+            description: Some("a module of the website's".into()),
+            url: String::new(),
+            version: Some("1.0.0".into()),
+            capabilities: vec![],
+            tags: vec![],
+        }
+    }
+
+    /// What one frame of the page painted, and whether "Try again" was
+    /// clicked in it: every piece of text, with where it is.
+    struct Frame {
+        texts: Vec<(String, egui::Pos2)>,
+        retry: bool,
+    }
+
+    impl Frame {
+        /// Whatever the case: a button's label is painted in capitals.
+        fn find(&self, text: &str) -> Option<egui::Pos2> {
+            let wanted = text.to_uppercase();
+            let found = self
+                .texts
+                .iter()
+                .find(|(painted, _)| painted.to_uppercase() == wanted);
+            found.map(|(_, at)| *at)
+        }
+
+        fn says(&self, text: &str) -> bool {
+            self.find(text).is_some()
+        }
+
+        fn at(&self, text: &str) -> egui::Pos2 {
+            self.find(text)
+                .unwrap_or_else(|| panic!("{text:?} is not on the page: {:?}", self.texts))
+        }
+    }
+
+    /// The page long after it was arrived at, so that everything is there.
+    fn frame(
+        ctx: &egui::Context,
+        remote: &[RemoteModule],
+        problem: &Option<NoAnswer>,
+        old: bool,
+        asking: bool,
+        events: Vec<egui::Event>,
+    ) -> Frame {
+        let mut revealed = Some(0.0);
+        let mut retry = false;
+        let input = egui::RawInput {
+            time: Some(100.0),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(980.0, 640.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                modules_page(
+                    ui,
+                    &[],
+                    &HashMap::new(),
+                    &HashSet::new(),
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    remote,
+                    asking,
+                    problem,
+                    old,
+                    &mut retry,
+                    &None,
+                    &None,
+                    &mut ModuleFilter::All,
+                    &mut String::new(),
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut false,
+                    &mut revealed,
+                    &mut ModuleFilter::All,
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &HashSet::new(),
+                    &mut None,
+                    &mut Categories {
+                        all: &std::collections::BTreeMap::new(),
+                        filter: &mut None,
+                    },
+                );
+            });
+        });
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
+                _ => None,
+            })
+            .collect();
+        Frame { texts, retry }
+    }
+
+    /// The website away: said in the user's words, with the reason as it
+    /// came, the list it gave last marked as old — and nothing in it to
+    /// install.
+    #[test]
+    fn a_website_that_is_away_is_said_so_and_its_old_list_installs_nothing() {
+        let ctx = egui::Context::default();
+        ui::apply_theme(&ctx);
+        let remote = [listed("alpha")];
+        let install = i18n::t("modules.install");
+        let _ = frame(&ctx, &remote, &None, false, false, vec![]);
+
+        // It answers: the card, with its button, and no notice.
+        let page = frame(&ctx, &remote, &None, false, false, vec![]);
+        assert!(
+            page.says("alpha") && page.says(&install),
+            "{:?}",
+            page.texts
+        );
+        assert!(!page.says(&i18n::t("modules.retry")));
+
+        // Away, with the list it gave last.
+        let away = Some(NoAnswer::Unavailable("no answer from the website".into()));
+        let page = frame(&ctx, &remote, &away, true, false, vec![]);
+        for said in [
+            i18n::t("modules.website_down"),
+            i18n::t("modules.website_down_hint"),
+            i18n::t("modules.old_list"),
+            i18n::t("modules.retry"),
+            i18n::t("modules.mark_old"),
+            "no answer from the website".to_string(),
+            "alpha".to_string(),
+        ] {
+            assert!(page.says(&said), "{said:?} is not said: {:?}", page.texts);
+        }
+        assert!(
+            !page.says(&install),
+            "nothing is installed from an old list"
+        );
+
+        // Away, and it never gave a list: no word of an old one.
+        let page = frame(&ctx, &[], &away, false, false, vec![]);
+        assert!(page.says(&i18n::t("modules.website_down")));
+        assert!(!page.says(&i18n::t("modules.old_list")));
+
+        // "Too many requests" is said as that, not as being away.
+        let page = frame(&ctx, &remote, &Some(NoAnswer::Busy), true, false, vec![]);
+        assert!(page.says(&i18n::t("modules.website_busy")));
+        assert!(!page.says(&i18n::t("modules.website_down")));
+    }
+
+    /// "Try again" asks again — once, and not while the answer is awaited.
+    #[test]
+    fn try_again_is_a_button_that_asks_again() {
+        let ctx = egui::Context::default();
+        ui::apply_theme(&ctx);
+        let away = Some(NoAnswer::Unavailable("no answer".into()));
+        let draw =
+            |asking: bool, events: Vec<egui::Event>| frame(&ctx, &[], &away, false, asking, events);
+        let _ = draw(false, vec![]);
+        let at = draw(false, vec![]).at(&i18n::t("modules.retry")) + egui::vec2(4.0, 4.0);
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let click = |asking: bool| {
+            let moved = draw(asking, vec![egui::Event::PointerMoved(at)]).retry;
+            let down = draw(asking, vec![press(true)]).retry;
+            let up = draw(asking, vec![press(false)]).retry;
+            let after = draw(asking, vec![]).retry;
+            [moved, down, up, after].iter().filter(|c| **c).count()
+        };
+        assert_eq!(click(true), 0, "not while the website is being asked");
+        assert_eq!(click(false), 1);
     }
 }

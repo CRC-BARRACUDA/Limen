@@ -197,6 +197,7 @@ impl eframe::App for LimenApp {
 
         // Reload is requested from the Modules page (set during the central panel).
         let mut reload = false;
+        let mut retry_list = false;
 
         // Intents collected while rendering, applied after.
         let mut open_tab: Option<Tab> = None;
@@ -817,6 +818,7 @@ impl eframe::App for LimenApp {
                 filter,
                 remote,
                 remote_error,
+                remote_old,
                 remote_loading,
                 installing,
                 installing_runtime,
@@ -899,6 +901,8 @@ impl eframe::App for LimenApp {
                             remote,
                             *remote_loading,
                             remote_error,
+                            *remote_old,
+                            &mut retry_list,
                             installing,
                             installing_runtime,
                             filter,
@@ -1240,6 +1244,12 @@ impl eframe::App for LimenApp {
             self.status = format!("updating {name}…");
             self.worker.send(Command::UpdateModule { name, accept_unsigned });
         }
+        if retry_list {
+            // Ask the website again. What is on the screen stays until it
+            // answers: the list it gave last is better than an empty page.
+            self.remote_loading = true;
+            self.worker.send(Command::ListRemote);
+        }
         if reload {
             // Re-scan the module directories from disk: pick up newly-added
             // modules and drop any whose folder is gone (not just re-list what's
@@ -1380,6 +1390,7 @@ impl eframe::App for LimenApp {
             self.remote.clear();
             self.remote_arrivals.clear();
             self.remote_error = None;
+            self.remote_old = false;
             self.worker.send(Command::ListRemote);
         }
 

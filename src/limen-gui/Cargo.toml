@@ -29,6 +29,10 @@ eframe = { workspace = true }
 toml = { workspace = true }
 rfd = "0.17.2"
 
+# The fake website of the registry's tests, shared with the worker's.
+[dev-dependencies]
+sha2 = { workspace = true }
+
 
 # Embed the app icon + version info into the .exe (Explorer / taskbar file icon).
 [target.'cfg(windows)'.build-dependencies]
