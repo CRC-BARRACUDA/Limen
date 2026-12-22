@@ -180,6 +180,9 @@ fn a_version_is_the_one_asked_for_and_its_files_come_from_the_website_itself() {
 #[test]
 fn the_module_list_is_the_catalogue_as_this_machine_can_use_it() {
     let (_held, web) = site();
+    // Its own: what was read last is kept there, and is asked for below.
+    // Without it the test went by whichever test had run before it.
+    limen_registry::set_registry_cache_dir(tmp("cache-list"));
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let other_os = if os == "windows" { "linux" } else { "windows" };
     let entry = |name: &str, rest: &str| {
