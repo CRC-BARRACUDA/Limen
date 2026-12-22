@@ -27,6 +27,10 @@ pub enum SourceSpec {
     },
     /// A local directory (dev installs and offline tests).
     Path { path: PathBuf },
+    /// A module of the Limen website's catalogue, by its name. It has no
+    /// other address: its files are asked of the website, which is the only
+    /// place they come from.
+    Website { name: String },
 }
 
 impl SourceSpec {
@@ -78,14 +82,17 @@ impl SourceSpec {
         match self {
             SourceSpec::Git { .. } => "git",
             SourceSpec::Path { .. } => "path",
+            SourceSpec::Website { .. } => "website",
         }
     }
 
-    /// The reference stored in the lockfile (repo for git, path for local).
+    /// Where it is from, as the lockfile keeps it: the repository, the
+    /// path, or — the website's — the module's name.
     pub fn reference(&self) -> String {
         match self {
             SourceSpec::Git { repo, .. } => repo.clone(),
             SourceSpec::Path { path } => path.to_string_lossy().into_owned(),
+            SourceSpec::Website { name } => name.clone(),
         }
     }
 
@@ -95,33 +102,23 @@ impl SourceSpec {
             SourceSpec::Git { repo, version: Some(v) } => format!("git {repo}@{v}"),
             SourceSpec::Git { repo, version: None } => format!("git {repo}"),
             SourceSpec::Path { path } => format!("path {}", path.display()),
+            SourceSpec::Website { name } => format!("{name} from the website"),
         }
     }
 
-    /// Rebuild a spec from a lockfile record, pinned to the recorded version.
-    pub fn from_lock(source: &str, reference: &str, version: &str) -> Self {
-        match source {
-            "path" => SourceSpec::Path {
-                path: PathBuf::from(reference),
+    /// Where an **update** of a lockfile's entry is fetched from. No version
+    /// is named: the newest is what an update is for.
+    pub fn from_lock_latest(entry: &crate::lockfile::LockEntry) -> Self {
+        match entry.source.as_str() {
+            crate::lockfile::PATH => SourceSpec::Path {
+                path: PathBuf::from(&entry.path),
             },
-            _ => SourceSpec::Git {
-                repo: reference.to_string(),
-                version: Some(version.to_string()),
-            },
-        }
-    }
-
-    /// Rebuild a spec from a lockfile record for **update**: git sources are left
-    /// unpinned so they re-resolve to the repo's latest (default branch), rather
-    /// than re-fetching the currently-installed version forever.
-    pub fn from_lock_latest(source: &str, reference: &str) -> Self {
-        match source {
-            "path" => SourceSpec::Path {
-                path: PathBuf::from(reference),
-            },
-            _ => SourceSpec::Git {
-                repo: reference.to_string(),
+            crate::lockfile::GIT => SourceSpec::Git {
+                repo: entry.repo.clone(),
                 version: None,
+            },
+            _ => SourceSpec::Website {
+                name: entry.name.clone(),
             },
         }
     }
@@ -129,6 +126,11 @@ impl SourceSpec {
     /// Fetch this source into `dest` (which must not already exist).
     pub fn fetch(&self, dest: &Path) -> Result<GitMeta> {
         match self {
+            // The registry asks the website itself: it needs what the
+            // website says of the version, not only its files.
+            SourceSpec::Website { name } => {
+                bail!("{name} is fetched from the website, by the registry")
+            }
             SourceSpec::Path { path } => {
                 if !path.is_dir() {
                     bail!("local module path {} is not a directory", path.display());

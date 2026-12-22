@@ -23,10 +23,21 @@ fn a_branch_ahead_of_its_release_installs_the_release_signed() {
     let reg = registry();
     let report = reg.add(slug).unwrap();
     let entry = &report.installed[0];
-    assert_eq!((entry.name.as_str(), entry.version.as_str()), ("signed-demo", "1.2.3"));
-    assert_eq!(entry.signed_by, "test team", "the release's files are the signed ones");
-    assert_eq!(entry.branch, "v1.2.3", "the lockfile keeps the tag it came from");
-    assert_eq!(entry.commit, "abc1234");
+    assert_eq!(
+        (entry.name.as_str(), entry.version()),
+        ("signed-demo", "1.2.3")
+    );
+    assert_eq!(
+        entry.signed_by(),
+        "test team",
+        "the release's files are the signed ones"
+    );
+    assert_eq!(
+        entry.branch(),
+        "v1.2.3",
+        "the lockfile keeps the tag it came from"
+    );
+    assert_eq!(entry.commit(), "abc1234");
     assert_eq!(report.notes, ["signed-demo: release v1.2.3"]);
     assert!(
         !gh.asked(slug).iter().any(|p| p.ends_with("/tarball")),
@@ -42,7 +53,7 @@ fn an_update_moves_to_a_newer_release_and_only_to_one() {
     gh.latest(slug, "v0.1.0");
     gh.release(slug, "v0.1.0", &module("mover", "0.1.0"), &[]);
     let reg = registry().accept_unsigned(true);
-    assert_eq!(reg.add(slug).unwrap().installed[0].version, "0.1.0");
+    assert_eq!(reg.add(slug).unwrap().installed[0].version(), "0.1.0");
 
     // Nothing newer: nothing fetched, nothing installed, and it says so.
     let before = gh.asked(slug).len();
@@ -55,13 +66,13 @@ fn an_update_moves_to_a_newer_release_and_only_to_one() {
     gh.latest(slug, "v0.2.0");
     gh.release(slug, "v0.2.0", &module("mover", "0.2.0"), &[]);
     let report = reg.update(Some("mover")).unwrap();
-    assert_eq!(report.installed[0].version, "0.2.0");
-    assert_eq!(report.installed[0].branch, "v0.2.0");
+    assert_eq!(report.installed[0].version(), "0.2.0");
+    assert_eq!(report.installed[0].branch(), "v0.2.0");
 
     // GitHub behind what is installed: not an update.
     gh.latest(slug, "v0.1.0");
     assert!(reg.update(Some("mover")).unwrap().installed.is_empty(), "never downwards");
-    assert_eq!(reg.list().unwrap()[0].version, "0.2.0");
+    assert_eq!(reg.list().unwrap()[0].version(), "0.2.0");
 }
 
 #[test]
@@ -72,7 +83,7 @@ fn a_version_installed_from_a_branch_is_put_on_its_release() {
     let reg = registry().accept_unsigned(true);
     let report = reg.add(slug).unwrap();
     assert_eq!(report.notes, ["late: branch main, no releases"]);
-    assert_eq!(report.installed[0].branch, "main");
+    assert_eq!(report.installed[0].branch(), "main");
 
     // With no release, an update re-reads the branch, as it always has.
     assert_eq!(reg.update(Some("late")).unwrap().installed.len(), 1);
@@ -80,7 +91,10 @@ fn a_version_installed_from_a_branch_is_put_on_its_release() {
     // Its first release, of the version already installed: moved onto it.
     gh.latest(slug, "v0.1.0");
     gh.release(slug, "v0.1.0", &module("late", "0.1.0"), &[]);
-    assert_eq!(reg.update(Some("late")).unwrap().installed[0].branch, "v0.1.0");
+    assert_eq!(
+        reg.update(Some("late")).unwrap().installed[0].branch(),
+        "v0.1.0"
+    );
     // And an older first release would not have been.
     gh.latest(slug, "v0.0.9");
     assert!(reg.update(Some("late")).unwrap().installed.is_empty());
@@ -98,7 +112,10 @@ fn a_release_that_carries_another_version_is_refused_for_the_team() {
     assert!(err.contains("v0.2.0") && err.contains("0.1.9") && err.contains("broken release"), "{err}");
     assert!(reg.list().unwrap().is_empty(), "nothing was installed");
     // Somebody else's releases are theirs to get right.
-    assert_eq!(reg.add("someone/limen-broken").unwrap().installed[0].version, "0.1.9");
+    assert_eq!(
+        reg.add("someone/limen-broken").unwrap().installed[0].version(),
+        "0.1.9"
+    );
 }
 
 #[test]
@@ -112,7 +129,10 @@ fn the_teams_module_with_no_release_is_not_taken_from_the_branch() {
     assert!(!gh.asked(slug).iter().any(|p| p.contains("/tarball")), "{:?}", gh.asked(slug));
     // Asked for by name, a branch is still a branch.
     gh.source(slug, "main", &module("unreleased", "0.1.0"));
-    assert_eq!(reg.add(&format!("{slug}@main")).unwrap().installed[0].branch, "main");
+    assert_eq!(
+        reg.add(&format!("{slug}@main")).unwrap().installed[0].branch(),
+        "main"
+    );
 }
 
 #[test]
@@ -161,16 +181,19 @@ fn a_name_held_by_another_repositorys_module_is_refused() {
     );
     // Nothing moved: the files, the lockfile, no leftovers.
     assert_eq!(digest_dir(&reg.modules_dir().join("taken")).unwrap(), files);
-    assert_eq!(reg.list().unwrap()[0].reference, "someone/limen-taken");
+    assert_eq!(reg.list().unwrap()[0].repo, "someone/limen-taken");
     assert!(!reg.modules_dir().parent().unwrap().join(".tmp").exists());
 
     // The same repository, spelled otherwise, is the same module: an install over it.
     let again = reg.add("https://github.com/Someone/limen-taken.git").unwrap();
-    assert_eq!(again.installed[0].version, "1.0.0");
+    assert_eq!(again.installed[0].version(), "1.0.0");
 
     // Removed, the name is free.
     reg.remove("taken").unwrap();
-    assert_eq!(reg.add("other/limen-taken").unwrap().installed[0].version, "9.0.0");
+    assert_eq!(
+        reg.add("other/limen-taken").unwrap().installed[0].version(),
+        "9.0.0"
+    );
 }
 
 #[test]
@@ -186,7 +209,7 @@ fn a_dependency_cannot_take_a_name_either() {
     // All of it stopped: the module that asked for it is not installed.
     let names: Vec<String> = reg.list().unwrap().into_iter().map(|e| e.name).collect();
     assert_eq!(names, ["base"]);
-    assert_eq!(reg.list().unwrap()[0].version, "1.0.0");
+    assert_eq!(reg.list().unwrap()[0].version(), "1.0.0");
 }
 
 #[test]
@@ -202,7 +225,7 @@ fn a_local_copy_may_take_a_name_and_says_what_it_replaced() {
 
     // And back to the released one, which is asked for by name.
     let report = reg.add("someone/limen-mine").unwrap();
-    assert_eq!(report.installed[0].version, "1.0.0");
+    assert_eq!(report.installed[0].version(), "1.0.0");
     assert!(report.notes[0].starts_with("mine: replaced the local copy from "), "{:?}", report.notes);
 }
 

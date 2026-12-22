@@ -132,6 +132,21 @@ fn ask_the_website_first(not_this_run: bool) {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // Before anything looks at the modules: what an older Limen installed
+    // is moved to where this one keeps it. Not from `supervise`, which runs
+    // one command for another Limen, as an administrator: it touches
+    // nothing of Limen's own.
+    if !matches!(cli.command, Command::Supervise { .. }) {
+        match limen_registry::prepare(&paths::home()) {
+            Ok(outcome) => outcome
+                .lines()
+                .iter()
+                .for_each(|line| eprintln!("limen: {line}")),
+            // Said, and no more: a command that needs the lockfile says it
+            // again, and one that does not is not stopped by it.
+            Err(e) => eprintln!("limen: {e:#}"),
+        }
+    }
     let dirs = resolve_search_dirs(&cli)?;
 
     match &cli.command {
@@ -182,9 +197,9 @@ fn main() -> Result<()> {
                 println!(
                     "  {} v{} [{}] {}",
                     e.name,
-                    e.version,
+                    e.version(),
                     e.source,
-                    short_digest(&e.digest)
+                    short_digest(e.digest())
                 );
             }
             for note in &report.notes {
@@ -231,15 +246,18 @@ fn main() -> Result<()> {
                 // MARK: whose it is — "official" is the team's signature on
                 // the team's module, with its files unchanged since.
                 ask_the_website_first(cli.no_website);
-                println!("{:<14} {:<9} {:<6} {:<11} REFERENCE", "MODULE", "VERSION", "SOURCE", "MARK");
+                println!(
+                    "{:<14} {:<9} {:<7} {:<11} FROM",
+                    "MODULE", "VERSION", "SOURCE", "MARK"
+                );
                 for e in &locked {
                     println!(
-                        "{:<14} {:<9} {:<6} {:<11} {}",
+                        "{:<14} {:<9} {:<7} {:<11} {}",
                         e.name,
-                        e.version,
+                        e.version(),
                         e.source,
                         reg.standing(e).word(),
-                        e.reference
+                        e.origin()
                     );
                 }
             }
@@ -250,7 +268,7 @@ fn main() -> Result<()> {
             let report = reg.update(name.as_deref()).map_err(explain_unsigned)?;
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {
-                println!("  {} v{} {}", e.name, e.version, short_digest(&e.digest));
+                println!("  {} v{} {}", e.name, e.version(), short_digest(e.digest()));
             }
             for note in &report.notes {
                 println!("  {note}");
@@ -317,7 +335,7 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow!("module {name} not found in the search paths"))?;
             let digest = digest_dir(&spec.cwd)?;
             let mut trust = TrustStore::load(&paths::home())?;
-            trust.approve(name, &digest);
+            trust.approve_version(name, &spec.version, &digest);
             trust.save(&paths::home())?;
             println!("trusted {name} [{}]", short_digest(&digest));
         }

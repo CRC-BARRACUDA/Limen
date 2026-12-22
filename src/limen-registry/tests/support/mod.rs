@@ -342,3 +342,83 @@ pub fn test_keys() -> Arc<Keyring> {
         .unwrap(),
     )
 }
+
+/// The lockfile as Limen 0.36.0 keeps it: its own types, copied from its
+/// `lockfile.rs` field for field, so that what it can and cannot read is
+/// asked of its shape and not of ours.
+pub mod before {
+    use serde::{Deserialize, Serialize};
+
+    /// One installed module, pinned.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct LockEntry {
+        pub name: String,
+        pub version: String,
+        /// `git` or `path`.
+        pub source: String,
+        /// Repo (for git) or path (for local) — enough to re-fetch on update.
+        pub reference: String,
+        /// `sha256:<hex>` of the installed tree.
+        pub digest: String,
+        #[serde(default)]
+        pub branch: String,
+        #[serde(default)]
+        pub commit: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        pub signed_by: String,
+    }
+
+    /// The whole lockfile.
+    #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+    pub struct Lockfile {
+        #[serde(default)]
+        pub version: u32,
+        #[serde(default, rename = "module")]
+        pub modules: Vec<LockEntry>,
+    }
+
+    /// An entry as 0.36.0 makes one.
+    pub fn entry(
+        name: &str,
+        version: &str,
+        source: &str,
+        reference: &str,
+        digest: &str,
+        signed_by: &str,
+    ) -> LockEntry {
+        let git = source == "git";
+        LockEntry {
+            name: name.into(),
+            version: version.into(),
+            source: source.into(),
+            reference: reference.into(),
+            digest: digest.into(),
+            branch: if git {
+                format!("v{version}")
+            } else {
+                String::new()
+            },
+            commit: if git { "abc1234".into() } else { String::new() },
+            signed_by: signed_by.into(),
+        }
+    }
+
+    /// The file 0.36.0 writes for these entries: `version = 1`, sorted by
+    /// name, as its `save` does — spelled out, so that a test binary needs
+    /// no TOML writer for it.
+    pub fn text(entries: &[LockEntry]) -> String {
+        let mut sorted = entries.to_vec();
+        sorted.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut text = String::from("version = 1\n");
+        for e in sorted {
+            text += &format!(
+                "\n[[module]]\nname = {:?}\nversion = {:?}\nsource = {:?}\nreference = {:?}\ndigest = {:?}\nbranch = {:?}\ncommit = {:?}\n",
+                e.name, e.version, e.source, e.reference, e.digest, e.branch, e.commit
+            );
+            if !e.signed_by.is_empty() {
+                text += &format!("signed_by = {:?}\n", e.signed_by);
+            }
+        }
+        text
+    }
+}

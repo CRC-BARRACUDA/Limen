@@ -151,26 +151,19 @@ impl VaultStore {
     }
 }
 
-/// Before `module` reaches its compartment: if a module of that name from
-/// another repository filled it — one removed while the vault was locked, or
+/// Before `module` reaches its compartment: if a module of that name that
+/// was somebody else's filled it — one removed while the vault was locked, or
 /// from the command line, neither of which can clear it — what it left is
 /// wiped first.
 ///
-/// Only a module installed from a repository is held to this. A local copy,
-/// or a module put in the folder by hand, is the developer's own, testing the
-/// same module against the same secrets: it neither claims nor loses them.
+/// Only a module Limen installed is held to this. A local copy, or a module
+/// put in the folder by hand, is the developer's own, testing the same
+/// module against the same secrets: it neither claims nor loses them.
+///
+/// Whose a module is, and when two owners are one, is
+/// [`vault::claim_for_module`]'s to say.
 fn claim(v: &mut Vault, module: &str) -> Result<(), VaultError> {
-    let lock = limen_registry::Lockfile::load(&limen_core::paths::home().join("limen.lock")).unwrap_or_default();
-    let Some(from) = lock.modules.into_iter().find(|e| e.name == module && e.source == "git") else {
-        return Ok(());
-    };
-    if let Some(previous) = v.claim(&vault::module_ns(module), &from.reference, limen_registry::same_repository)? {
-        eprintln!(
-            "[vault] {module}: wiped the secrets left by the module from {previous}; this one is from {}",
-            from.reference
-        );
-    }
-    Ok(())
+    vault::claim_for_module(v, module, &limen_core::paths::home())
 }
 
 impl SecretStore for VaultStore {

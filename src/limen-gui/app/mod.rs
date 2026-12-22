@@ -69,6 +69,12 @@ pub struct LimenApp {
     pub(crate) name_taken: Option<String>,
     pub(crate) name_taken_title: String,
     pub(crate) name_taken_text: Option<String>,
+    /// What the move of an older Limen's modules has to say, and whether
+    /// trying again is offered. `None`: nothing, or it was read.
+    pub(crate) migration: Option<(String, bool)>,
+    /// The words of that window, kept while it fades out.
+    pub(crate) migration_text: Option<String>,
+    pub(crate) migration_retry: bool,
     /// Installed git modules with a newer release available: name → latest version.
     pub(crate) available_updates: HashMap<String, String>,
     /// Modules that failed to start: name → error (shown in the module's tab).
@@ -378,6 +384,9 @@ impl LimenApp {
             name_taken: None,
             name_taken_title: String::new(),
             name_taken_text: None,
+            migration: None,
+            migration_text: None,
+            migration_retry: false,
             available_updates: HashMap::new(),
             failed: HashMap::new(),
             trusted: HashSet::new(),
@@ -1028,6 +1037,34 @@ impl LimenApp {
         }
     }
 
+    /// Draw what the move of an older Limen's modules has to say, and report
+    /// `true` once the user says to try it again — without restarting Limen.
+    /// Called every frame, as the removal's is.
+    pub(crate) fn confirmed_migration(&mut self, ctx: &egui::Context) -> bool {
+        let yes = if self.migration_retry {
+            "migration.retry"
+        } else {
+            "migration.ok"
+        };
+        let answer = ui::confirm_dialog(
+            ctx,
+            "migration",
+            self.migration.is_some(),
+            &i18n::t("migration.title"),
+            self.migration_text.as_deref(),
+            &i18n::t(yes),
+            &i18n::t("migration.later"),
+            self.content_rect,
+        );
+        match answer {
+            Some(said) => self
+                .migration
+                .take()
+                .is_some_and(|(_, retry)| said && retry),
+            None => false,
+        }
+    }
+
     /// Draw the question about modules the team did not sign, and report what
     /// to install once the user says to go on. Called every frame, as the
     /// removal's is, so that it can fade out.
@@ -1083,7 +1120,7 @@ impl LimenApp {
         };
         let mut trust =
             limen_registry::TrustStore::load(&limen_core::paths::home()).unwrap_or_default();
-        trust.approve(name, &digest);
+        trust.approve_version(name, &spec.version, &digest);
         if trust.save(&limen_core::paths::home()).is_ok() {
             self.trusted.insert(name.to_string());
             true
@@ -1398,6 +1435,40 @@ impl LimenApp {
                     self.push_log(format!("[update] v{} available", info.latest));
                     self.update = Some(info);
                     self.update_unsigned = None;
+                }
+                Event::Migration(outcome) => {
+                    use limen_registry::Migration;
+                    let each = |what: &[(String, String)], key: &str| -> Vec<String> {
+                        what.iter()
+                            .map(|(name, why)| format!("{name}: {} ({why})", i18n::t(key)))
+                            .collect()
+                    };
+                    let (lines, retry) = match &outcome {
+                        Ok(Migration::Elevated) => (vec![i18n::t("migration.elevated")], false),
+                        Ok(Migration::Incomplete(moved)) => {
+                            let mut lines = each(&moved.failed, "migration.failed");
+                            lines.extend(each(&moved.left, "migration.left"));
+                            lines.push(i18n::t("migration.nothing_lost"));
+                            (lines, true)
+                        }
+                        Ok(Migration::Done(moved)) => (each(&moved.left, "migration.left"), false),
+                        Ok(Migration::NotNeeded) => (Vec::new(), false),
+                        Err(why) => (vec![i18n::t("migration.not_started"), why.clone()], true),
+                    };
+                    if !lines.is_empty() {
+                        let text = lines.join("\n");
+                        self.migration_text = Some(text.clone());
+                        self.migration_retry = retry;
+                        self.migration = Some((text, retry));
+                    }
+                }
+                Event::Converted(names) => {
+                    self.push_log(format!(
+                        "[modules] now the website's modules: {}",
+                        names.join(", ")
+                    ));
+                    // What is on the screen of them was read before.
+                    self.worker.send(Command::Refresh);
                 }
                 Event::UpdateUnsigned { unknown_key } => {
                     self.updating = false;

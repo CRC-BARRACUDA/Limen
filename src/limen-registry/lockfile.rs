@@ -1,41 +1,275 @@
-//! `~/.limen/limen.lock` — the pinned, reproducible record of what's installed.
+//! `limen.lock` in Limen's home — the record of what is installed.
+//!
+//! # The format, and the Limen before it
+//!
+//! This is format 2. An entry is a module by its name: where it came from
+//! (`source`), whose it is (`owner`), the versions that are on the disk
+//! (`installed`, each with its digest and who signed it) and which of them
+//! runs (`active`, and `active_in` for a workspace).
+//!
+//! Limen 0.36.0 wrote format 1: one version an entry, with `version`,
+//! `reference` and `digest` on the entry itself, all three required. It does
+//! not look at the file's `version`, it drops what it does not know, and it
+//! writes the file back as version 1. So an entry here must never carry
+//! those three fields: 0.36.0 then stops at "parsing limen.lock" before it
+//! touches anything, where a file it could read it would rewrite without the
+//! owner and the versions.
+//!
+//! The same holds from here on: **this Limen drops fields it does not know
+//! when it writes the file back.** A field added later whose loss would
+//! matter must raise [`FORMAT`]; a Limen that does not know the new number
+//! refuses the file (see [`Lockfile::parse`]) and changes nothing.
+//!
+//! # One writer at a time
+//!
+//! Everything that writes the file — an install, an update, a removal, the
+//! move to this format — holds [`hold`]'s lock while it does, and reads the
+//! file again once it has it.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// One installed module, pinned.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LockEntry {
-    pub name: String,
+/// The format this Limen writes, and the highest it reads.
+pub const FORMAT: u32 = 2;
+
+/// `source`: from the Limen website.
+pub const WEBSITE: &str = "website";
+/// `source`: a copy of a local directory, the developer's own.
+pub const PATH: &str = "path";
+/// `source`: from a repository, by a Limen that still installed from them.
+/// Read, and kept; never written for a new install.
+pub const GIT: &str = "git";
+
+/// Whose a module is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum LockOwner {
+    /// The Limen team.
+    Team,
+    /// A workspace. It is its `id`; the slug is for showing, and for the
+    /// check of a module's name.
+    Workspace {
+        id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        slug: String,
+    },
+}
+
+/// One version of a module that is on the disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installed {
     pub version: String,
-    /// `git` or `path`.
-    pub source: String,
-    /// Repo (for git) or path (for local) — enough to re-fetch on update.
-    pub reference: String,
     /// `sha256:<hex>` of the installed tree.
     pub digest: String,
-    /// Git branch/ref the module was installed from (empty for path installs).
-    #[serde(default)]
-    pub branch: String,
-    /// Git short commit the module was installed from (empty for path installs).
-    #[serde(default)]
-    pub commit: String,
-    /// Which of the team's keys signed what was installed ("CRC-BARRACUDA");
-    /// empty when none did — unsigned, a stranger's, or a local path.
+    /// Which of the team's keys signed it ("CRC-BARRACUDA"); empty when none
+    /// did — unsigned, a stranger's, or a local path.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub signed_by: String,
+    /// That key's fingerprint. Empty with no signature, and for a version
+    /// installed before it was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    /// The commit it was built from, short; empty when not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    /// The tag or branch it was taken from; empty for a local path.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+}
+
+/// One installed module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockEntry {
+    pub name: String,
+    /// [`WEBSITE`], [`PATH`] or [`GIT`].
+    pub source: String,
+    /// [`GIT`]: the repository it was installed from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
+    /// [`PATH`]: the directory it was copied from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The version that runs where no workspace says otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<String>,
+    /// [`WEBSITE`]: whose it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<LockOwner>,
+    /// The version that runs in a workspace, by the workspace's id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_in: BTreeMap<String, String>,
+    /// The versions on the disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installed: Vec<Installed>,
+}
+
+impl LockEntry {
+    /// The version that runs: the workspace's choice, else the one for no
+    /// workspace, else none — the module is not loaded there.
+    pub fn active_version(&self, workspace: Option<&str>) -> Option<&str> {
+        workspace
+            .and_then(|id| self.active_in.get(id))
+            .or(self.active.as_ref())
+            .map(String::as_str)
+    }
+
+    /// What is on the disk of the version that runs with no workspace.
+    pub fn current(&self) -> Option<&Installed> {
+        let active = self.active.as_deref()?;
+        self.installed.iter().find(|i| i.version == active)
+    }
+
+    /// The version that runs with no workspace; empty when none does.
+    pub fn version(&self) -> &str {
+        self.active.as_deref().unwrap_or_default()
+    }
+
+    /// The digest of that version; empty when none runs.
+    pub fn digest(&self) -> &str {
+        self.current()
+            .map(|i| i.digest.as_str())
+            .unwrap_or_default()
+    }
+
+    /// Who signed that version; empty when nobody the team knows did.
+    pub fn signed_by(&self) -> &str {
+        self.current()
+            .map(|i| i.signed_by.as_str())
+            .unwrap_or_default()
+    }
+
+    /// The tag or branch that version was taken from; empty when not known.
+    pub fn branch(&self) -> &str {
+        self.current()
+            .map(|i| i.branch.as_str())
+            .unwrap_or_default()
+    }
+
+    /// The commit that version was built from, short; empty when not known.
+    pub fn commit(&self) -> &str {
+        self.current()
+            .map(|i| i.commit.as_str())
+            .unwrap_or_default()
+    }
+
+    /// Where it came from, to be shown: the team, a repository, a directory.
+    pub fn origin(&self) -> String {
+        match (self.source.as_str(), &self.owner) {
+            (PATH, _) => self.path.clone(),
+            (GIT, _) => self.repo.clone(),
+            (_, Some(LockOwner::Workspace { id, slug })) if slug.is_empty() => {
+                format!("the organization {id}")
+            }
+            (_, Some(LockOwner::Workspace { slug, .. })) => format!("the organization {slug}"),
+            _ => "the Limen team".to_string(),
+        }
+    }
+
+    /// Who the module's compartment in the vault belongs to: `team`, a
+    /// workspace by its id, or — installed from a repository — the
+    /// repository. `None` for a local copy, which neither claims secrets nor
+    /// loses them. Compare two with [`same_owner`].
+    pub fn vault_owner(&self) -> Option<String> {
+        match (self.source.as_str(), &self.owner) {
+            (PATH, _) => None,
+            (GIT, _) => Some(self.repo.clone()),
+            (_, Some(LockOwner::Workspace { id, .. })) => Some(format!("{WORKSPACE_OWNER}{id}")),
+            (_, Some(LockOwner::Team)) => Some(TEAM_OWNER.to_string()),
+            (_, None) => None,
+        }
+    }
+}
+
+/// [`LockEntry::vault_owner`] of the team's modules.
+const TEAM_OWNER: &str = "team";
+/// What [`LockEntry::vault_owner`] of a workspace's module begins with.
+const WORKSPACE_OWNER: &str = "workspace:";
+
+/// Whether the owner on record for a compartment (`recorded`) and the owner
+/// of the module asking for it (`now`) are one.
+///
+/// A module of the team's used to be recorded by its repository, and is the
+/// team's now: one of the team's repositories and `team` are the same owner,
+/// whichever of the two is on record. Getting this wrong wipes the secrets a
+/// user saved — see `Vault::claim`.
+pub fn same_owner(recorded: &str, now: &str) -> bool {
+    let repository = |owner: &str| owner != TEAM_OWNER && !owner.starts_with(WORKSPACE_OWNER);
+    let teams = |owner: &str| repository(owner) && crate::release::is_team_repo(owner);
+    recorded == now
+        || (teams(recorded) && now == TEAM_OWNER)
+        || (recorded == TEAM_OWNER && teams(now))
+        // Two repositories: one, written two ways?
+        || (repository(recorded) && repository(now) && crate::source::same_repository(recorded, now))
+}
+
+/// An entry of format 1, exactly as Limen 0.36.0 kept it.
+#[derive(Deserialize)]
+struct EntryBefore {
+    name: String,
+    version: String,
+    source: String,
+    reference: String,
+    digest: String,
+    #[serde(default)]
+    branch: String,
+    #[serde(default)]
+    commit: String,
+    #[serde(default)]
+    signed_by: String,
+}
+
+#[derive(Deserialize)]
+struct LockfileBefore {
+    #[serde(default)]
+    module: Vec<EntryBefore>,
+}
+
+impl From<EntryBefore> for LockEntry {
+    fn from(old: EntryBefore) -> Self {
+        // 0.36.0 took anything that was not `path` for a repository.
+        let local = old.source == PATH;
+        LockEntry {
+            name: old.name,
+            source: if local { PATH } else { GIT }.to_string(),
+            repo: if local {
+                String::new()
+            } else {
+                old.reference.clone()
+            },
+            path: if local { old.reference } else { String::new() },
+            active: Some(old.version.clone()),
+            owner: None,
+            active_in: BTreeMap::new(),
+            installed: vec![Installed {
+                version: old.version,
+                digest: old.digest,
+                signed_by: old.signed_by,
+                fingerprint: String::new(),
+                commit: old.commit,
+                branch: old.branch,
+            }],
+        }
+    }
 }
 
 /// The whole lockfile.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Lockfile {
-    /// Lockfile schema version.
+    /// The format — [`FORMAT`] once written by this Limen.
     #[serde(default)]
     pub version: u32,
     #[serde(default, rename = "module")]
     pub modules: Vec<LockEntry>,
+    /// The file is of format 1, read into this one's shape: the modules are
+    /// still where 0.36.0 keeps them (`modules/<name>/`), and the file is
+    /// not written until they are moved (`migrate.rs`).
+    #[serde(skip)]
+    pub unmigrated: bool,
 }
 
 impl Lockfile {
@@ -45,19 +279,68 @@ impl Lockfile {
         }
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        Self::parse(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
+    /// Read a lockfile of this format or of the one before.
+    ///
+    /// A file of a later format is refused: this Limen would drop what it
+    /// does not know of it on the first write.
+    pub fn parse(text: &str) -> Result<Self> {
+        let raw: toml::Table = toml::from_str(text)?;
+        let format = raw
+            .get("version")
+            .and_then(toml::Value::as_integer)
+            .unwrap_or(0);
+        if format > i64::from(FORMAT) {
+            bail!(
+                "it is of format {format}, written by a newer Limen; this one reads up to {FORMAT}. \
+                 Update Limen. Nothing was changed"
+            );
+        }
+        // Told by the entries and not by the number: 0.36.0 writes any file
+        // back as version 1, one it found empty too.
+        let before = |entry: &toml::Value| {
+            entry.as_table().is_some_and(|e| {
+                ["version", "reference", "digest"]
+                    .iter()
+                    .any(|k| e.contains_key(*k))
+            })
+        };
+        if raw
+            .get("module")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|all| all.iter().any(before))
+        {
+            let old: LockfileBefore = toml::from_str(text)?;
+            return Ok(Lockfile {
+                version: 1,
+                modules: old.module.into_iter().map(LockEntry::from).collect(),
+                unmigrated: true,
+            });
+        }
+        Ok(toml::from_str(text)?)
+    }
+
+    /// Write the file whole: to a temporary file beside it, then renamed
+    /// over it, so that it is never found half-written.
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
+        if self.unmigrated {
+            bail!(
+                "{} is of the old format: the modules have to be moved before it is written",
+                path.display()
+            );
         }
         let mut doc = self.clone();
-        doc.version = 1;
+        doc.version = FORMAT;
         doc.modules.sort_by(|a, b| a.name.cmp(&b.name));
         let text = toml::to_string_pretty(&doc)?;
-        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+        write_whole(path, text.as_bytes())
+    }
+
+    /// The entry of the module called `name`.
+    pub fn entry(&self, name: &str) -> Option<&LockEntry> {
+        self.modules.iter().find(|m| m.name == name)
     }
 
     /// Insert or replace the entry with the same name.
@@ -74,5 +357,89 @@ impl Lockfile {
         let before = self.modules.len();
         self.modules.retain(|m| m.name != name);
         self.modules.len() != before
+    }
+}
+
+/// Write `bytes` as the file at `path`: a temporary file in the same
+/// directory, renamed into place.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let temporary = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written.with_context(|| format!("writing {}", path.display()))
+}
+
+/// How long [`hold`] waits for another Limen to finish, in milliseconds.
+static WAIT_MS: AtomicU64 = AtomicU64::new(10_000);
+
+/// Wait this long in [`hold`] (tests).
+#[doc(hidden)]
+pub fn set_lock_wait(wait: std::time::Duration) {
+    WAIT_MS.store(wait.as_millis() as u64, Ordering::SeqCst);
+}
+
+/// The file [`hold`] locks, in Limen's home.
+pub fn busy_path(home: &Path) -> PathBuf {
+    home.join("limen.lock.busy")
+}
+
+/// Held while the lockfile and the modules' directories are being changed.
+/// Let go when dropped — and by the operating system if the process dies,
+/// so a crash leaves nothing to clear.
+#[derive(Debug)]
+pub struct Held {
+    _file: Option<std::fs::File>,
+}
+
+/// Take the right to change what is installed in `home`. Another Limen that
+/// has it is waited for, briefly; then it is an error that says so.
+///
+/// Read the lockfile again after this returns: what was read before may be
+/// what the other one has just replaced.
+pub fn hold(home: &Path) -> Result<Held> {
+    let path = busy_path(home);
+    std::fs::create_dir_all(home).with_context(|| format!("creating {}", home.display()))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        // Somebody else's file — an administrator's Limen made it — can
+        // still be locked: nothing is ever written to it.
+        .or_else(|_| std::fs::File::open(&path))
+        .with_context(|| format!("opening {}", path.display()))?;
+    let until = std::time::Instant::now()
+        + std::time::Duration::from_millis(WAIT_MS.load(Ordering::SeqCst));
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Held { _file: Some(file) }),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => bail!(
+                "another Limen is installing, updating or removing modules here ({} is held): \
+                 nothing was changed; try again when it has finished",
+                path.display()
+            ),
+            // A file system that cannot lock: nothing to wait for.
+            Err(std::fs::TryLockError::Error(e)) => {
+                eprintln!(
+                    "[registry] {} cannot be locked ({e}); going on without",
+                    path.display()
+                );
+                return Ok(Held { _file: None });
+            }
+        }
     }
 }

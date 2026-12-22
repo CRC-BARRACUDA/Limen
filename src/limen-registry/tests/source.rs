@@ -2,28 +2,43 @@
 
 use limen_registry::*;
 
-#[test]
-fn from_lock_pins_version_but_update_does_not() {
-    // Normal reconstruction pins to the recorded version (reproducible).
-    match SourceSpec::from_lock("git", "owner/repo", "0.1.0") {
-        SourceSpec::Git { repo, version } => {
-            assert_eq!(repo, "owner/repo");
-            assert_eq!(version.as_deref(), Some("0.1.0"));
-        }
-        _ => panic!("expected a git spec"),
+fn entry(source: &str) -> LockEntry {
+    LockEntry {
+        name: "m".into(),
+        source: source.into(),
+        repo: if source == "git" {
+            "owner/repo".into()
+        } else {
+            String::new()
+        },
+        path: if source == "path" {
+            "/some/dir".into()
+        } else {
+            String::new()
+        },
+        active: Some("0.1.0".into()),
+        owner: None,
+        active_in: Default::default(),
+        installed: Vec::new(),
     }
+}
+
+#[test]
+fn an_update_is_fetched_from_where_the_entry_says_and_names_no_version() {
     // Update must be UNPINNED so a module can move past its installed version
     // (the bug fixed in 0.5.2 — pinned update could never reach a newer tag).
-    match SourceSpec::from_lock_latest("git", "owner/repo") {
+    match SourceSpec::from_lock_latest(&entry("git")) {
         SourceSpec::Git { repo, version } => {
             assert_eq!(repo, "owner/repo");
             assert_eq!(version, None, "update must not pin to the installed version");
         }
         _ => panic!("expected a git spec"),
     }
-    // Path sources are identical either way.
-    assert!(matches!(
-        SourceSpec::from_lock_latest("path", "/some/dir"),
-        SourceSpec::Path { .. }
-    ));
+    assert!(
+        matches!(SourceSpec::from_lock_latest(&entry("path")), SourceSpec::Path { path } if path.to_str() == Some("/some/dir"))
+    );
+    // The website's module is its name, and nothing else.
+    assert!(
+        matches!(SourceSpec::from_lock_latest(&entry("website")), SourceSpec::Website { name } if name == "m")
+    );
 }

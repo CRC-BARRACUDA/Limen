@@ -92,8 +92,34 @@ impl Engine {
 /// Expand search roots into concrete module directories (those with a
 /// `limen.toml`). A root that is itself a module is taken as-is; otherwise its
 /// immediate subdirectories are scanned. Missing roots are skipped.
+///
+/// Limen's own `modules/` holds a directory a version below that
+/// (`modules/<name>/<version>/`) for what it installed: see
+/// [`collect_module_dirs_in`].
 #[doc(hidden)]
 pub fn collect_module_dirs(search_dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    collect_module_dirs_in(search_dirs, &crate::paths::home())
+}
+
+/// [`collect_module_dirs`], with Limen's home being `home`.
+///
+/// In `<home>/modules` a module that Limen installed is a directory of its
+/// versions, and the one handed on is the version the lockfile says runs —
+/// never another that happens to be on the disk. Everything else is as in
+/// any root: a directory with a `limen.toml` is a module. That covers a
+/// local copy, a module put there by hand, and one an older Limen installed
+/// that has not been moved to a directory of its version yet.
+#[doc(hidden)]
+pub fn collect_module_dirs_in(
+    search_dirs: &[PathBuf],
+    home: &std::path::Path,
+) -> Result<Vec<PathBuf>> {
+    let installed = home.join("modules");
+    let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
+    {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
     let mut found = Vec::new();
     for root in search_dirs {
         if !root.exists() {
@@ -103,14 +129,47 @@ pub fn collect_module_dirs(search_dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
             found.push(root.clone());
             continue;
         }
+        // What runs of each installed module, by the lockfile. One that
+        // cannot be read — a newer Limen's — names no version: such modules
+        // are not loaded, and it is said why.
+        let versions = same(root, &installed)
+            .then(|| limen_registry::Lockfile::load(&home.join("limen.lock")))
+            .and_then(|lock| {
+                lock.map_err(|e| eprintln!("[engine] installed modules are not loaded: {e:#}"))
+                    .ok()
+            });
         let entries =
             std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
+        // A module caught halfway through the move to a directory of its
+        // version: used only if the move left nothing else of that name.
+        let mut halfway = Vec::new();
+        let mut here = Vec::new();
         for entry in entries {
             let path = entry?.path();
-            if path.join("limen.toml").is_file() {
-                found.push(path);
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if let Some(of) = name.strip_prefix(limen_registry::STAGING) {
+                halfway.push((of.to_string(), path));
+            } else if path.join("limen.toml").is_file() {
+                here.push((name, path));
+            } else if let Some(version) = versions
+                .as_ref()
+                .and_then(|lock| lock.entry(&name))
+                .and_then(|module| module.active_version(None))
+                && path.join(version).join("limen.toml").is_file()
+            {
+                here.push((name, path.join(version)));
             }
         }
+        for (of, path) in halfway {
+            if path.join("limen.toml").is_file() && !here.iter().any(|(name, _)| name == &of) {
+                here.push((of, path));
+            }
+        }
+        found.extend(here.into_iter().map(|(_, path)| path));
     }
     found.sort();
     found.dedup();

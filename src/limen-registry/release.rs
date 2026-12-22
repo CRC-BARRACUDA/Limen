@@ -37,7 +37,8 @@ pub fn latest_release_version(repo: &str) -> Option<String> {
 
 /// Which of the installed modules have a newer version to move to: name →
 /// that version. `installed` is each module's name, the repository it was
-/// installed from and its version.
+/// installed from — empty for the website's own module, which is its name —
+/// and its version.
 ///
 /// The check that runs in the background. A module of the website's
 /// catalogue is compared with what the catalogue lists — one request for all
@@ -48,27 +49,44 @@ pub fn latest_release_version(repo: &str) -> Option<String> {
 /// for does not wait and does not go to GitHub: it skips this round, and what
 /// was found the last time stands until the next.
 pub fn available_updates(installed: &[(String, String, String)]) -> Option<std::collections::HashMap<String, String>> {
+    updates_and(installed, |_| {})
+}
+
+/// [`available_updates`], handing what the website lists — when it
+/// answered — to `seen` before anything is compared.
+pub(crate) fn updates_and(
+    installed: &[(String, String, String)],
+    seen: impl FnOnce(&[crate::website::CatalogueEntry]),
+) -> Option<std::collections::HashMap<String, String>> {
     use crate::choice::Tried;
     let listed = if update_modules_dir().is_some() {
         // Dev mode: updates are read from a local folder, not asked for.
         Vec::new()
     } else {
         match crate::choice::ask(|| crate::website::team_modules(crate::website::Wait::No)) {
-            Tried::Website(listed) => listed,
+            Tried::Website(listed) => {
+                seen(&listed);
+                listed
+            }
             Tried::Refused(_) => return None,
             Tried::GitHub { .. } => Vec::new(),
         }
     };
     let mut updates = std::collections::HashMap::new();
     for (name, repo, version) in installed {
-        // The catalogue's module is the one of this name. While installs are
-        // still recorded by repository, a module of that name from somewhere
-        // else is not it: its updates are its own repository's.
+        // The catalogue's module is the one of this name. An older Limen's
+        // install from a repository is it only when the repository is the
+        // one the catalogue names: a module of that name from somewhere else
+        // is another, and its updates are its own repository's.
         let ours = |m: &&crate::website::CatalogueEntry| {
-            &m.name == name && (m.repo.is_empty() || crate::source::same_repository(&m.repo, repo))
+            &m.name == name
+                && (repo.is_empty()
+                    || m.repo.is_empty()
+                    || crate::source::same_repository(&m.repo, repo))
         };
         let latest = match listed.iter().find(ours) {
             Some(listed) => Some(listed.version.clone()),
+            None if repo.is_empty() => None,
             None => latest_release_version(repo),
         };
         if let Some(latest) = latest

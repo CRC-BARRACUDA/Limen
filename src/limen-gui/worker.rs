@@ -44,6 +44,10 @@ pub struct ModuleSnapshot {
     /// installed: a module that failed to start, or is waiting on an
     /// interpreter, provides nothing yet.
     pub loaded: Vec<String>,
+    /// What to ask about updates of: each installed module's name, the
+    /// repository an older Limen installed it from (empty for the website's
+    /// own, which is its name) and its version.
+    pub update_refs: Vec<(String, String, String)>,
 }
 
 /// An install or update that was held back, to be sent again.
@@ -118,6 +122,10 @@ pub enum Command {
     ApplyUpdate { info: UpdateInfo, accept_unsigned: bool },
     /// Re-run the app-update check (e.g. after dev mode changed the source).
     CheckUpdate,
+    /// Try again to move the modules an older Limen installed to this one's
+    /// layout: the modules are stopped first, so that nothing holds their
+    /// files, and started again after.
+    RetryMigration,
     /// Shut modules down and exit the worker.
     Quit,
 }
@@ -186,6 +194,14 @@ pub enum Event {
     UpdateUnsigned { unknown_key: Option<String> },
     /// Installed git modules that have a newer release: name → latest version.
     ModuleUpdates(HashMap<String, String>),
+    /// The move of an older Limen's modules has something to say: a module
+    /// that could not be moved, one left in place, that it was not tried
+    /// because Limen runs as an administrator — or why it could not start.
+    Migration(Result<limen_registry::Migration, String>),
+    /// The website answered, and these modules — installed by an older
+    /// Limen from the team's repositories — are on record as the website's
+    /// now. What is shown of them is out of date.
+    Converted(Vec<String>),
     /// A portable interpreter is being installed (`Some(name)`), or done (`None`).
     RuntimeInstalling(Option<String>),
     /// The engine could not start.
@@ -313,13 +329,21 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
     let mut git_installed = Vec::new();
     let mut git_meta = std::collections::HashMap::new();
     let mut standing = HashMap::new();
+    let mut update_refs = Vec::new();
     if let Ok(lock) = Lockfile::load(&paths::home().join("limen.lock")) {
         let registry = Registry::new(paths::home());
         for e in &lock.modules {
-            standing.insert(e.name.clone(), (registry.standing(e), e.reference.clone()));
+            standing.insert(e.name.clone(), (registry.standing(e), e.origin()));
         }
-        for e in lock.modules.into_iter().filter(|e| e.source == "git") {
-            git_meta.insert(e.name.clone(), (e.branch, e.commit, e.signed_by));
+        // What Limen installed and can update or remove: everything but a
+        // local copy.
+        for e in lock.modules.into_iter().filter(|e| e.source != "path") {
+            let on_disk = e.current().cloned();
+            let (branch, commit, signed_by) = on_disk
+                .map(|i| (i.branch, i.commit, i.signed_by))
+                .unwrap_or_default();
+            update_refs.push((e.name.clone(), e.repo.clone(), e.version().to_string()));
+            git_meta.insert(e.name.clone(), (branch, commit, signed_by));
             git_installed.push(e.name);
         }
     }
@@ -342,6 +366,7 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
         standing,
         failed: engine.failed_modules().clone(),
         trusted,
+        update_refs,
         loaded: engine.capabilities(),
     }
 }
@@ -351,14 +376,11 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
 /// the one it was installed from, as the lockfile has it: what a manifest
 /// says of its own repository is a link, and a module need not have one.
 fn update_check_refs(snap: &ModuleSnapshot) -> Vec<(String, String, String)> {
-    let git: std::collections::HashSet<&String> = snap.git_installed.iter().collect();
-    snap.specs
+    let loaded: std::collections::HashSet<&String> = snap.specs.iter().map(|m| &m.name).collect();
+    snap.update_refs
         .iter()
-        .filter(|m| git.contains(&m.name))
-        .filter_map(|m| {
-            let (_, from) = snap.standing.get(&m.name)?;
-            Some((m.name.clone(), from.clone(), m.version.clone()))
-        })
+        .filter(|(name, _, _)| loaded.contains(name))
+        .cloned()
         .collect()
 }
 
@@ -375,7 +397,13 @@ fn spawn_update_check(refs: Vec<(String, String, String)>, evt_tx: Sender<Event>
         // The website's catalogue for the modules it lists, GitHub for the
         // rest. Told "too many requests", the round is skipped: what the
         // last one found stays on the screen.
-        if let Some(updates) = limen_registry::available_updates(&refs) {
+        //
+        // The same answer says which of an older Limen's installs are the
+        // website's modules: their entries are put right from it.
+        if let Some((updates, converted)) = Registry::new(paths::home()).check_updates(&refs) {
+            if !converted.is_empty() {
+                let _ = evt_tx.send(Event::Converted(converted));
+            }
             let _ = evt_tx.send(Event::ModuleUpdates(updates));
         }
     });
@@ -443,7 +471,12 @@ fn install_optional(
 ) -> (Vec<String>, anyhow::Result<()>) {
     let home = paths::home();
     let before: HashMap<String, String> = Lockfile::load(&home.join("limen.lock"))
-        .map(|l| l.modules.into_iter().map(|e| (e.name, e.digest)).collect())
+        .map(|l| {
+            l.modules
+                .into_iter()
+                .map(|e| (e.name.clone(), e.digest().to_string()))
+                .collect()
+        })
         .unwrap_or_default();
     let mut changed: Vec<String> = Vec::new();
     for (name, dep) in deps {
@@ -455,7 +488,7 @@ fn install_optional(
         match report {
             Ok(report) => {
                 for entry in report.installed {
-                    if before.get(&entry.name) != Some(&entry.digest)
+                    if before.get(&entry.name).map(String::as_str) != Some(entry.digest())
                         && !changed.contains(&entry.name)
                     {
                         changed.push(entry.name);
@@ -473,6 +506,33 @@ fn org() -> String {
         .ok()
         .and_then(|c| c.default_org)
         .unwrap_or_else(|| limen_core::config::DEFAULT_ORG.to_string())
+}
+
+/// Move what an older Limen installed to this Limen's layout, and clear what
+/// an update left behind. Said to the user only when there is something to
+/// say: a module that could not be moved or was left where it is, that Limen
+/// runs as an administrator, or that the move could not start.
+fn prepare_modules(evt_tx: &Sender<Event>) {
+    use limen_registry::Migration;
+    match limen_registry::prepare(&paths::home()) {
+        Ok(Migration::NotNeeded) => {}
+        Ok(outcome) => {
+            for line in outcome.lines() {
+                let _ = evt_tx.send(Event::Log(format!("[modules] {line}")));
+            }
+            if !matches!(&outcome, Migration::Done(moved) if moved.left.is_empty()) {
+                let _ = evt_tx.send(Event::Migration(Ok(outcome)));
+            }
+        }
+        Err(e) => {
+            let _ = evt_tx.send(Event::Log(format!("[modules] {e:#}")));
+            // Only a move that is waiting is worth a window: any other
+            // trouble with the lockfile is said where it is used.
+            if limen_registry::migration_pending(&paths::home()) {
+                let _ = evt_tx.send(Event::Migration(Err(format!("{e:#}"))));
+            }
+        }
+    }
 }
 
 /// Restart the engine after the installed set changed.
@@ -514,6 +574,9 @@ fn run(
     cmd_tx: Sender<Command>,
     bundle_at_start: bool,
 ) {
+    // Before any module is loaded: what an older Limen installed is moved
+    // to where this one keeps it.
+    prepare_modules(&evt_tx);
     let mut engine = match start_engine(&dirs, &evt_tx) {
         Ok(e) => e,
         Err(err) => {
@@ -544,6 +607,15 @@ fn run(
             Command::Reload => {
                 // Rebuild the engine from disk (Event::Modules is sent inside).
                 reload(&mut engine, &dirs, &evt_tx);
+            }
+            Command::RetryMigration => {
+                // Stopped, so that no running module holds a file that is to
+                // be renamed; started again from wherever they are now.
+                engine.shutdown();
+                prepare_modules(&evt_tx);
+                if !reload(&mut engine, &dirs, &evt_tx) {
+                    return;
+                }
             }
             Command::ListRemote => {
                 // Off-thread so the worker stays responsive, and fan the per-repo

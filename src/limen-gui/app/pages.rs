@@ -260,7 +260,9 @@ pub(crate) fn tag_chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 /// The chip that says whose a module is: "official" in green, "modified" in
 /// the warning colour, "third-party" and "local" muted — so that the lack of
-/// the green one is not the only sign. Hovering explains it.
+/// the green one is not the only sign. Hovering explains it. An older
+/// Limen's install from GitHub says so: "not checked yet" until the website
+/// has been asked about it, and "from GitHub", which is no longer updated.
 pub(crate) fn mark_badge(ui: &mut egui::Ui, standing: limen_registry::Standing) {
     use limen_registry::Standing;
     let (label, explain, colour) = match standing {
@@ -268,6 +270,12 @@ pub(crate) fn mark_badge(ui: &mut egui::Ui, standing: limen_registry::Standing) 
         Standing::Modified => ("modules.mark_modified", "about.modified", Some(ui::color::WARNING)),
         Standing::ThirdParty => ("modules.mark_third_party", "about.third_party", None),
         Standing::Local => ("modules.mark_local", "about.local", None),
+        Standing::Unchecked => ("modules.mark_unchecked", "about.not_checked", None),
+        Standing::FromGitHub => (
+            "modules.mark_github",
+            "about.from_github",
+            Some(ui::color::WARNING),
+        ),
     };
     chip(ui, &i18n::t(label), colour).on_hover_text(i18n::t(explain));
 }

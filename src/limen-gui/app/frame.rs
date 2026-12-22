@@ -1153,6 +1153,10 @@ impl eframe::App for LimenApp {
         // removal: it was already asked about, in the refusal.
         let removal = self.confirmed_removal(ctx);
         let making_way = self.confirmed_taken(ctx);
+        if self.confirmed_migration(ctx) {
+            self.status = i18n::t("migration.retrying");
+            self.worker.send(Command::RetryMigration);
+        }
         if let Some(name) = removal.or(making_way) {
             self.status = format!("removing {name}…");
             if self.animations {

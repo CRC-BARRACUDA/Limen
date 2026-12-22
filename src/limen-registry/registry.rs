@@ -9,7 +9,8 @@ use std::sync::Mutex;
 use anyhow::{bail, Context, Result};
 use limen_proto::{Abi, Language, Manifest};
 
-use crate::lockfile::{LockEntry, Lockfile};
+use crate::lockfile::{GIT, Installed, LockEntry, LockOwner, Lockfile, PATH, WEBSITE, hold};
+use crate::migrate::{plain_name, version_dir};
 use crate::source::SourceSpec;
 use crate::util::{copy_tree, digest_dir};
 
@@ -101,7 +102,7 @@ pub enum VerifyStatus {
 ///
 /// Never taken from what a module says of itself, and never from where it is
 /// listed alone: "official" is the team's signature, checked on this machine,
-/// on files that came from the team's repository and have not changed since.
+/// on files the website gave as the team's and that have not changed since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
     /// Published by the Limen team, and these are exactly the files they
@@ -109,10 +110,17 @@ pub enum Standing {
     Official,
     /// It was official when it was installed; its files have changed since.
     Modified,
-    /// From a repository, and not the team's — or not signed by the team.
+    /// Not the team's — or not signed by the team.
     ThirdParty,
     /// From a local directory: the developer's own, whoever wrote it.
     Local,
+    /// Installed from one of the team's repositories by an older Limen, and
+    /// the website has not been asked yet whether it is the module it lists
+    /// under this name. It becomes that module's entry when it has.
+    Unchecked,
+    /// Installed from a repository on GitHub by an older Limen, and not a
+    /// module of the website's: it runs, and is no longer updated.
+    FromGitHub,
 }
 
 impl Standing {
@@ -123,6 +131,8 @@ impl Standing {
             Standing::Modified => "modified",
             Standing::ThirdParty => "third-party",
             Standing::Local => "local",
+            Standing::Unchecked => "not checked",
+            Standing::FromGitHub => "from GitHub",
         }
     }
 }
@@ -134,6 +144,8 @@ struct Catalogue {
     /// `None`: not asked yet. An empty list when the website cannot be asked:
     /// nothing is a catalogue module then, and everything goes to GitHub.
     listed: std::cell::RefCell<Option<Vec<crate::website::CatalogueEntry>>>,
+    /// Why the website could not be asked, when it could not.
+    unasked: std::cell::RefCell<Option<String>>,
 }
 
 impl Catalogue {
@@ -143,6 +155,43 @@ impl Catalogue {
     /// many requests" is an error: that is the website's answer, and GitHub
     /// is not asked in its place.
     fn entry(&self, repo: &str) -> Result<Option<crate::website::CatalogueEntry>> {
+        self.ask()?;
+        Ok(self
+            .listed
+            .borrow()
+            .iter()
+            .flatten()
+            .find(|m| !m.repo.is_empty() && crate::source::same_repository(&m.repo, repo))
+            .cloned())
+    }
+
+    /// The catalogue's module called `name`. For a module that is the
+    /// website's there is nowhere else to ask: that the website cannot be
+    /// asked is an error.
+    fn named(&self, name: &str) -> Result<Option<crate::website::CatalogueEntry>> {
+        match self.answered()? {
+            Some(listed) => Ok(listed.into_iter().find(|m| m.name == name)),
+            None => bail!(
+                "the Limen website cannot be asked ({}): {name} was not looked up; try again later",
+                self.unasked
+                    .borrow()
+                    .as_deref()
+                    .unwrap_or("it is turned off")
+            ),
+        }
+    }
+
+    /// What the website lists — `None` when it could not be asked.
+    fn answered(&self) -> Result<Option<Vec<crate::website::CatalogueEntry>>> {
+        self.ask()?;
+        if self.unasked.borrow().is_some() {
+            return Ok(None);
+        }
+        Ok(self.listed.borrow().clone())
+    }
+
+    /// Ask the website for its catalogue, the once.
+    fn ask(&self) -> Result<()> {
         use crate::choice::Tried;
         if self.listed.borrow().is_none() {
             let listed = match crate::choice::ask(|| {
@@ -154,18 +203,13 @@ impl Catalogue {
                     if crate::website::api().is_some() {
                         eprintln!("[registry] from GitHub: {why}");
                     }
+                    *self.unasked.borrow_mut() = Some(why);
                     Vec::new()
                 }
             };
             *self.listed.borrow_mut() = Some(listed);
         }
-        Ok(self
-            .listed
-            .borrow()
-            .iter()
-            .flatten()
-            .find(|m| !m.repo.is_empty() && crate::source::same_repository(&m.repo, repo))
-            .cloned())
+        Ok(())
     }
 }
 
@@ -180,6 +224,28 @@ struct Resolved {
     note: Option<String>,
     /// What its signature says. None: from a local path, not checked.
     signature: Option<limen_sign::Verdict>,
+    /// The website gave it, as this owner's: recorded as the website's
+    /// module. `None`: from a repository or a path.
+    owner: Option<LockOwner>,
+}
+
+impl Resolved {
+    /// What the lockfile's `source` will say of it.
+    fn kind(&self) -> &'static str {
+        match (&self.owner, &self.source) {
+            (Some(_), _) => WEBSITE,
+            (None, SourceSpec::Path { .. }) => PATH,
+            (None, _) => GIT,
+        }
+    }
+
+    /// Where it comes from, to be shown.
+    fn origin(&self) -> String {
+        match self.kind() {
+            WEBSITE => "the Limen website".to_string(),
+            _ => self.source.reference(),
+        }
+    }
 }
 
 /// A module as the website gave it: unpacked, with what the website says of
@@ -290,10 +356,9 @@ impl Registry {
     /// caller that has the name from the catalogue itself: nothing on the
     /// disk is looked at first.
     ///
-    /// Only the website can say which repository a name means, so there is
-    /// no going to GitHub for it: with the website out of reach the error
-    /// says so, and to name the repository. A name the catalogue does not
-    /// have is not tried as anything else.
+    /// The website is the only place it comes from: with the website out of
+    /// reach the error says so. A name the catalogue does not have is not
+    /// tried as anything else.
     pub fn add_by_name(&self, name: &str, version: Option<&str>) -> Result<InstallReport> {
         use crate::choice::Tried;
         use crate::website::{self, Wait, WebError};
@@ -305,26 +370,24 @@ impl Registry {
             }
             Tried::Refused(WebError::Missing { .. }) => bail!("no such module in the catalogue: {name}"),
             Tried::Refused(no) => return Err(no.into()),
-            Tried::GitHub { why } => bail!(
-                "{name} is a name in the website's catalogue, and {why}; \
-                 install it by its repository instead: `owner/repo`"
-            ),
+            Tried::GitHub { why } => {
+                bail!(
+                    "the Limen website cannot be asked ({why}): {name} was not installed; try again later"
+                )
+            }
         };
         if let Some(why) = website::needs_newer_limen(name, &found.owner) {
             bail!("{why}");
         }
-        // An install is still recorded by its repository — until the
-        // lockfile records the website and the owner. A module with none
-        // waits for that.
-        if found.repo.is_empty() {
-            bail!(
-                "{name} has no repository, and this Limen still records an install by it: not installed"
-            );
-        }
-        // From here on it is the module of that repository, as if it had
-        // been asked for by it: the lockfile entry is the same.
-        let spec = SourceSpec::Git { repo: found.repo.clone(), version: None };
-        let pin = Pin::Website { name: found.name, version: found.version };
+        // The module is its name: whether it has a repository, and which,
+        // is for a link to its sources and nothing else.
+        let spec = SourceSpec::Website {
+            name: found.name.clone(),
+        };
+        let pin = Pin::Website {
+            name: found.name,
+            version: found.version,
+        };
         self.install_from(spec, Some(pin), &Catalogue::default())
     }
 
@@ -339,32 +402,181 @@ impl Registry {
         Ok(Lockfile::load(&self.lock_path())?.modules)
     }
 
+    /// Where the version of `entry` that runs is on the disk; `None` when
+    /// none of it runs.
+    pub fn dir_of(&self, entry: &LockEntry) -> Option<PathBuf> {
+        Some(version_dir(
+            &self.modules_dir(),
+            entry,
+            entry.active.as_deref()?,
+        ))
+    }
+
+    /// The lockfile, to be changed: with the lock taken, and read after it
+    /// was. Refused while the modules are still laid out as Limen 0.36.0
+    /// left them — the move comes first.
+    fn lock_to_change(&self) -> Result<(crate::lockfile::Held, Lockfile)> {
+        // Looked at before the lock is taken, too: what is refused leaves
+        // nothing behind — not even the lock's file, which an elevated
+        // Limen would leave as the administrator's.
+        Self::moved(&Lockfile::load(&self.lock_path())?)?;
+        let held = hold(&self.home)?;
+        let lock = Lockfile::load(&self.lock_path())?;
+        Self::moved(&lock)?;
+        Ok((held, lock))
+    }
+
+    /// An error while the modules are still laid out as Limen 0.36.0 left
+    /// them: nothing is installed, updated or removed on top of that.
+    fn moved(lock: &Lockfile) -> Result<()> {
+        if lock.unmigrated {
+            bail!(
+                "the installed modules are still laid out as an older Limen kept them, and have to be \
+                 moved first: start Limen, not as an administrator. Nothing was changed"
+            );
+        }
+        Ok(())
+    }
+
+    /// Make the modules an older Limen installed from the team's
+    /// repositories the website's: each one that `listed` — what the website
+    /// lists, just asked — has under the same name as the team's. Returns
+    /// their names.
+    ///
+    /// Both must hold. By the name alone, somebody's fork that kept the name
+    /// would be replaced by the team's files at the next update; by the
+    /// repository alone, a module the team no longer publishes would look
+    /// as if it still were.
+    ///
+    /// Only the entry changes: nothing is fetched and no file is compared.
+    /// The version, its digest and who signed it stay, so one that was not
+    /// signed is no more official after this than before.
+    pub fn convert(&self, listed: &[crate::website::CatalogueEntry]) -> Result<Vec<String>> {
+        let teams = |m: &LockEntry| {
+            m.source == GIT
+                && crate::release::is_team_repo(&m.repo)
+                && listed.iter().any(|c| c.name == m.name && c.owner.is_team())
+        };
+        // A look first, without the lock: there is seldom anything to do.
+        let now = Lockfile::load(&self.lock_path())?;
+        if now.unmigrated || !now.modules.iter().any(teams) || crate::migrate::is_elevated() {
+            return Ok(Vec::new());
+        }
+        let (_held, mut lock) = self.lock_to_change()?;
+        let mut converted = Vec::new();
+        for entry in lock.modules.iter_mut().filter(|m| teams(m)) {
+            entry.source = WEBSITE.to_string();
+            entry.owner = Some(LockOwner::Team);
+            entry.repo.clear();
+            converted.push(entry.name.clone());
+        }
+        if !converted.is_empty() {
+            lock.save(&self.lock_path())?;
+        }
+        Ok(converted)
+    }
+
+    /// The background check: which installed modules have a newer version
+    /// (see [`available_updates`]) — and, the website having answered, the
+    /// older Limen's installs of the team's modules made the website's
+    /// ([`Registry::convert`]), from the same one answer. The names of those
+    /// come second.
+    pub fn check_updates(
+        &self,
+        installed: &[(String, String, String)],
+    ) -> Option<(std::collections::HashMap<String, String>, Vec<String>)> {
+        let mut converted = Vec::new();
+        let updates =
+            crate::release::updates_and(installed, |listed| match self.convert(listed) {
+                Ok(names) => converted = names,
+                Err(e) => eprintln!(
+                    "[registry] the entries of the team's modules were not updated: {e:#}"
+                ),
+            })?;
+        Some((updates, converted))
+    }
+
+    /// Delete what an update left behind: the directories of versions the
+    /// lockfile no longer has. An update deletes the old version itself,
+    /// last; this is for the one it could not — held open by a running
+    /// module — at the next start. Never from an elevated process.
+    pub fn tidy(&self) -> Result<()> {
+        if crate::migrate::is_elevated() {
+            return Ok(());
+        }
+        let stale = |lock: &Lockfile| -> Vec<PathBuf> {
+            lock.modules
+                .iter()
+                .flat_map(|entry| self.other_versions(entry))
+                .collect()
+        };
+        let now = Lockfile::load(&self.lock_path())?;
+        if now.unmigrated || stale(&now).is_empty() {
+            return Ok(());
+        }
+        let (_held, lock) = self.lock_to_change()?;
+        for dir in stale(&lock) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Ok(())
+    }
+
+    /// The directories under `modules/<name>/` that hold a version of
+    /// `entry` the lockfile does not have. Nothing else in there is named:
+    /// only what is a module's directory by its `limen.toml`.
+    fn other_versions(&self, entry: &LockEntry) -> Vec<PathBuf> {
+        let home = self.modules_dir().join(&entry.name);
+        if entry.source == PATH || home.join("limen.toml").is_file() {
+            return Vec::new();
+        }
+        let Ok(found) = std::fs::read_dir(&home) else {
+            return Vec::new();
+        };
+        found
+            .flatten()
+            .map(|e| e.path())
+            .filter(|dir| dir.join("limen.toml").is_file())
+            .filter(|dir| {
+                let version = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                !entry.installed.iter().any(|i| i.version == version)
+            })
+            .collect()
+    }
+
     /// What to say of an installed module — see [`Standing`]. Reads the
     /// module's files (to see that they are the ones that were signed) and
     /// nothing over the network: where the catalogue is needed it is the one
     /// last read.
     pub fn standing(&self, entry: &LockEntry) -> Standing {
-        if entry.source != "git" {
-            return Standing::Local;
+        match entry.source.as_str() {
+            PATH => return Standing::Local,
+            GIT => {
+                // An older Limen's install. One of the team's repositories
+                // may be the module the website lists under this name: until
+                // the website has said, that is not known. It has said once
+                // its catalogue is here and does not have the name — had it
+                // the name, the entry would be the website's by now, or is
+                // about to be.
+                let remembered = crate::website::remembered_team_modules();
+                let open = crate::release::is_team_repo(&entry.repo)
+                    && (remembered.is_empty() || remembered.iter().any(|m| m.name == entry.name));
+                return if open {
+                    Standing::Unchecked
+                } else {
+                    Standing::FromGitHub
+                };
+            }
+            _ => {}
         }
-        // The team's signature, verified when it was installed…
-        if entry.signed_by.is_empty() {
-            return Standing::ThirdParty;
-        }
-        // …on a module from the team's repository, or one the website lists
-        // under this name. The signature alone does not say where the files
-        // are hosted: the team's signed files republished elsewhere are
-        // genuine, and are another module.
-        let theirs = crate::release::is_team_repo(&entry.reference)
-            || crate::website::remembered_team_modules().iter().any(|m| {
-                m.name == entry.name && crate::source::same_repository(&m.repo, &entry.reference)
-            });
-        if !theirs {
+        // The website gave it as the team's, with the team's signature,
+        // verified when it was installed. What the website says alone makes
+        // nothing official: a version that was not signed is not.
+        if entry.owner != Some(LockOwner::Team) || entry.signed_by().is_empty() {
             return Standing::ThirdParty;
         }
         // …and the files are still those.
-        match digest_dir(&self.modules_dir().join(&entry.name)) {
-            Ok(now) if now == entry.digest => Standing::Official,
+        match self.dir_of(entry).map(|dir| digest_dir(&dir)) {
+            Some(Ok(now)) if now == entry.digest() => Standing::Official,
             _ => Standing::Modified,
         }
     }
@@ -375,17 +587,17 @@ impl Registry {
         let lock = Lockfile::load(&self.lock_path())?;
         let mut items = Vec::with_capacity(lock.modules.len());
         for entry in &lock.modules {
-            let dir = self.modules_dir().join(&entry.name);
-            let status = if !dir.exists() {
-                VerifyStatus::Missing
-            } else {
-                let actual = digest_dir(&dir)?;
-                if actual == entry.digest {
-                    VerifyStatus::Ok
-                } else {
-                    VerifyStatus::Modified {
-                        expected: entry.digest.clone(),
-                        actual,
+            let status = match self.dir_of(entry).filter(|dir| dir.exists()) {
+                None => VerifyStatus::Missing,
+                Some(dir) => {
+                    let actual = digest_dir(&dir)?;
+                    if actual == entry.digest() {
+                        VerifyStatus::Ok
+                    } else {
+                        VerifyStatus::Modified {
+                            expected: entry.digest().to_string(),
+                            actual,
+                        }
                     }
                 }
             };
@@ -397,9 +609,10 @@ impl Registry {
         Ok(items)
     }
 
-    /// Remove an installed module: delete its files and drop it from the lock.
+    /// Remove an installed module: delete its files — every version — and
+    /// drop it from the lock.
     pub fn remove(&self, name: &str) -> Result<bool> {
-        let mut lock = Lockfile::load(&self.lock_path())?;
+        let (_held, mut lock) = self.lock_to_change()?;
         let existed = lock.remove(name);
         let dir = self.modules_dir().join(name);
         if dir.exists() {
@@ -458,8 +671,27 @@ impl Registry {
     /// A module of the website's catalogue is asked about there: what the
     /// catalogue lists is its newest version. GitHub, which may lag behind
     /// the website, is asked only when the website cannot be.
+    ///
+    /// The website's own module is asked about there and nowhere else: one
+    /// the catalogue no longer lists has nothing newer.
     fn newer(&self, entry: &LockEntry, catalogue: &Catalogue) -> Result<Option<(SourceSpec, Pin)>> {
-        let spec = SourceSpec::from_lock_latest(&entry.source, &entry.reference);
+        let spec = SourceSpec::from_lock_latest(entry);
+        if let SourceSpec::Website { name } = &spec {
+            let Some(listed) = catalogue.named(name)? else {
+                return Ok(None);
+            };
+            if let Some(why) = crate::website::needs_newer_limen(name, &listed.owner) {
+                bail!("{why}");
+            }
+            let moves = is_newer(&listed.version, entry.version());
+            return Ok(moves.then_some((
+                spec,
+                Pin::Website {
+                    name: listed.name,
+                    version: listed.version,
+                },
+            )));
+        }
         let SourceSpec::Git { repo, .. } = &spec else {
             return Ok(Some((spec, Pin::AsGiven)));
         };
@@ -467,16 +699,22 @@ impl Registry {
             return Ok(Some((spec, Pin::AsGiven)));
         };
         if let Some(listed) = catalogue.entry(repo)? {
-            let moves = is_newer(&listed.version, &entry.version);
+            let moves = is_newer(&listed.version, entry.version());
             return Ok(moves.then_some((spec, Pin::Website { name: listed.name, version: listed.version })));
         }
-        match latest_release_tag(&slug).with_context(|| format!("asking for the latest release of {slug}"))? {
+        let branch = entry
+            .current()
+            .map(|i| i.branch.as_str())
+            .unwrap_or_default();
+        match latest_release_tag(&slug)
+            .with_context(|| format!("asking for the latest release of {slug}"))?
+        {
             Some(tag) => {
                 let released = tag_version(&tag);
                 // (`v1.2.0` and `1.2.0` are one release: the website's copy
                 // of a version is recorded with the `v`.)
-                let moves = is_newer(released, &entry.version)
-                    || (released == entry.version && tag_version(&entry.branch) != released);
+                let moves = is_newer(released, entry.version())
+                    || (released == entry.version() && tag_version(branch) != released);
                 Ok(moves.then_some((spec, Pin::Release(tag))))
             }
             // The team's, with no release: nothing to move to.
@@ -489,7 +727,21 @@ impl Registry {
     /// re-read an edited local path. A module with nothing newer released is
     /// left as it is, and said so in the report's notes.
     pub fn update(&self, name: Option<&str>) -> Result<InstallReport> {
-        let lock = Lockfile::load(&self.lock_path())?;
+        let mut lock = Lockfile::load(&self.lock_path())?;
+        // Before anything is asked of anybody.
+        Self::moved(&lock)?;
+        let catalogue = Catalogue::default();
+        // An older Limen's installs of the team's modules become the
+        // website's first, if the website is there to say which they are:
+        // they are then updated as what they are.
+        let from_team = |m: &LockEntry| m.source == GIT && crate::release::is_team_repo(&m.repo);
+        if update_modules_dir().is_none()
+            && lock.modules.iter().any(from_team)
+            && let Some(listed) = catalogue.answered()?
+            && !self.convert(&listed)?.is_empty()
+        {
+            lock = Lockfile::load(&self.lock_path())?;
+        }
         let targets: Vec<&LockEntry> = lock
             .modules
             .iter()
@@ -500,7 +752,6 @@ impl Registry {
         }
 
         let mut report = InstallReport::default();
-        let catalogue = Catalogue::default();
         for entry in targets {
             // In dev mode a `--update-modules-dir` override installs from a
             // local copy instead.
@@ -541,39 +792,71 @@ impl Registry {
             cleanup(&resolved);
             return Err(e);
         }
-        // Before anything is put in place: is each name free, or held by this
-        // same module? One that another repository's module holds stops it
-        // all — the root and its dependencies are in this one set. A local
-        // path is the developer's own copy and may take the place of any; it
-        // is only said what it took the place of.
-        let lock = match Lockfile::load(&self.lock_path()) {
-            Ok(lock) => lock,
+        // Everything is fetched: from here on the disk and the lockfile
+        // change, one Limen at a time. The lockfile is read now, with the
+        // lock held, and not before the downloads.
+        let (_held, lock) = match self.lock_to_change() {
+            Ok(taken) => taken,
             Err(e) => {
                 cleanup(&resolved);
                 return Err(e);
             }
         };
+        // Before anything is put in place: is each name free, or held by this
+        // same module? One that another's module holds stops it all — the
+        // root and its dependencies are in this one set. A local path is the
+        // developer's own copy and may take the place of any; it is only
+        // said what it took the place of.
         let mut replaced = Vec::new();
         for (name, r) in &resolved {
-            let Some(held) = lock.modules.iter().find(|m| &m.name == name) else { continue };
-            let wanted = r.source.reference();
-            match (held.source.as_str(), &r.source) {
-                ("git", SourceSpec::Git { .. }) if !crate::source::same_repository(&held.reference, &wanted) => {
-                    cleanup(&resolved);
-                    return Err(crate::signing::NameTaken {
-                        name: name.clone(),
-                        installed: held.reference.clone(),
-                        wanted,
-                    }
-                    .into());
+            // The version is a directory's name from here on.
+            if r.kind() != PATH && !plain_name(&r.version) {
+                cleanup(&resolved);
+                bail!(
+                    "{name} says its version is {:?}, which cannot be a directory's name: not installed",
+                    r.version
+                );
+            }
+            let Some(held) = lock.entry(name) else {
+                continue;
+            };
+            let same = match (held.source.as_str(), r.kind()) {
+                (PATH, PATH) => true,
+                (PATH, _) => {
+                    replaced.push(format!(
+                        "{name}: replaced the local copy from {}",
+                        held.path
+                    ));
+                    true
                 }
-                ("git", SourceSpec::Path { .. }) => {
-                    replaced.push(format!("{name}: this local copy replaced the one from {}", held.reference))
+                (_, PATH) => {
+                    replaced.push(format!(
+                        "{name}: this local copy replaced the one from {}",
+                        held.origin()
+                    ));
+                    true
                 }
-                ("path", SourceSpec::Git { .. }) => {
-                    replaced.push(format!("{name}: replaced the local copy from {}", held.reference))
+                (WEBSITE, WEBSITE) => held.owner == r.owner,
+                // An older Limen's install of the team's module, and the
+                // website's module of that name: one module. Anybody else's
+                // repository under that name is another.
+                (GIT, WEBSITE) => {
+                    r.owner == Some(LockOwner::Team) && crate::release::is_team_repo(&held.repo)
                 }
-                _ => {}
+                (WEBSITE, _) => {
+                    held.owner == Some(LockOwner::Team)
+                        && crate::release::is_team_repo(&r.source.reference())
+                }
+                _ => crate::source::same_repository(&held.repo, &r.source.reference()),
+            };
+            if !same {
+                let taken = crate::signing::NameTaken {
+                    name: name.clone(),
+                    installed: held.origin(),
+                    wanted: r.origin(),
+                };
+                cleanup(&resolved);
+                return Err(taken.into());
             }
         }
 
@@ -586,7 +869,7 @@ impl Registry {
             if let Some(held) = e.downcast_mut::<crate::signing::UnsignedModules>() {
                 for (name, r) in &resolved {
                     if let Some(m) = held.modules.iter_mut().find(|m| &m.name == name) {
-                        m.repo = r.source.reference();
+                        m.repo = r.origin();
                     }
                 }
             }
@@ -600,23 +883,57 @@ impl Registry {
             .with_context(|| format!("creating {}", self.modules_dir().display()))?;
 
         for (name, r) in &resolved {
-            let dest = self.modules_dir().join(name);
-            let _ = std::fs::remove_dir_all(&dest);
-            copy_tree(&r.tempdir, &dest)
+            // A local copy is the one directory `modules/<name>/`; anything
+            // else a directory of its version in there. What is fetched is
+            // whole and checked by now, and is renamed into place: a
+            // download that broke left nothing where a module is looked for.
+            let home = self.modules_dir().join(name);
+            let local = r.kind() == PATH;
+            let dest = if local {
+                home.clone()
+            } else {
+                home.join(&r.version)
+            };
+            if local || home.join("limen.toml").is_file() {
+                // The one-level form goes, or comes: it cannot hold versions.
+                let _ = std::fs::remove_dir_all(&home);
+            } else {
+                // The same version again: over itself.
+                let _ = std::fs::remove_dir_all(&dest);
+            }
+            place(&r.tempdir, &dest)
                 .with_context(|| format!("installing {name} into {}", dest.display()))?;
-            let digest = digest_dir(&dest)?;
+            let (signed_by, fingerprint) = match &r.signature {
+                Some(limen_sign::Verdict::Valid(signer)) => {
+                    (signer.name.clone(), signer.fingerprint.clone())
+                }
+                _ => (String::new(), String::new()),
+            };
             let entry = LockEntry {
                 name: name.clone(),
-                version: r.version.clone(),
-                source: r.source.kind().to_string(),
-                reference: r.source.reference(),
-                digest,
-                branch: r.branch.clone(),
-                commit: r.commit.clone(),
-                signed_by: match &r.signature {
-                    Some(limen_sign::Verdict::Valid(signer)) => signer.name.clone(),
-                    _ => String::new(),
+                source: r.kind().to_string(),
+                repo: if r.kind() == GIT {
+                    r.source.reference()
+                } else {
+                    String::new()
                 },
+                path: if local {
+                    r.source.reference()
+                } else {
+                    String::new()
+                },
+                active: Some(r.version.clone()),
+                owner: r.owner.clone(),
+                active_in: BTreeMap::new(),
+                // The one version: the one it replaces is deleted below.
+                installed: vec![Installed {
+                    version: r.version.clone(),
+                    digest: digest_dir(&dest)?,
+                    signed_by,
+                    fingerprint,
+                    commit: r.commit.clone(),
+                    branch: r.branch.clone(),
+                }],
             };
             lock.upsert(entry.clone());
             report.installed.push(entry);
@@ -626,6 +943,15 @@ impl Registry {
         }
 
         lock.save(&self.lock_path())?;
+        // Last, with the new version in place and on record: the version it
+        // took the place of. Nothing is carried over from it. One that is
+        // held open — a library a running module has loaded — stays until
+        // the next start ([`Registry::tidy`]).
+        for entry in &report.installed {
+            for old in self.other_versions(entry) {
+                let _ = std::fs::remove_dir_all(old);
+            }
+        }
         cleanup(&resolved);
         Ok(report)
     }
@@ -651,6 +977,12 @@ impl Registry {
         if let Pin::Website { name, version } = &pin {
             match self.fetch_from_website(name, version, &tempdir)? {
                 Some(fetched) => from_website = Some(fetched),
+                None if matches!(spec, SourceSpec::Website { .. }) => {
+                    let _ = std::fs::remove_dir_all(&tempdir);
+                    bail!(
+                        "the Limen website is not answering: {name} {version} was not fetched; try again later"
+                    );
+                }
                 None => {
                     // GitHub, then — for this same version. It may lag behind
                     // the website, and an older release in place of the one
@@ -722,7 +1054,7 @@ impl Registry {
         // unusual — fall back to the fetched tree.
         let origin_dir = match &spec {
             SourceSpec::Path { path } => path.clone(),
-            SourceSpec::Git { .. } => tempdir.clone(),
+            SourceSpec::Git { .. } | SourceSpec::Website { .. } => tempdir.clone(),
         };
 
         if let Some(existing) = acc.get(&name) {
@@ -752,7 +1084,7 @@ impl Registry {
             (None, SourceSpec::Git { repo, version: pinned }) => {
                 Some(self.check_fetched(repo, pinned.as_deref(), &name, &version, &tempdir)?)
             }
-            (None, SourceSpec::Path { .. }) => None,
+            (None, SourceSpec::Path { .. } | SourceSpec::Website { .. }) => None,
         };
 
         if native && let Some(fetched) = &from_website {
@@ -798,6 +1130,16 @@ impl Registry {
                 commit: meta.commit,
                 note,
                 signature,
+                owner: from_website
+                    .as_ref()
+                    .map(|fetched| match &fetched.version.owner {
+                        crate::website::Owner::Workspace { id, slug, .. } => LockOwner::Workspace {
+                            id: id.clone(),
+                            slug: slug.clone(),
+                        },
+                        // Nobody else's is fetched: see `fetch_from_website`.
+                        _ => LockOwner::Team,
+                    }),
             },
         );
 
@@ -885,6 +1227,28 @@ impl Registry {
         let _ = std::fs::remove_dir_all(&dir);
         Ok(dir)
     }
+}
+
+/// Put the fetched module in `from` at `to`: renamed, or — across file
+/// systems — copied.
+fn place(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    // Not at `to` itself, where a copy cut short would be taken for the
+    // module: beside it, then renamed.
+    let name = to.file_name().and_then(|n| n.to_str()).unwrap_or("module");
+    let beside = to.with_file_name(format!(".{name}.incoming"));
+    let _ = std::fs::remove_dir_all(&beside);
+    let copied = copy_tree(from, &beside).and_then(|()| Ok(std::fs::rename(&beside, to)?));
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&beside);
+    }
+    copied
 }
 
 // --------------------------------------------------------------------------- //
@@ -1097,7 +1461,7 @@ mod tests {
         // Lockfile has both, with digests.
         let locked = reg.list().unwrap();
         assert_eq!(locked.len(), 2);
-        assert!(locked.iter().all(|e| e.digest.starts_with("sha256:")));
+        assert!(locked.iter().all(|e| e.digest().starts_with("sha256:")));
 
         // No temp dirs left behind.
         assert!(!home.join(".tmp").exists());

@@ -440,6 +440,14 @@ pub(crate) fn module_card(
                                 // "signed by": what the mark claims.
                                 Some((Standing::Official, _)) => lines.push(i18n::t("about.official")),
                                 Some((Standing::Modified, _)) => lines.push(i18n::t("about.modified")),
+                                // An older Limen's install: where from, and
+                                // what becomes of it.
+                                Some((Standing::Unchecked, from)) => {
+                                    lines.push(format!("{} - {from}", i18n::t("about.not_checked")))
+                                }
+                                Some((Standing::FromGitHub, from)) => {
+                                    lines.push(format!("{} - {from}", i18n::t("about.from_github")))
+                                }
                                 _ => {
                                     lines.push(if signed_by.is_empty() {
                                         i18n::t("about.unsigned")

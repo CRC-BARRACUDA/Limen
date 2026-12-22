@@ -54,14 +54,40 @@ const CHALLENGE_LEN: usize = 64;
 /// Limen's own compartment.
 pub const LIMEN: &str = "limen";
 
-/// Where the vault keeps, for each module's compartment, the repository the
-/// module that filled it came from. Limen's own bookkeeping: it is nobody's
+/// Where the vault keeps, for each module's compartment, whose the module
+/// that filled it was: `team`, a workspace, or — from an older Limen — the
+/// repository it came from. Limen's own bookkeeping: it is nobody's
 /// compartment and is not listed as one.
 const OWNERS: &str = "limen:owners";
 
 /// The namespace of a module's compartment.
 pub fn module_ns(module: &str) -> String {
     format!("module:{module}")
+}
+
+/// [`Vault::claim`] the compartment of `module` for whoever the lockfile in
+/// `home` says the installed module is of.
+///
+/// A module Limen installed is held to it. A local copy, or a module put in
+/// the folder by hand, is the developer's own, testing the same module
+/// against the same secrets: it neither claims nor loses them. Nor does
+/// anything while the lockfile cannot be read: it says nothing of whose the
+/// module is, and nothing is wiped on no word.
+///
+/// The team's module was on record by its repository once and is the team's
+/// now. Those are one owner ([`limen_registry::same_owner`]) — or every key
+/// a user saved would be wiped the first time this Limen ran.
+pub fn claim_for_module(v: &mut Vault, module: &str, home: &Path) -> R<()> {
+    let lock = limen_registry::Lockfile::load(&home.join("limen.lock")).unwrap_or_default();
+    let Some(owner) = lock.entry(module).and_then(|e| e.vault_owner()) else {
+        return Ok(());
+    };
+    if let Some(previous) = v.claim(&module_ns(module), &owner, limen_registry::same_owner)? {
+        eprintln!(
+            "[vault] {module}: wiped the secrets left by the module of {previous}; this one is of {owner}"
+        );
+    }
+    Ok(())
 }
 
 /// What can go wrong, in words the GUI can show.

@@ -14,9 +14,15 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrustStore {
-    /// module name -> approved `sha256:` digest.
+    /// module name -> approved `sha256:` digest: the approval given last.
     #[serde(default)]
     approvals: BTreeMap<String, String>,
+    /// module name -> version -> approved digest. One approval a version, so
+    /// that going from one installed version to another and back asks
+    /// nothing again. A Limen from before versions were kept side by side
+    /// reads `approvals` alone, which is still written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    versions: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl TrustStore {
@@ -44,9 +50,14 @@ impl TrustStore {
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// True if `name` is approved at exactly `digest`.
+    /// True if `name` is approved at exactly `digest` — whichever of its
+    /// versions those files are.
     pub fn is_trusted(&self, name: &str, digest: &str) -> bool {
         self.approvals.get(name).map(String::as_str) == Some(digest)
+            || self
+                .versions
+                .get(name)
+                .is_some_and(|of| of.values().any(|approved| approved == digest))
     }
 
     /// Approve `name` at `digest` (replacing any prior approval).
@@ -54,9 +65,21 @@ impl TrustStore {
         self.approvals.insert(name.to_string(), digest.to_string());
     }
 
-    /// Revoke approval; returns whether it existed.
+    /// Approve `version` of `name` at `digest`. The approvals of its other
+    /// versions stand.
+    pub fn approve_version(&mut self, name: &str, version: &str, digest: &str) {
+        self.approve(name, digest);
+        self.versions
+            .entry(name.to_string())
+            .or_default()
+            .insert(version.to_string(), digest.to_string());
+    }
+
+    /// Revoke approval, of every version; returns whether there was any.
     pub fn revoke(&mut self, name: &str) -> bool {
-        self.approvals.remove(name).is_some()
+        let one = self.approvals.remove(name).is_some();
+        let more = self.versions.remove(name).is_some();
+        one || more
     }
 
     pub fn approvals(&self) -> &BTreeMap<String, String> {
