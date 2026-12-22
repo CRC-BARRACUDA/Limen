@@ -200,38 +200,73 @@ pub fn resolve(base: &Path, rt: Runtime) -> Option<String> {
 // --------------------------------------------------------------------------- //
 
 /// A downloadable portable interpreter for one runtime + platform.
-struct Source {
-    url: &'static str,
+#[doc(hidden)]
+pub struct Source {
+    pub url: &'static str,
+    /// The SHA-256 of the archive, in hex, as its publisher's own checksum
+    /// file gives it. What is downloaded is run: one that is not this file
+    /// is deleted, and nothing of it is unpacked.
+    pub sha256: &'static str,
     /// The archive's top-level directory, if it must be renamed to `dir_name()`.
     /// `None` means the archive already extracts to `dir_name()`.
-    top_dir: Option<&'static str>,
+    pub top_dir: Option<&'static str>,
 }
 
-/// The download source for `rt` on the current OS/arch, if one is configured.
+/// Every archive Quick Setup may download: the runtime, the OS and the
+/// architecture it is for, and the archive.
+///
+/// The checksums are the publishers' own: `SHA256SUMS` of the
+/// python-build-standalone release `20240814`, and `SHASUMS256.txt` of Node
+/// `v20.17.0`. A new archive comes with its checksum from there, or not at
+/// all.
 ///
 /// NOTE: only linux-x86_64 Python is verified. Windows/macOS and Node/Lua entries
 /// need real-world testing; add/adjust here as they're confirmed.
-fn source(rt: Runtime) -> Option<Source> {
+#[doc(hidden)]
+pub const SOURCES: &[(Runtime, &str, &str, Source)] = &[
+    // python-build-standalone `install_only` extracts to `python/bin/python3`.
+    (
+        Runtime::Python,
+        "linux",
+        "x86_64",
+        Source {
+            url: "https://github.com/astral-sh/python-build-standalone/releases/download/20240814/cpython-3.12.5+20240814-x86_64-unknown-linux-gnu-install_only.tar.gz",
+            sha256: "3be3bd9b7bd11f4a71bcaf16813fe61f93812cdb814da3fb0d7298f1086752ef",
+            top_dir: None,
+        },
+    ),
+    (
+        Runtime::Python,
+        "windows",
+        "x86_64",
+        Source {
+            url: "https://github.com/astral-sh/python-build-standalone/releases/download/20240814/cpython-3.12.5+20240814-x86_64-pc-windows-msvc-shared-install_only.tar.gz",
+            sha256: "ba89687d1a1b68e662ca40bdbcbfb2457903553329ba3020f4c96365fda4a254",
+            top_dir: None,
+        },
+    ),
+    // Node official dist extracts to `node-vX-<os>-<arch>/bin/node`.
+    (
+        Runtime::Js,
+        "linux",
+        "x86_64",
+        Source {
+            url: "https://nodejs.org/dist/v20.17.0/node-v20.17.0-linux-x64.tar.xz",
+            sha256: "a24db3dcd151a52e75965dba04cf1b3cd579ff30d6e0af9da1aede4d0f17486b",
+            top_dir: Some("node-v20.17.0-linux-x64"),
+        },
+    ),
+    // Lua has no canonical portable binary distribution — source TBD.
+];
+
+/// The download source for `rt` on the current OS/arch, if one is configured.
+fn source(rt: Runtime) -> Option<&'static Source> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
-    match (rt, os, arch) {
-        // python-build-standalone `install_only` extracts to `python/bin/python3`.
-        (Runtime::Python, "linux", "x86_64") => Some(Source {
-            url: "https://github.com/astral-sh/python-build-standalone/releases/download/20240814/cpython-3.12.5+20240814-x86_64-unknown-linux-gnu-install_only.tar.gz",
-            top_dir: None,
-        }),
-        (Runtime::Python, "windows", "x86_64") => Some(Source {
-            url: "https://github.com/astral-sh/python-build-standalone/releases/download/20240814/cpython-3.12.5+20240814-x86_64-pc-windows-msvc-shared-install_only.tar.gz",
-            top_dir: None,
-        }),
-        // Node official dist extracts to `node-vX-<os>-<arch>/bin/node`.
-        (Runtime::Js, "linux", "x86_64") => Some(Source {
-            url: "https://nodejs.org/dist/v20.17.0/node-v20.17.0-linux-x64.tar.xz",
-            top_dir: Some("node-v20.17.0-linux-x64"),
-        }),
-        // Lua has no canonical portable binary distribution — source TBD.
-        _ => None,
-    }
+    SOURCES
+        .iter()
+        .find(|(of, on, at, _)| *of == rt && *on == os && *at == arch)
+        .map(|(_, _, _, source)| source)
 }
 
 /// Whether Quick Setup can download `rt` on this platform.
@@ -239,9 +274,25 @@ pub fn can_install(rt: Runtime) -> bool {
     source(rt).is_some()
 }
 
+/// The SHA-256 of the file at `path`, in hex.
+fn sha256_of(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
 /// Download and install the portable interpreter for `rt` into
 /// `<base>/runtimes/<dir>/`. Replaces any existing bundled copy. Uses `curl` and
-/// `tar`; no extra Rust dependencies.
+/// `tar`.
+///
+/// The archive is checked against the checksum this Limen has for it before
+/// anything is unpacked: see [`install_from`].
 pub fn install(base: &Path, rt: Runtime) -> Result<(), String> {
     let src = source(rt).ok_or_else(|| {
         format!(
@@ -251,22 +302,66 @@ pub fn install(base: &Path, rt: Runtime) -> Result<(), String> {
             std::env::consts::ARCH
         )
     })?;
+    install_from(base, rt, src, |url, archive| {
+        let status = std::process::Command::new("curl")
+            .args(["-sSL", "-o"])
+            .arg(archive)
+            .arg(url)
+            .no_console()
+            .status()
+            .map_err(|e| format!("running curl (is it installed?): {e}"))?;
+        if !status.success() {
+            return Err(format!("download failed (curl exit {status})"));
+        }
+        Ok(())
+    })
+}
 
+/// [`install`], with `fetch` bringing the archive of `src` — its address,
+/// and the file to write it to.
+///
+/// What was fetched is run, as the user: so it has to be the very file whose
+/// SHA-256 this Limen was built with. One that is not — changed on its way,
+/// or at its publisher's — is deleted; nothing of it is unpacked, nothing is
+/// run, and the interpreter that was there stays as it was.
+#[doc(hidden)]
+pub fn install_from(
+    base: &Path,
+    rt: Runtime,
+    src: &Source,
+    fetch: impl FnOnce(&str, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     let runtimes = runtimes_dir(base);
     std::fs::create_dir_all(&runtimes).map_err(|e| format!("creating runtimes dir: {e}"))?;
 
     // Download to a temp file next to the runtimes dir.
     let archive = runtimes.join(format!(".{}-download", rt.dir_name()));
-    let status = std::process::Command::new("curl")
-        .args(["-sSL", "-o"])
-        .arg(&archive)
-        .arg(src.url)
-        .no_console()
-        .status()
-        .map_err(|e| format!("running curl (is it installed?): {e}"))?;
-    if !status.success() {
+    let _ = std::fs::remove_file(&archive);
+    if let Err(e) = fetch(src.url, &archive) {
         let _ = std::fs::remove_file(&archive);
-        return Err(format!("download failed (curl exit {status})"));
+        return Err(e);
+    }
+
+    // Before a byte of it is unpacked.
+    let found = sha256_of(&archive);
+    if !found
+        .as_ref()
+        .is_ok_and(|found| found.eq_ignore_ascii_case(src.sha256))
+    {
+        let _ = std::fs::remove_file(&archive);
+        return Err(match found {
+            Ok(found) => format!(
+                "the {} that was downloaded is not the file Limen expects (SHA-256 {found}, expected {}). \
+                 It was deleted; nothing was unpacked or run. Try again; if it happens again, the \
+                 download is not to be trusted",
+                rt.display(),
+                src.sha256
+            ),
+            Err(e) => format!(
+                "the downloaded {} could not be read to check it ({e}); nothing was unpacked or run",
+                rt.display()
+            ),
+        });
     }
 
     // Extract into the runtimes dir (tar auto-detects gz/xz).
@@ -277,8 +372,9 @@ pub fn install(base: &Path, rt: Runtime) -> Result<(), String> {
         .arg(&runtimes)
         .no_console()
         .status()
-        .map_err(|e| format!("running tar (is it installed?): {e}"))?;
+        .map_err(|e| format!("running tar (is it installed?): {e}"));
     let _ = std::fs::remove_file(&archive);
+    let status = status?;
     if !status.success() {
         return Err(format!("extraction failed (tar exit {status})"));
     }
