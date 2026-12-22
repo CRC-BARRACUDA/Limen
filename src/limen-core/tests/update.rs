@@ -267,3 +267,125 @@ fn limens_own_update_asks_the_website_and_nobody_else() {
         .collect();
     assert_eq!(elsewhere, Vec::<String>::new());
 }
+/// The other half of the update: the build, from the website and nowhere
+/// else, checked before anything of it is unpacked — and the running
+/// executable left alone until it is.
+#[test]
+fn the_build_comes_from_the_website_and_is_checked_before_it_is_used() {
+    use support::{Reply, base64, sha256, site, tmp};
+    let (_held, web) = site();
+    let (os, arch) = platform_needle();
+    let work = tmp("self-update");
+    let exe = work.join("Limen");
+    std::fs::write(&exe, "the running build").unwrap();
+    let staged = work.join("Limen.update-download");
+    let untouched = || {
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the running build");
+        assert!(!staged.exists(), "no download is left behind");
+    };
+
+    // A release with an archive for this machine, as the scripts pack it.
+    let packed = tmp("self-update-build");
+    std::fs::write(packed.join("Limen"), "the new build").unwrap();
+    let archive = support::archive("Limen-9.1.0", &packed);
+    let name = format!("Limen-9.1.0-{os}-{arch}.tar.gz");
+    let at = format!("/site/api/v1/limen/releases/9.1.0/assets/{name}");
+    let publish = |file: &str, bytes: &[u8], said_sha256: &str, signature: Option<&[u8]>| {
+        let signature = signature
+            .map(|s| format!(r#""{}""#, base64(s)))
+            .unwrap_or("null".into());
+        // The address the document gives for the file is not where it is
+        // asked for: nothing listens there, and nothing is to ask.
+        web.put(
+            "/site/api/v1/limen/releases/latest",
+            200,
+            format!(
+                r#"{{"version":"9.1.0","notes":"","assets":[{{"filename":"{file}","os":"{os}","arch":"{arch}",
+                    "url":"http://127.0.0.1:9/elsewhere/{file}","size":{},"sha256":"{said_sha256}",
+                    "signature":{signature}}}]}}"#,
+                bytes.len()
+            ),
+        );
+        web.put(
+            &format!("/site/api/v1/limen/releases/9.1.0/assets/{file}"),
+            200,
+            bytes.to_vec(),
+        );
+        check_update("9.0.0").expect("an update")
+    };
+
+    // Not signed: held back to be asked about, and installed only on a yes.
+    let info = publish(&name, &archive, &sha256(&archive), None);
+    assert_eq!(
+        fetch_update(&info, false, &exe),
+        Err(UpdateError::Unsigned { unknown_key: None })
+    );
+    untouched();
+    let new = fetch_update(&info, true, &exe).expect("the user said to install it");
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "the new build");
+    assert_ne!(new, exe, "the swap is the caller's, after this");
+    untouched();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&new).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "it can be run");
+    }
+
+    // Not the file the website said it was: not kept, whatever the user said.
+    let info = publish(&name, &archive, &sha256(b"another file"), None);
+    let Err(UpdateError::Failed(why)) = fetch_update(&info, true, &exe) else {
+        panic!("a download with the wrong checksum was used")
+    };
+    assert!(
+        why.contains("not the file it was said to be") && why.contains("was not downloaded"),
+        "{why}"
+    );
+    untouched();
+
+    // A signature that is none: refused, whatever the user said.
+    let info = publish(&name, &archive, &sha256(&archive), Some(b"hello"));
+    assert!(matches!(
+        fetch_update(&info, true, &exe),
+        Err(UpdateError::Refused(_))
+    ));
+    untouched();
+
+    // Signed, by a key that is not the team's — the website's word that it
+    // is a release changes nothing: asked about, with the key named.
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../limen-registry/tests/fixtures");
+    let build = std::fs::read(fixtures.join("native-lib.bin")).unwrap();
+    let signature = std::fs::read(fixtures.join("native-lib.bin.sig")).unwrap();
+    let raw = format!("Limen-9.1.0-{os}-{arch}");
+    let info = publish(&raw, &build, &sha256(&build), Some(&signature));
+    let Err(UpdateError::Unsigned {
+        unknown_key: Some(key),
+    }) = fetch_update(&info, false, &exe)
+    else {
+        panic!("a build signed by a stranger was taken for the team's")
+    };
+    assert!(!key.is_empty());
+    untouched();
+
+    // The website gone between the check and the download: no update, and
+    // it is said to try again.
+    let info = publish(&name, &archive, &sha256(&archive), None);
+    web.say(
+        &at,
+        vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)],
+    );
+    let Err(UpdateError::Failed(why)) = fetch_update(&info, true, &exe) else {
+        panic!("an update from a website that is down")
+    };
+    assert!(why.contains("try again later"), "{why}");
+    untouched();
+
+    let elsewhere: Vec<String> = web
+        .asked("")
+        .into_iter()
+        .filter(|path| !path.starts_with("/site/api/v1"))
+        .collect();
+    assert_eq!(elsewhere, Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&work);
+}

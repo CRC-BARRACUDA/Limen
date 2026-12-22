@@ -262,11 +262,44 @@ fn from_website(release: limen_registry::website::LimenRelease, current: &str) -
 /// not sign — what the user answered to [`UpdateError::Unsigned`].
 /// Best-effort and platform-sensitive.
 pub fn apply_update(info: &UpdateInfo, accept_unsigned: bool) -> Result<(), UpdateError> {
+    let exe = std::env::current_exe().map_err(|e| format!("locating executable: {e}"))?;
+    let new_binary = fetch_update(info, accept_unsigned, &exe)?;
+
+    // Swap the new binary in. On Unix the running process keeps the old inode, so
+    // renaming over it is safe. On Windows the running .exe can't be replaced
+    // directly, so move it aside first.
+    #[cfg(windows)]
+    {
+        let backup = exe.with_extension("old");
+        let _ = std::fs::remove_file(&backup);
+        std::fs::rename(&exe, &backup).map_err(|e| format!("backing up current exe: {e}"))?;
+    }
+    std::fs::rename(&new_binary, &exe).map_err(|e| format!("installing update: {e}"))?;
+    // Best-effort cleanup of the extraction scratch dir.
+    let _ = std::fs::remove_dir_all(exe.with_extension("update-extract"));
+
+    // Relaunch the *captured* exe path — after the swap `current_exe()` points at
+    // the replaced (deleted) inode, so re-deriving it would fail to spawn.
+    relaunch(&exe);
+}
+
+/// The first half of [`apply_update`]: the new build beside `exe`, checked
+/// and unpacked, and `exe` itself not touched. What is returned is the new
+/// executable, to be renamed over the running one.
+///
+/// The build comes from the website — by its file name there, never from
+/// an address the release's document gives — or, in dev mode, from the
+/// local update directory. Whatever stops it leaves no download behind.
+#[doc(hidden)]
+pub fn fetch_update(
+    info: &UpdateInfo,
+    accept_unsigned: bool,
+    exe: &Path,
+) -> Result<PathBuf, UpdateError> {
     let asset = info
         .asset_url
         .as_deref()
         .ok_or("this release has no build for your platform — download it manually")?;
-    let exe = std::env::current_exe().map_err(|e| format!("locating executable: {e}"))?;
     let exe_name = exe
         .file_name()
         .ok_or("executable has no file name")?
@@ -303,7 +336,7 @@ pub fn apply_update(info: &UpdateInfo, accept_unsigned: bool) -> Result<(), Upda
     // otherwise the download *is* the raw binary.
     let name = asset.rsplit('/').next().unwrap_or("").to_lowercase();
     let new_binary = if is_extractable_archive(&name) {
-        let extracted = extract_binary(&staged, &exe, &exe_name, &name);
+        let extracted = extract_binary(&staged, exe, &exe_name, &name);
         let _ = std::fs::remove_file(&staged); // archive no longer needed
         extracted?
     } else {
@@ -315,23 +348,7 @@ pub fn apply_update(info: &UpdateInfo, accept_unsigned: bool) -> Result<(), Upda
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&new_binary, std::fs::Permissions::from_mode(0o755));
     }
-
-    // Swap the new binary in. On Unix the running process keeps the old inode, so
-    // renaming over it is safe. On Windows the running .exe can't be replaced
-    // directly, so move it aside first.
-    #[cfg(windows)]
-    {
-        let backup = exe.with_extension("old");
-        let _ = std::fs::remove_file(&backup);
-        std::fs::rename(&exe, &backup).map_err(|e| format!("backing up current exe: {e}"))?;
-    }
-    std::fs::rename(&new_binary, &exe).map_err(|e| format!("installing update: {e}"))?;
-    // Best-effort cleanup of the extraction scratch dir.
-    let _ = std::fs::remove_dir_all(exe.with_extension("update-extract"));
-
-    // Relaunch the *captured* exe path — after the swap `current_exe()` points at
-    // the replaced (deleted) inode, so re-deriving it would fail to spawn.
-    relaunch(&exe);
+    Ok(new_binary)
 }
 
 /// Relaunch `exe` with the current arguments and exit. Never returns.
