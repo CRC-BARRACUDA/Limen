@@ -108,7 +108,14 @@ enum Command {
     /// and the digest of its files. For releasing a module (see
     /// scripts/sign-module.sh): DIR has to hold the files exactly as the
     /// repository has them — an export of the commit, not a working copy.
-    ModuleStatement { dir: PathBuf },
+    ModuleStatement {
+        dir: PathBuf,
+        /// The publisher's short name on the website, for a module that is
+        /// not the team's: the line then names the module in full,
+        /// `<owner>/<name>`. Without it the line is the team's.
+        #[arg(long)]
+        owner: Option<String>,
+    },
     /// Check FILE against a detached signature with the team's keys built into
     /// this Limen, and say whose it is. Fails unless it is the team's.
     VerifySignature { file: PathBuf, signature: PathBuf },
@@ -289,11 +296,19 @@ fn main() -> Result<()> {
                 println!("{name} was not installed");
             }
         }
-        Command::ModuleStatement { dir } => {
+        Command::ModuleStatement { dir, owner } => {
             let manifest = limen_proto::Manifest::from_dir(dir).with_context(|| format!("reading the manifest in {}", dir.display()))?;
             let digest = digest_dir(dir)?;
+            let module = &manifest.module;
+            let line = match owner {
+                None => limen_registry::statement(&module.name, &module.version, &digest),
+                Some(owner) => {
+                    limen_registry::statement_of(owner, &module.name, &module.version, &digest)
+                        .map_err(|why| anyhow::anyhow!("--owner {owner}: {why}"))?
+                }
+            };
             // Exactly the bytes that are signed: the line, and its newline.
-            print!("{}", limen_registry::statement(&manifest.module.name, &manifest.module.version, &digest));
+            print!("{line}");
         }
         Command::VerifySignature { file, signature } => {
             use limen_sign::Verdict;

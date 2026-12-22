@@ -1418,3 +1418,117 @@ fn a_module_for_a_newer_limen_is_not_installed_or_offered() {
     assert!(placed("2.0.0"));
     limen_proto::set_limen_version(None);
 }
+
+/// This Limen checks the team's form of a module's statement, and no
+/// other: a signature of a trusted key over the form that names an owner —
+/// any owner, the team's own short name too — is a wrong signature, and
+/// the module is not installed.
+#[cfg(unix)]
+#[test]
+fn only_the_teams_form_of_the_statement_is_accepted() {
+    use limen_sign::{KeyStatus, Keyring, TrustedKey};
+    use std::process::Command;
+    // A key of the test's own, in a keyring of the test's own: the
+    // fixtures' key is public only, and this needs new signatures.
+    let work = tmp("forms");
+    let gnupg = work.join("gnupg");
+    std::fs::create_dir_all(&gnupg).unwrap();
+    std::fs::set_permissions(&gnupg, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let gpg = |args: &[&str]| {
+        Command::new("gpg")
+            .args(["--batch", "--pinentry-mode", "loopback", "--passphrase", ""])
+            .args(args)
+            .env("HOME", &work)
+            .env("GNUPGHOME", &gnupg)
+            .output()
+    };
+    if gpg(&["--version"]).is_err() {
+        eprintln!("skipped: no gpg here");
+        return;
+    }
+    let done = |args: &[&str]| -> Vec<u8> {
+        let out = gpg(args).unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    done(&[
+        "--quick-generate-key",
+        "limen test <test@example.invalid>",
+        "ed25519",
+        "sign",
+        "never",
+    ]);
+    let listed = String::from_utf8(done(&["--with-colons", "--list-keys"])).unwrap();
+    let fingerprint = listed
+        .lines()
+        .find(|l| l.starts_with("fpr:"))
+        .and_then(|l| l.split(':').nth(9))
+        .expect("the key's fingerprint")
+        .to_string();
+    let armored = String::from_utf8(done(&["--armor", "--export", &fingerprint])).unwrap();
+    let keys = std::sync::Arc::new(
+        Keyring::from_keys(&[TrustedKey {
+            name: "test team",
+            fingerprint: Box::leak(fingerprint.clone().into_boxed_str()),
+            armored: Box::leak(armored.into_boxed_str()),
+            status: KeyStatus::Active,
+        }])
+        .unwrap(),
+    );
+    let sign = |line: &str| -> Vec<u8> {
+        let said = work.join("said");
+        std::fs::write(&said, line).unwrap();
+        done(&[
+            "--local-user",
+            &fingerprint,
+            "--armor",
+            "--detach-sign",
+            "-o",
+            "-",
+            said.to_str().unwrap(),
+        ])
+    };
+
+    let (_held, web) = site();
+    let dir = module("formed", "1.0.0");
+    let digest = limen_registry::digest_dir(&dir).unwrap();
+    let teams = limen_registry::statement("formed", "1.0.0", &digest);
+    let theirs = limen_registry::statement_of("org-1", "formed", "1.0.0", &digest).unwrap();
+    assert_eq!(teams, format!("limen-module formed 1.0.0 {digest}\n"));
+    assert_eq!(
+        theirs,
+        format!("limen-module org-1/formed 1.0.0 {digest}\n")
+    );
+    // Nobody signs the team's modules in the owners' form — `statement_of`
+    // gives no such line — and one who did would not be believed either.
+    assert!(limen_registry::statement_of("barracuda", "formed", "1.0.0", &digest).is_err());
+    let as_owner = format!("limen-module barracuda/formed 1.0.0 {digest}\n");
+
+    web.catalogue(&[("formed", "", "1.0.0")]);
+    let reg = Registry::new(tmp("home")).with_keys(keys);
+    for line in [&theirs, &as_owner] {
+        web.publish("formed", "", "1.0.0", &dir, Some(&sign(line)), &[]);
+        let err = format!("{:#}", reg.add("formed").unwrap_err());
+        assert!(err.contains("signature"), "{line}: {err}");
+        assert!(reg.list().unwrap().is_empty(), "{line}");
+        assert!(
+            !reg.modules_dir().join("barracuda/formed").exists(),
+            "{line}"
+        );
+    }
+    web.publish("formed", "", "1.0.0", &dir, Some(&sign(&teams)), &[]);
+    reg.add("formed").unwrap();
+    let entry = reg.list().unwrap().remove(0);
+    assert_eq!(reg.standing(&entry), Standing::Official);
+
+    let _ = Command::new("gpgconf")
+        .args(["--kill", "all"])
+        .env("HOME", &work)
+        .env("GNUPGHOME", &gnupg)
+        .output();
+    let _ = std::fs::remove_dir_all(&work);
+}

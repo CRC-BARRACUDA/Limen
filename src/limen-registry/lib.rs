@@ -51,7 +51,9 @@ pub use migrate::{
 pub use registry::Standing;
 pub use registry::{InstallReport, Registry, VerifyItem, VerifyStatus, set_update_modules_dir};
 pub use release::{TEAM_ORG, available_updates, is_team_repo};
-pub use signing::{NameTaken, SIGNATURE_ASSETS, UnsignedModule, UnsignedModules, statement};
+pub use signing::{
+    NameTaken, SIGNATURE_ASSETS, UnsignedModule, UnsignedModules, statement, statement_of,
+};
 pub use source::{SourceSpec, same_repository};
 pub use trust::TrustStore;
 pub use util::digest_dir;

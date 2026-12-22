@@ -28,6 +28,41 @@ pub fn statement(name: &str, version: &str, digest: &str) -> String {
     format!("limen-module {name} {version} {digest}\n")
 }
 
+/// The line another publisher signs for a module of theirs: [`statement`]
+/// with the module named in full, `owner/name` — `owner` being their short
+/// name on the website.
+///
+/// For those who sign (`limen-cli module-statement --owner`,
+/// `scripts/sign-module`): this Limen checks the team's form only, and a
+/// module signed in this one is not the team's to it.
+///
+/// The team's own modules have no such line, so `barracuda` is refused, as
+/// is every name no publisher has.
+pub fn statement_of(
+    owner: &str,
+    name: &str,
+    version: &str,
+    digest: &str,
+) -> Result<String, String> {
+    if owner == crate::website::TEAM_SLUG {
+        return Err(format!(
+            "{owner} is the team: a module of the team's is signed without an owner"
+        ));
+    }
+    let a_slug = !owner.is_empty()
+        && owner.len() <= 100
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !a_slug || crate::website::RESERVED_OWNERS.contains(&owner) {
+        return Err(format!(
+            "{owner:?} is no publisher's name: it is a workspace's short name on the website \
+             (a-z, 0-9 and -), and not limen, local or github"
+        ));
+    }
+    Ok(format!("limen-module {owner}/{name} {version} {digest}\n"))
+}
+
 /// Check a module's files — already digested — against its statement's
 /// signature.
 pub(crate) fn check_statement(keys: &Keyring, name: &str, version: &str, digest: &str, signature: Option<&[u8]>) -> Verdict {

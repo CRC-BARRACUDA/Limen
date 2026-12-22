@@ -1,9 +1,13 @@
 # Sign a release of a module with the team's key, for Limen to check on install.
 # scripts/sign-module.sh, for Windows: the same statement, the same signatures.
 #
-#   scripts\sign-module.ps1 <module-repo> [-Ref REF] [-Out DIR] [FILE...]
+#   scripts\sign-module.ps1 <module-repo> [-Owner SLUG] [-Ref REF] [-Out DIR] [FILE...]
 #
 #   <module-repo>  the module's git repository (a working copy of it)
+#   -Owner SLUG    whose module it is, when it is not the team's: the
+#                  publisher's short name on the website. The statement then
+#                  names the module in full, <SLUG>/<name>. Without it the
+#                  statement is the team's, as it always was.
 #   -Ref REF       the commit that is released (default: HEAD) — the one the
 #                  release's tag points at, and the tip of the default branch
 #   -Out DIR       where the signatures go (default: <module-repo>\dist)
@@ -13,6 +17,9 @@
 # Writes:
 #   limen-module.asc   the signature of the module's statement — one line:
 #                      its name, version and the digest of its files
+#                        limen-module <name> <version> <digest>
+#                      or, with -Owner:
+#                        limen-module <SLUG>/<name> <version> <digest>
 #   <FILE>.sig         one per FILE
 #   <name>-<version>.tar.gz
 #                      the module's files, exactly those the statement is of:
@@ -39,6 +46,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)][string]$Repo,
+    [string]$Owner = '',
     [string]$Ref = 'HEAD',
     [string]$Out = '',
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Files = @()
@@ -120,9 +128,13 @@ try {
     & tar -xf $tarball -C $exportDir
     if ($LASTEXITCODE -ne 0) { Stop-With "tar could not unpack the export of $commit" 1 }
 
-    if ((Invoke-Quiet $cli @('module-statement', $exportDir) -Stdout $statement) -ne 0) {
+    # With -Owner, the statement names the owner; without, not a byte differs
+    # from what was signed before there were owners.
+    $statementOf = @('module-statement')
+    if ($Owner) { $statementOf += @('--owner', $Owner) }
+    if ((Invoke-Quiet $cli ($statementOf + $exportDir) -Stdout $statement) -ne 0) {
         # Again, aloud: what went wrong is on stderr.
-        & $cli module-statement $exportDir | Out-Null
+        & $cli @statementOf $exportDir | Out-Null
         Stop-With 'limen-cli could not work the statement out' 1
     }
     $said = [IO.File]::ReadAllText($statement).Trim()
@@ -133,7 +145,8 @@ try {
         Write-Host "   note: this is the commit's content, not the working copy's"
     }
 
-    $name = ($said -split '\s+')[1]
+    # The module's own name: the files are named by it, with or without an owner.
+    $name = (($said -split '\s+')[1] -split '/')[-1]
     $version = ($said -split '\s+')[2]
 
     # The same export, kept: what the website serves as this version's source.
@@ -148,7 +161,7 @@ try {
     & tar -xzf $archive -C $checkDir
     if ($LASTEXITCODE -ne 0) { Stop-With "tar could not unpack $archive" 1 }
     $again = ''
-    if ((Invoke-Quiet $cli @('module-statement', (Join-Path $checkDir "$name-$version")) -Stdout $checkStatement) -eq 0) {
+    if ((Invoke-Quiet $cli ($statementOf + (Join-Path $checkDir "$name-$version")) -Stdout $checkStatement) -eq 0) {
         $again = [IO.File]::ReadAllText($checkStatement).Trim()
     }
     if ($again -ne $said) {

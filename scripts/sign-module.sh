@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Sign a release of a module with the team's key, for Limen to check on install.
 #
-#   scripts/sign-module.sh <module-repo> [--ref REF] [--out DIR] [FILE...]
+#   scripts/sign-module.sh <module-repo> [--owner SLUG] [--ref REF] [--out DIR] [FILE...]
 #
 #   <module-repo>  the module's git repository (a working copy of it)
+#   --owner SLUG   whose module it is, when it is not the team's: the
+#                  publisher's short name on the website. The statement then
+#                  names the module in full, <SLUG>/<name>. Without it the
+#                  statement is the team's, as it always was.
 #   --ref REF      the commit that is released (default: HEAD) — the one the
 #                  release's tag points at, and the tip of the default branch
 #   --out DIR      where the signatures go (default: <module-repo>/dist)
@@ -13,6 +17,9 @@
 # Writes:
 #   limen-module.asc   the signature of the module's statement — one line:
 #                      its name, version and the digest of its files
+#                        limen-module <name> <version> <digest>
+#                      or, with --owner:
+#                        limen-module <SLUG>/<name> <version> <digest>
 #   <FILE>.sig         one per FILE
 #   <name>-<version>.tar.gz
 #                      the module's files, exactly those the statement is of:
@@ -36,16 +43,18 @@ set -euo pipefail
 limen_root=$(cd "$(dirname "$0")/.." && pwd)
 sign_key="${LIMEN_SIGN_KEY:-8D151FD231907502BBFA528E140ABA21244518B8}"
 
-repo="" ref="HEAD" out="" files=()
+repo="" ref="HEAD" out="" owner="" files=()
 while [ $# -gt 0 ]; do
     case "$1" in
+        --owner) owner="$2"; shift 2
+                 [ -n "$owner" ] || { echo "--owner needs a publisher's short name" >&2; exit 2; } ;;
         --ref) ref="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) if [ -z "$repo" ]; then repo="$1"; else files+=("$1"); fi; shift ;;
     esac
 done
-[ -n "$repo" ] || { echo "usage: $0 <module-repo> [--ref REF] [--out DIR] [FILE...]" >&2; exit 2; }
+[ -n "$repo" ] || { echo "usage: $0 <module-repo> [--owner SLUG] [--ref REF] [--out DIR] [FILE...]" >&2; exit 2; }
 repo=$(cd "$repo" && pwd)
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { echo "$repo is not a git repository" >&2; exit 2; }
 commit=$(git -C "$repo" rev-parse --verify "$ref^{commit}")
@@ -68,15 +77,19 @@ trap 'rm -rf "$export_dir"' EXIT
 # As GitHub's own archive of the commit: no line endings rewritten on the way.
 git -C "$repo" -c core.autocrlf=false archive "$commit" | tar -x -C "$export_dir"
 
-"$cli" module-statement "$export_dir" > "$export_dir.statement"
+# With --owner, the statement names the owner; without, not a byte differs
+# from what was signed before there were owners.
 trap 'rm -rf "$export_dir" "$export_dir.statement"' EXIT
+"$cli" module-statement ${owner:+--owner "$owner"} "$export_dir" > "$export_dir.statement"
 echo ">> $(cat "$export_dir.statement")"
 echo "   of ${commit:0:12} ($ref)"
 if [ "$commit" != "$(git -C "$repo" rev-parse HEAD)" ] || [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
     echo "   note: this is the commit's content, not the working copy's"
 fi
 
+# The module's own name: the files are named by it, with or without an owner.
 name=$(awk '{print $2}' "$export_dir.statement")
+name=${name##*/}
 version=$(awk '{print $3}' "$export_dir.statement")
 
 # The same export, kept: what the website serves as this version's source.
@@ -87,7 +100,7 @@ git -C "$repo" -c core.autocrlf=false archive --format=tar.gz --prefix="$name-$v
 check_dir=$(mktemp -d)
 trap 'rm -rf "$export_dir" "$export_dir.statement" "$check_dir"' EXIT
 tar -xzf "$archive" -C "$check_dir"
-if [ "$("$cli" module-statement "$check_dir/$name-$version")" != "$(cat "$export_dir.statement")" ]; then
+if [ "$("$cli" module-statement ${owner:+--owner "$owner"} "$check_dir/$name-$version")" != "$(cat "$export_dir.statement")" ]; then
     echo ">> $archive does not hold the files the statement is of" >&2
     rm -f "$archive"
     exit 1
