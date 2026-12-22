@@ -1,32 +1,50 @@
-//! From what Limen 0.36.0 left to what this Limen keeps.
+//! Where a module is on the disk, and getting it there from where an older
+//! Limen left it.
 //!
-//! 0.36.0 keeps a module in `modules/<name>/` and one version of it in the
-//! lockfile. This Limen keeps `modules/<name>/<version>/` and the lockfile
-//! of `lockfile.rs`. The move is made once, before any module is loaded:
+//! In Limen's own `modules/` a module is kept by its owner, its name and
+//! its version:
+//!
+//! ```text
+//! barracuda/sysinfo/1.0.0/   the team's
+//! github/foo/1.0.0/          an older Limen's install from somebody's repository
+//! local/hello/               the user's own: no version directory
+//! ```
+//!
+//! Which of them is the lockfile's to say ([`LockEntry::owner_dir`]), never
+//! the module's name.
+//!
+//! Limen 0.36.0 keeps a module in `modules/<name>/` and one version of it in
+//! the lockfile. The move is made once, before any module is loaded:
 //!
 //! 1. the old lockfile is copied to `limen.lock.v1`;
-//! 2. each module installed from a repository is renamed to
-//!    `modules/.migrating-<name>`,
-//! 3. `modules/<name>/` is made anew, and the module renamed into it as
-//!    `modules/<name>/<version>/`;
-//! 4. the lockfile is written in the new format — last.
+//! 2. each module on record is renamed to its place — its parents made
+//!    first, and by way of `modules/.migrating-<name>` only when its place is
+//!    inside the directory it is in now;
+//! 3. the lockfile is written in the new format — last.
 //!
 //! Files are renamed, never copied or fetched: nothing is asked of the
 //! network, and what a module keeps in its directory goes with it. Until
-//! step 4 the lockfile is the old one, so a move that was cut short is seen
+//! step 3 the lockfile is the old one, so a move that was cut short is seen
 //! as not done and is taken up where it stopped; the loader finds a module
-//! in any of the three places it can be in meanwhile (see
-//! [`version_dir`]).
+//! in any of the places it can be in meanwhile (see [`version_dir`]). A home
+//! laid out as `modules/<name>/<version>/` — by a Limen that was never
+//! released — is moved the same way.
 //!
-//! A local copy (`path`) and a module put in the folder by hand stay where
-//! they are. The vault, the approvals and the modules' data are not
-//! touched: they hang on a module's name, which does not change.
+//! **And at every start**, a directory directly in `modules/` that is itself
+//! a module and is not on record is the user's own, and is moved to
+//! `local/` ([`adopt`]). Never anywhere else: `barracuda/` says who made
+//! the module. One whose place is taken, a symbolic link, or a git checkout
+//! is left, and still loads.
+//!
+//! The vault, the approvals and the modules' data are not touched: they hang
+//! on a module's name, which does not change.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use crate::lockfile::{LockEntry, Lockfile, PATH, hold, write_whole};
+use crate::lockfile::{LOCAL_DIR, LockEntry, Lockfile, PATH, hold, write_whole};
 
 /// What `modules/<name>` is called while it is being moved into itself.
 pub const STAGING: &str = ".migrating-";
@@ -34,8 +52,11 @@ pub const STAGING: &str = ".migrating-";
 /// What a move did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Moved {
-    /// The modules moved to `modules/<name>/<version>/`.
+    /// The modules on record that were moved to their place, by full name.
     pub moved: Vec<String>,
+    /// The user's own modules, found directly in `modules/` and moved to
+    /// `local/`: by the directory's name.
+    pub adopted: Vec<String>,
     /// Left where it was, and why: it works there, and stays recorded.
     pub left: Vec<(String, String)>,
     /// Could not be moved, and why. The lockfile was not written: the move
@@ -100,26 +121,45 @@ pub fn plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
+/// The directory of the module `entry`: `modules/<owner>/<name>`. Its
+/// versions are in there — or, for the user's own, the module itself.
+pub fn module_home(modules: &Path, entry: &LockEntry) -> PathBuf {
+    modules.join(entry.owner_dir()).join(&entry.name)
+}
+
+fn is_module(dir: &Path) -> bool {
+    dir.join("limen.toml").is_file()
+}
+
 /// Where `version` of the module `entry` is on the disk.
 ///
-/// `modules/<name>/<version>/` — or `modules/<name>/` itself for a local
-/// copy, for a module not moved yet, and for one that cannot be; or the
-/// place it is in halfway through the move.
+/// `modules/<owner>/<name>/<version>/`, or `modules/local/<name>/` for the
+/// user's own — or, while it has not been moved there or could not be, the
+/// place an older Limen kept it in: `modules/<name>/`, the place it is in
+/// halfway through the move, `modules/<name>/<version>/`.
 pub fn version_dir(modules: &Path, entry: &LockEntry, version: &str) -> PathBuf {
     let flat = modules.join(&entry.name);
-    if entry.source == PATH || flat.join("limen.toml").is_file() {
-        return flat;
+    let home = module_home(modules, entry);
+    if entry.source == PATH {
+        return if !is_module(&home) && is_module(&flat) {
+            flat
+        } else {
+            home
+        };
     }
     if !plain_name(version) {
         // Not a directory's name: such a module was left in `flat`.
         return flat;
     }
-    let versioned = flat.join(version);
-    let staging = modules.join(format!("{STAGING}{}", entry.name));
-    if !versioned.exists() && staging.join("limen.toml").is_file() {
-        return staging;
+    let placed = home.join(version);
+    if is_module(&placed) {
+        return placed;
     }
-    versioned
+    let staging = modules.join(format!("{STAGING}{}", entry.name));
+    [flat.clone(), staging, flat.join(version)]
+        .into_iter()
+        .find(|dir| is_module(dir))
+        .unwrap_or(placed)
 }
 
 /// Whether the modules in `home` are still to be moved.
@@ -127,8 +167,9 @@ pub fn pending(home: &Path) -> bool {
     Lockfile::load(&home.join("limen.lock")).is_ok_and(|lock| lock.unmigrated)
 }
 
-/// Move what 0.36.0 left in `home` to this Limen's layout, if it is there to
-/// move. Never by another user than the home's owner ([`run_by_another`]).
+/// Move what an older Limen left in `home` to this Limen's layout, if it is
+/// there to move, and the user's own modules to `local/`. Never by another
+/// user than the home's owner ([`run_by_another`]).
 ///
 /// An error is the lockfile's (unreadable, or a newer Limen's) or another
 /// Limen at work here; nothing was changed.
@@ -142,48 +183,102 @@ pub fn migrate(home: &Path) -> Result<Migration> {
 #[doc(hidden)]
 pub fn migrate_as(home: &Path, another: bool, stop_after: Option<usize>) -> Result<Migration> {
     let lock_path = home.join("limen.lock");
-    if !Lockfile::load(&lock_path)?.unmigrated {
-        return Ok(Migration::NotNeeded);
-    }
+    let modules = home.join("modules");
+    let first = Lockfile::load(&lock_path)?;
     if another {
-        return Ok(Migration::NotOwner);
+        return Ok(if first.unmigrated {
+            Migration::NotOwner
+        } else {
+            Migration::NotNeeded
+        });
+    }
+    // A look first, without the lock: there is seldom anything to do —
+    // or only to say, of what stays where it is.
+    if !first.unmigrated {
+        let found = strays(&modules, &first);
+        if found.iter().all(|(_, _, stays)| stays.is_some()) {
+            let left: Vec<(String, String)> = found
+                .into_iter()
+                .filter_map(|(name, _, stays)| Some((name, stays?)))
+                .collect();
+            return Ok(if left.is_empty() {
+                Migration::NotNeeded
+            } else {
+                Migration::Done(Moved {
+                    left,
+                    ..Moved::default()
+                })
+            });
+        }
     }
     let _held = hold(home)?;
     // Again, now that nobody else is writing: another Limen may have just
     // done it.
     let mut lock = Lockfile::load(&lock_path)?;
-    if !lock.unmigrated {
-        return Ok(Migration::NotNeeded);
-    }
+    let to_move = lock.unmigrated;
     let mut steps = Steps {
         done: 0,
         stop_after,
     };
-
-    // 1. The old lockfile, as it is, for whoever goes back to 0.36.0.
-    let old = std::fs::read(&lock_path)?;
-    write_whole(&home.join("limen.lock.v1"), &old)?;
-    steps.took()?;
-
-    // 2 and 3. Each module into a directory of its version.
-    let modules = home.join("modules");
     let mut report = Moved::default();
-    for entry in lock.modules.iter().filter(|e| e.source != PATH) {
-        match move_one(&modules, entry, &mut steps) {
-            Ok(Step::Moved) => report.moved.push(entry.name.clone()),
-            Ok(Step::Nothing) => {}
-            Ok(Step::Left(why)) => report.left.push((entry.name.clone(), why)),
-            Err(e) if steps.stopped() => return Err(e),
-            Err(e) => report.failed.push((entry.name.clone(), format!("{e:#}"))),
+
+    if to_move {
+        // 1. 0.36.0's lockfile, as it is, for whoever goes back to it.
+        if lock.version <= 1 {
+            let old = std::fs::read(&lock_path)?;
+            write_whole(&home.join("limen.lock.v1"), &old)?;
+            steps.took()?;
         }
-    }
-    if !report.failed.is_empty() {
-        return Ok(Migration::Incomplete(report));
+
+        // 2. Each module to its owner's directory. A module called as one
+        // of those directories is in the way of it, on record or not: aside
+        // first, so that nothing is ever made inside a module.
+        let mut owners: Vec<String> = lock.modules.iter().map(|m| m.owner_dir()).collect();
+        owners.push(LOCAL_DIR.to_string());
+        owners.sort();
+        owners.dedup();
+        for owner in owners.iter().filter(|owner| plain_name(owner)) {
+            let flat = modules.join(owner);
+            let staging = modules.join(format!("{STAGING}{owner}"));
+            if !is_module(&flat) || staging.symlink_metadata().is_ok() {
+                continue;
+            }
+            if let Some(why) = not_to_move(&flat) {
+                report.failed.push((
+                    owner.clone(),
+                    format!("it is where the directory of that name has to be, and {why}"),
+                ));
+                continue;
+            }
+            match rename(&flat, &staging) {
+                Ok(()) => steps.took()?,
+                Err(e) => report.failed.push((owner.clone(), format!("{e:#}"))),
+            }
+        }
+        for entry in &lock.modules {
+            match move_one(&modules, entry, &mut steps) {
+                Ok(Step::Moved) => report.moved.push(entry.full_name()),
+                Ok(Step::Nothing) => {}
+                Ok(Step::Left(why)) => report.left.push((entry.full_name(), why)),
+                Err(e) if steps.stopped() => return Err(e),
+                Err(e) => report.failed.push((entry.full_name(), format!("{e:#}"))),
+            }
+        }
+        if !report.failed.is_empty() {
+            return Ok(Migration::Incomplete(report));
+        }
+
+        // 3. The lockfile, last: from here on the move is done.
+        lock.unmigrated = false;
+        lock.save(&lock_path)?;
+        steps.took()?;
     }
 
-    // 4. The lockfile, last: from here on the move is done.
-    lock.unmigrated = false;
-    lock.save(&lock_path)?;
+    // And what is the user's own goes to `local/`.
+    adopt(&modules, &lock, &mut steps, &mut report)?;
+    if !to_move && report.adopted.is_empty() && report.left.is_empty() {
+        return Ok(Migration::NotNeeded);
+    }
     Ok(Migration::Done(report))
 }
 
@@ -194,51 +289,209 @@ enum Step {
     Left(String),
 }
 
+/// Why a module's directory is not to be renamed, if it is not: a link
+/// would point at nothing it was meant to, and a checkout's relative paths
+/// — its remotes, its worktrees, a build's — would break.
+pub(crate) fn not_to_move(dir: &Path) -> Option<&'static str> {
+    if dir
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        Some("it is a symbolic link")
+    } else if dir.join(".git").symlink_metadata().is_ok() {
+        Some("it is a git checkout")
+    } else {
+        None
+    }
+}
+
 fn move_one(modules: &Path, entry: &LockEntry, steps: &mut Steps) -> Result<Step> {
-    let version = entry.version();
     if !plain_name(&entry.name) {
         return Ok(Step::Left(
             "its name cannot be a directory's name beside others".into(),
         ));
     }
-    if !plain_name(version) {
+    let owner = entry.owner_dir();
+    if !plain_name(&owner) {
+        return Ok(Step::Left(format!(
+            "its owner, {owner:?}, cannot be a directory's name"
+        )));
+    }
+    let local = entry.source == PATH;
+    let version = entry.version();
+    if !local && !plain_name(version) {
         return Ok(Step::Left(format!(
             "its version, {version:?}, cannot be a directory's name"
         )));
     }
     let flat = modules.join(&entry.name);
     let staging = modules.join(format!("{STAGING}{}", entry.name));
-    let versioned = flat.join(version);
-    let here = flat.join("limen.toml").is_file();
-    if here && staging.exists() {
-        return Ok(Step::Left(format!(
+    let home = module_home(modules, entry);
+    let dest = if local { home } else { home.join(version) };
+
+    // Where an older Limen may have left it, or this one halfway.
+    let mut places = vec![flat.clone(), staging.clone()];
+    if !local {
+        places.push(flat.join(version));
+    }
+    let found: Vec<&PathBuf> = places
+        .iter()
+        .filter(|dir| **dir != dest && is_module(dir))
+        .collect();
+    let both = |a: &Path, b: &Path| {
+        Step::Left(format!(
             "both {} and {} are there; remove the one that is not wanted",
-            flat.display(),
-            staging.display()
-        )));
+            a.display(),
+            b.display()
+        ))
+    };
+    let from = match (found.as_slice(), is_module(&dest)) {
+        ([], _) => {
+            // `modules/<name>/`, emptied by a move that was cut short
+            // before it could be cleared: gone if it is empty.
+            let _ = std::fs::remove_dir(&flat);
+            return Ok(Step::Nothing);
+        }
+        ([one, ..], true) => return Ok(both(one, &dest)),
+        ([one, other, ..], false) => return Ok(both(one, other)),
+        ([one], false) => (*one).clone(),
+    };
+    if dest.symlink_metadata().is_ok() {
+        bail!("{} is in the way of {}", dest.display(), from.display());
     }
-    if here {
-        rename(&flat, &staging)?;
-        steps.took()?;
+    if let Some(why) = not_to_move(&from) {
+        return Ok(Step::Left(why.into()));
     }
-    if !staging.exists() {
-        return Ok(Step::Nothing);
-    }
-    if !flat.is_dir() {
-        std::fs::create_dir_all(&flat)
-            .map_err(|e| anyhow::anyhow!("creating {}: {e}", flat.display()))?;
-        steps.took()?;
-    }
-    if versioned.exists() {
+    if is_module(&modules.join(&owner)) {
         bail!(
-            "{} is in the way of {}",
-            versioned.display(),
-            staging.display()
+            "{} is a module, where the directory of {owner}'s modules has to be",
+            modules.join(&owner).display()
         );
     }
-    rename(&staging, &versioned)?;
+    // Into the directory it is in now: out of the way first.
+    let from = if from == flat && dest.starts_with(&flat) {
+        rename(&flat, &staging)?;
+        steps.took()?;
+        staging
+    } else {
+        from
+    };
+    let parent = dest.parent().unwrap_or(modules);
+    if !parent.is_dir() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| anyhow::anyhow!("creating {}: {e}", parent.display()))?;
+        steps.took()?;
+    }
+    rename(&from, &dest)?;
     steps.took()?;
+    // `modules/<name>/`, emptied of its one version: gone if it is empty.
+    if from.parent() == Some(flat.as_path()) && !dest.starts_with(&flat) {
+        let _ = std::fs::remove_dir(&flat);
+    }
     Ok(Step::Moved)
+}
+
+/// The directories directly in `modules/` that are themselves modules and
+/// are not on record: the user's own, put there by hand. With each, why it
+/// stays where it is — `None` when it is to be moved to `local/`.
+fn strays(modules: &Path, lock: &Lockfile) -> Vec<(String, PathBuf, Option<String>)> {
+    let Ok(found) = std::fs::read_dir(modules) else {
+        return Vec::new();
+    };
+    // Where the modules on record are: one of them may still be here.
+    let recorded: Vec<PathBuf> = lock
+        .modules
+        .iter()
+        .flat_map(|entry| {
+            let mut versions: Vec<&str> =
+                entry.installed.iter().map(|i| i.version.as_str()).collect();
+            versions.extend(entry.active.as_deref());
+            versions
+                .into_iter()
+                .map(|version| version_dir(modules, entry, version))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut strays = Vec::new();
+    for dir in found.flatten().map(|e| e.path()) {
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        if !is_module(&dir) || recorded.contains(&dir) {
+            continue;
+        }
+        // One put aside on its way to `local/`: still to go there.
+        let name = match name.strip_prefix(STAGING) {
+            Some(of) => of.to_string(),
+            None if name.starts_with('.') => continue,
+            None => name,
+        };
+        let to = modules.join(LOCAL_DIR).join(&name);
+        let stays = if let Some(why) = not_to_move(&dir) {
+            Some(why.to_string())
+        } else if !plain_name(&name) {
+            Some("its name cannot be a directory's name beside others".to_string())
+        } else if dir != modules.join(LOCAL_DIR) && to.symlink_metadata().is_ok() {
+            Some(format!("{LOCAL_DIR}/{name} is taken"))
+        } else {
+            None
+        };
+        strays.push((name, dir, stays));
+    }
+    strays.sort();
+    strays
+}
+
+/// The user's own modules that are directly in `modules/` and stay there,
+/// each with why: they load from where they are. For telling the user;
+/// nothing is changed.
+pub fn left_in_place(home: &Path) -> Vec<(String, String)> {
+    let Ok(lock) = Lockfile::load(&home.join("limen.lock")) else {
+        return Vec::new();
+    };
+    strays(&home.join("modules"), &lock)
+        .into_iter()
+        .filter_map(|(name, _, stays)| Some((name, stays?)))
+        .collect()
+}
+
+/// Move the user's own modules from `modules/` itself to `modules/local/`.
+/// One that cannot be renamed stays, and loads from where it is.
+fn adopt(modules: &Path, lock: &Lockfile, steps: &mut Steps, report: &mut Moved) -> Result<()> {
+    for (name, dir, stays) in strays(modules, lock) {
+        if let Some(why) = stays {
+            report.left.push((name, why));
+            continue;
+        }
+        let local = modules.join(LOCAL_DIR);
+        let moved = (|| -> Result<()> {
+            // A module in a directory called `local`: out of the way of the
+            // directory it goes into.
+            let from = if dir == modules.join(LOCAL_DIR) {
+                let staging = modules.join(format!("{STAGING}{name}"));
+                rename(&dir, &staging)?;
+                steps.took()?;
+                staging
+            } else {
+                dir.clone()
+            };
+            if !local.is_dir() {
+                std::fs::create_dir_all(&local)
+                    .map_err(|e| anyhow::anyhow!("creating {}: {e}", local.display()))?;
+                steps.took()?;
+            }
+            rename(&from, &local.join(&name))?;
+            steps.took()
+        })();
+        match moved {
+            Ok(()) => report.adopted.push(name),
+            Err(e) if steps.stopped() => return Err(e),
+            Err(e) => report.left.push((name, format!("{e:#}"))),
+        }
+    }
+    Ok(())
 }
 
 fn rename(from: &Path, to: &Path) -> Result<()> {
@@ -281,6 +534,93 @@ pub fn prepare(home: &Path) -> Result<Migration> {
     Ok(outcome)
 }
 
+/// The modules in Limen's own `modules/` that are to be loaded, and what
+/// there is to say of the ones that are not.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Loadable {
+    /// A directory a module.
+    pub dirs: Vec<PathBuf>,
+    /// A line for each module that is not loaded because another of its
+    /// name is: "local/x runs in place of barracuda/x".
+    pub notes: Vec<String>,
+}
+
+/// What of `<home>/modules` is loaded.
+///
+/// Of what Limen installed, the version the lockfile says runs — never
+/// another that happens to be on the disk. Of the user's own, everything in
+/// `local/`, on record or not, and what is still directly in `modules/`.
+/// With several modules of one name, one runs: the user's own before the
+/// team's, the team's before anybody else's.
+///
+/// A lockfile that cannot be read — a newer Limen's — names no version:
+/// what Limen installed is then not loaded, and it is said why.
+pub fn loadable(home: &Path) -> Loadable {
+    let modules = home.join("modules");
+    // By the module's own name: (rank, what it is called in full, where).
+    let mut by_name: BTreeMap<String, Vec<(u8, String, PathBuf)>> = BTreeMap::new();
+    let mut add = |rank: u8, full: String, dir: PathBuf| {
+        let name = limen_proto::Manifest::from_dir(&dir)
+            .map(|m| m.module.name)
+            .unwrap_or_else(|_| full.rsplit('/').next().unwrap_or_default().to_string());
+        let found = by_name.entry(name).or_default();
+        if !found.iter().any(|(_, _, there)| *there == dir) {
+            found.push((rank, full, dir));
+        }
+    };
+    let children = |dir: &Path| -> Vec<(String, PathBuf)> {
+        let mut all: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+            .filter(|(_, path)| is_module(path))
+            .collect();
+        all.sort();
+        all
+    };
+    match Lockfile::load(&home.join("limen.lock")) {
+        Ok(lock) => {
+            for entry in &lock.modules {
+                let Some(version) = entry.active_version(None) else {
+                    continue;
+                };
+                let dir = version_dir(&modules, entry, version);
+                if is_module(&dir) {
+                    add(entry.rank(), entry.full_name(), dir);
+                }
+            }
+        }
+        Err(e) => eprintln!("[engine] installed modules are not loaded: {e:#}"),
+    }
+    for (name, dir) in children(&modules.join(LOCAL_DIR)) {
+        add(0, format!("{LOCAL_DIR}/{name}"), dir);
+    }
+    for (name, dir) in children(&modules) {
+        match name.strip_prefix(STAGING) {
+            // Caught halfway through a move: only if nothing else of that
+            // name is there.
+            Some(of) => add(9, format!("modules/{of}"), dir),
+            None => add(1, format!("modules/{name}"), dir),
+        }
+    }
+    let mut loadable = Loadable::default();
+    for (_, mut found) in by_name {
+        found.sort();
+        let (_, runs, dir) = found.remove(0);
+        loadable.dirs.push(dir);
+        for (rank, other, _) in found {
+            if rank != 9 {
+                loadable
+                    .notes
+                    .push(format!("{runs} runs in place of {other}"));
+            }
+        }
+    }
+    loadable.dirs.sort();
+    loadable
+}
+
 impl Migration {
     /// What there is to tell the user of it, a line each; nothing when there
     /// was no move to make.
@@ -299,10 +639,20 @@ impl Migration {
                     .to_string(),
             ],
             Migration::Done(moved) => {
-                let mut lines = vec![format!(
-                    "moved {} installed module(s) to a directory of their version; the old lockfile is kept as limen.lock.v1",
-                    moved.moved.len()
-                )];
+                let mut lines = Vec::new();
+                if !moved.moved.is_empty() {
+                    lines.push(format!(
+                        "moved {} installed module(s) to a directory of their owner and version; the old \
+                         lockfile is kept as limen.lock.v1",
+                        moved.moved.len()
+                    ));
+                }
+                if !moved.adopted.is_empty() {
+                    lines.push(format!(
+                        "moved your own module(s) from modules/ to modules/{LOCAL_DIR}/: {}",
+                        moved.adopted.join(", ")
+                    ));
+                }
                 lines.extend(each(&moved.left, "left where it was"));
                 lines
             }

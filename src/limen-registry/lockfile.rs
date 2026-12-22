@@ -2,10 +2,15 @@
 //!
 //! # The format, and the Limen before it
 //!
-//! This is format 2. An entry is a module by its name: where it came from
-//! (`source`), whose it is (`owner`), the versions that are on the disk
-//! (`installed`, each with its digest and who signed it) and which of them
-//! runs (`active`, and `active_in` for a workspace).
+//! This is format 3. An entry is a module by its owner and its name: where
+//! it came from (`source`), whose it is (`owner`), the versions that are on
+//! the disk (`installed`, each with its digest and who signed it) and which
+//! of them runs (`active`, and `active_in` for a workspace). The owner is
+//! also the directory it is kept in ([`LockEntry::owner_dir`]):
+//! `modules/<owner>/<name>/<version>/`.
+//!
+//! Format 2 was the same entries with the modules in `modules/<name>/<version>/`.
+//! No released Limen wrote it; a home that has it is moved like 0.36.0's.
 //!
 //! Limen 0.36.0 wrote format 1: one version an entry, with `version`,
 //! `reference` and `digest` on the entry itself, all three required. It does
@@ -35,7 +40,16 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 /// The format this Limen writes, and the highest it reads.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
+
+/// The directory of the team's modules, and the owner in their full name.
+pub const TEAM_DIR: &str = crate::website::TEAM_SLUG;
+/// The directory of what an older Limen installed from other people's
+/// repositories.
+pub const GITHUB_DIR: &str = "github";
+/// The directory of the user's own modules: copies of a local path, and
+/// what they put there by hand. No version directory in it.
+pub const LOCAL_DIR: &str = "local";
 
 /// `source`: from the Limen website.
 pub const WEBSITE: &str = "website";
@@ -157,6 +171,36 @@ impl LockEntry {
             .unwrap_or_default()
     }
 
+    /// Whose it is, as a directory of `modules/` and as the first half of
+    /// its full name. By the entry, never by the module's name: the team's
+    /// — the website's, or an older Limen's install from one of the team's
+    /// repositories — is `barracuda`; anybody else's repository `github`; a
+    /// local path `local`; a workspace's module its slug.
+    pub fn owner_dir(&self) -> String {
+        match (self.source.as_str(), &self.owner) {
+            (PATH, _) => LOCAL_DIR.to_string(),
+            (GIT, _) if crate::release::is_team_repo(&self.repo) => TEAM_DIR.to_string(),
+            (GIT, _) => GITHUB_DIR.to_string(),
+            (_, Some(LockOwner::Workspace { slug, .. })) if !slug.is_empty() => slug.clone(),
+            _ => TEAM_DIR.to_string(),
+        }
+    }
+
+    /// What the module is called in full: `barracuda/sysinfo`.
+    pub fn full_name(&self) -> String {
+        format!("{}/{}", self.owner_dir(), self.name)
+    }
+
+    /// Which of several modules with one name runs: the lower, the sooner.
+    /// The user's own first; then the team's.
+    pub(crate) fn rank(&self) -> u8 {
+        match self.owner_dir().as_str() {
+            LOCAL_DIR => 0,
+            TEAM_DIR => 2,
+            _ => 3,
+        }
+    }
+
     /// Where it came from, to be shown: the team, a repository, a directory.
     pub fn origin(&self) -> String {
         match (self.source.as_str(), &self.owner) {
@@ -265,9 +309,10 @@ pub struct Lockfile {
     pub version: u32,
     #[serde(default, rename = "module")]
     pub modules: Vec<LockEntry>,
-    /// The file is of format 1, read into this one's shape: the modules are
-    /// still where 0.36.0 keeps them (`modules/<name>/`), and the file is
-    /// not written until they are moved (`migrate.rs`).
+    /// The file is of an earlier format, read into this one's shape: the
+    /// modules are still where that Limen kept them — `modules/<name>/` for
+    /// 0.36.0 — and the file is not written until they are moved
+    /// (`migrate.rs`).
     #[serde(skip)]
     pub unmigrated: bool,
 }
@@ -319,12 +364,20 @@ impl Lockfile {
                 unmigrated: true,
             }
         } else {
-            toml::from_str(text)?
+            let mut lock: Lockfile = toml::from_str(text)?;
+            // Entries of this shape under an earlier number: the modules are
+            // one directory a name, not yet one an owner.
+            lock.unmigrated = !lock.modules.is_empty() && format != i64::from(FORMAT);
+            lock
         };
-        // A module's name is a directory's name under `modules/`. One that
-        // leads elsewhere is not read at all, so that no code after this
-        // has a path to follow out of there.
-        if let Some(odd) = lock.modules.iter().find(|m| !one_component(&m.name)) {
+        // A module's name is a directory's name under `modules/`, and so is
+        // its owner. One that leads elsewhere is not read at all, so that no
+        // code after this has a path to follow out of there.
+        if let Some(odd) = lock
+            .modules
+            .iter()
+            .find(|m| !one_component(&m.name) || !one_component(&m.owner_dir()))
+        {
             bail!(
                 "it has a module called {:?}, which is not a module's name; take that entry out by hand. \
                  Nothing was changed",
@@ -345,29 +398,50 @@ impl Lockfile {
         }
         let mut doc = self.clone();
         doc.version = FORMAT;
-        doc.modules.sort_by(|a, b| a.name.cmp(&b.name));
+        doc.modules
+            .sort_by(|a, b| (&a.name, a.owner_dir()).cmp(&(&b.name, b.owner_dir())));
         let text = toml::to_string_pretty(&doc)?;
         write_whole(path, text.as_bytes())
     }
 
-    /// The entry of the module called `name`.
+    /// The module called `name` that runs: with several of one name — the
+    /// team's and the user's own copy, say — the user's own, then the
+    /// team's.
     pub fn entry(&self, name: &str) -> Option<&LockEntry> {
-        self.modules.iter().find(|m| m.name == name)
+        self.modules
+            .iter()
+            .filter(|m| m.name == name)
+            .min_by_key(|m| m.rank())
     }
 
-    /// Insert or replace the entry with the same name.
+    /// Every module called `name`, whoever's.
+    pub fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a LockEntry> {
+        self.modules.iter().filter(move |m| m.name == name)
+    }
+
+    /// The module `owner/name`.
+    pub fn exact(&self, owner: &str, name: &str) -> Option<&LockEntry> {
+        self.modules
+            .iter()
+            .find(|m| m.name == name && m.owner_dir() == owner)
+    }
+
+    /// Insert the entry, or replace the one of the same owner and name.
     pub fn upsert(&mut self, entry: LockEntry) {
-        if let Some(existing) = self.modules.iter_mut().find(|m| m.name == entry.name) {
+        let owner = entry.owner_dir();
+        let same = |m: &LockEntry| m.name == entry.name && m.owner_dir() == owner;
+        if let Some(existing) = self.modules.iter_mut().find(|m| same(m)) {
             *existing = entry;
         } else {
             self.modules.push(entry);
         }
     }
 
-    /// Remove an entry by name; returns whether it was present.
-    pub fn remove(&mut self, name: &str) -> bool {
+    /// Remove the entry of `owner/name`; returns whether it was present.
+    pub fn remove(&mut self, owner: &str, name: &str) -> bool {
         let before = self.modules.len();
-        self.modules.retain(|m| m.name != name);
+        self.modules
+            .retain(|m| !(m.name == name && m.owner_dir() == owner));
         self.modules.len() != before
     }
 }

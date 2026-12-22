@@ -3,9 +3,10 @@
 //! Modules come from the **Limen website**, by name (`sysinfo`,
 //! `sysinfo@1.2.0`), or from a local path. The [`Registry`] fetches one, reads
 //! its `limen.toml`, recursively resolves its `[dependencies]`, installs
-//! everything into Limen's `modules/` — a directory a version,
-//! `modules/<name>/<version>/`, or `modules/<name>/` itself for a copy of a
-//! local path — records a content digest, and writes a [`Lockfile`]. What
+//! everything into Limen's `modules/` — by owner, name and version,
+//! `modules/barracuda/<name>/<version>/`, or `modules/local/<name>/` for a
+//! copy of a local path — records a content digest, and writes a
+//! [`Lockfile`]. What
 //! Limen 0.36.0 left there, one directory a module, is moved to that layout
 //! the first time this Limen starts (`migrate.rs`).
 //!
@@ -40,12 +41,12 @@ pub mod website;
 pub use cache::set_cache_dir as set_registry_cache_dir;
 pub use listing::{RemoteModule, list_modules, remembered_modules};
 pub use lockfile::{
-    FORMAT as LOCKFILE_FORMAT, Installed, LockEntry, LockOwner, Lockfile, busy_path, hold,
-    same_owner, set_lock_wait,
+    FORMAT as LOCKFILE_FORMAT, GITHUB_DIR, Installed, LOCAL_DIR, LockEntry, LockOwner, Lockfile,
+    TEAM_DIR, busy_path, hold, same_owner, set_lock_wait,
 };
 pub use migrate::{
-    Migration, Moved, STAGING, migrate, migrate_as, pending as migration_pending, plain_name,
-    prepare, run_by_another, version_dir,
+    Loadable, Migration, Moved, STAGING, left_in_place, loadable, migrate, migrate_as, module_home,
+    pending as migration_pending, plain_name, prepare, run_by_another, version_dir,
 };
 pub use registry::Standing;
 pub use registry::{InstallReport, Registry, VerifyItem, VerifyStatus, set_update_modules_dir};

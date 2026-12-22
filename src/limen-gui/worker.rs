@@ -357,6 +357,31 @@ fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sende
     }
 }
 
+/// The lockfile's entries that are the modules that run, by full name: the
+/// one a loaded module's files are those of — or, for a name that nothing
+/// is loaded under, the one that would be.
+fn running(lock: &Lockfile, registry: &Registry, engine: &Engine) -> Vec<String> {
+    let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
+    {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    lock.modules
+        .iter()
+        .filter(
+            |e| match engine.modules().iter().find(|m| m.name == e.name) {
+                Some(loaded) => registry
+                    .dir_of(e)
+                    .is_some_and(|dir| same(&dir, &loaded.cwd)),
+                None => lock
+                    .entry(&e.name)
+                    .is_some_and(|first| first.full_name() == e.full_name()),
+            },
+        )
+        .map(|e| e.full_name())
+        .collect()
+}
+
 /// Snapshot the installed modules and read the lockfile to mark which came from
 /// a git install (vs. manually placed).
 fn snapshot(engine: &Engine) -> ModuleSnapshot {
@@ -364,8 +389,13 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
     let mut git_meta = std::collections::HashMap::new();
     let mut standing = HashMap::new();
     let mut update_refs = Vec::new();
-    if let Ok(lock) = Lockfile::load(&paths::home().join("limen.lock")) {
+    if let Ok(mut lock) = Lockfile::load(&paths::home().join("limen.lock")) {
         let registry = Registry::new(paths::home());
+        // Of several modules with one name one runs, and what is said of a
+        // module is said of that one: the user's own copy is not "official"
+        // for standing where the team's module is installed too.
+        let runs = running(&lock, &registry, engine);
+        lock.modules.retain(|e| runs.contains(&e.full_name()));
         for e in &lock.modules {
             standing.insert(e.name.clone(), (registry.standing(e), e.origin()));
         }
@@ -542,12 +572,19 @@ fn install_optional(
 fn prepare_modules(evt_tx: &Sender<Event>) {
     use limen_registry::Migration;
     match limen_registry::prepare(&paths::home()) {
-        Ok(Migration::NotNeeded) => {}
+        Ok(Migration::NotNeeded) => which_runs(evt_tx),
         Ok(outcome) => {
+            which_runs(evt_tx);
             for line in outcome.lines() {
                 let _ = evt_tx.send(Event::Log(format!("[modules] {line}")));
             }
-            if !matches!(&outcome, Migration::Done(moved) if moved.left.is_empty()) {
+            // A window for what the user has to know once. One of their own
+            // that stays where it is, said again at every start, is a line
+            // in the log.
+            let quiet = |moved: &limen_registry::Moved| {
+                moved.left.is_empty() || (moved.moved.is_empty() && moved.adopted.is_empty())
+            };
+            if !matches!(&outcome, Migration::Done(moved) if quiet(moved)) {
                 let _ = evt_tx.send(Event::Migration(Ok(outcome)));
             }
         }
@@ -559,6 +596,14 @@ fn prepare_modules(evt_tx: &Sender<Event>) {
                 let _ = evt_tx.send(Event::Migration(Err(format!("{e:#}"))));
             }
         }
+    }
+}
+
+/// Say which module runs where there are two of one name: the user's own
+/// copy, in place of the installed one.
+fn which_runs(evt_tx: &Sender<Event>) {
+    for note in limen_registry::loadable(&paths::home()).notes {
+        let _ = evt_tx.send(Event::Log(format!("[modules] {note}")));
     }
 }
 

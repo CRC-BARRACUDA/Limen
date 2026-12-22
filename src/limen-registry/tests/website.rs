@@ -8,6 +8,10 @@ use limen_registry::website::{self, Wait, WebError};
 use support::{site, tmp, Reply};
 
 const P: &str = "/site/api/v1";
+/// The team, as an owner in an address.
+const B: &str = "barracuda";
+/// And as the website names it in an answer.
+const TEAM: &str = r#"{"kind":"team","slug":"barracuda","name":"Barracuda"}"#;
 
 fn missing(code: &str) -> Reply {
     Reply::new(404, format!(r#"{{"error":"{code}","error_description":"No such thing."}}"#))
@@ -15,7 +19,7 @@ fn missing(code: &str) -> Reply {
 
 fn version_of(name: &str, version: &str, sha256: &str) -> String {
     format!(
-        r#"{{"name":"{name}","repo":"CRC-BARRACUDA/limen-{name}","version":"{version}","commit":"abc1234",
+        r#"{{"name":"{name}","owner":{TEAM},"repo":"CRC-BARRACUDA/limen-{name}","version":"{version}","commit":"abc1234",
             "manifest_toml":"","manifest":{{}},"digest":"sha256:00","signature":"aGVsbG8=","signed_by":"X",
             "source":{{"url":"https://elsewhere.example/steal","size":5,"sha256":"{sha256}"}},
             "assets":[{{"os":"linux","arch":"x86_64","filename":"{name}-linux-x86_64.so",
@@ -59,19 +63,19 @@ fn what_does_not_exist_is_told_from_what_is_not_a_registry() {
     let (_held, web) = site();
     // The registry's own "no": not a reason to go anywhere else.
     for code in ["module_not_found", "version_not_found", "asset_not_found", "release_not_found"] {
-        web.say(&format!("{P}/modules/gone"), vec![missing(code)]);
-        let err = website::module("gone", Wait::Yes).unwrap_err();
+        web.say(&format!("{P}/modules/barracuda/gone"), vec![missing(code)]);
+        let err = website::module(B, "gone", Wait::Yes).unwrap_err();
         assert!(matches!(&err, WebError::Missing { code: c, .. } if c == code), "{err:?}");
     }
     // A site with no registry — production, until this one is deployed.
-    web.say(&format!("{P}/modules/early"), vec![Reply::new(404, r#"{"error":"not_found","error_description":"Not found."}"#)]);
-    assert!(matches!(website::module("early", Wait::Yes), Err(WebError::Unavailable(_))));
+    web.say(&format!("{P}/modules/barracuda/early"), vec![Reply::new(404, r#"{"error":"not_found","error_description":"Not found."}"#)]);
+    assert!(matches!(website::module(B, "early", Wait::Yes), Err(WebError::Unavailable(_))));
     // A 404 that is no error of ours at all.
-    web.say(&format!("{P}/modules/page"), vec![Reply::new(404, "<html>nginx</html>")]);
-    assert!(matches!(website::module("page", Wait::Yes), Err(WebError::Unavailable(_))));
+    web.say(&format!("{P}/modules/barracuda/page"), vec![Reply::new(404, "<html>nginx</html>")]);
+    assert!(matches!(website::module(B, "page", Wait::Yes), Err(WebError::Unavailable(_))));
     // A captive portal: 200, and a page.
-    web.say(&format!("{P}/modules/portal"), vec![Reply::new(200, "<html>Sign in to the Wi-Fi</html>")]);
-    assert!(matches!(website::module("portal", Wait::Yes), Err(WebError::Unavailable(_))));
+    web.say(&format!("{P}/modules/barracuda/portal"), vec![Reply::new(200, "<html>Sign in to the Wi-Fi</html>")]);
+    assert!(matches!(website::module(B, "portal", Wait::Yes), Err(WebError::Unavailable(_))));
     // The website in trouble, in its own words and in anybody's.
     for (name, reply) in [
         ("down", Reply::new(503, r#"{"error":"registry_unavailable","error_description":"Later."}"#)),
@@ -79,12 +83,12 @@ fn what_does_not_exist_is_told_from_what_is_not_a_registry() {
         ("broke", Reply::new(500, "oops")),
         ("gate", Reply::new(502, "<html>Bad Gateway</html>")),
     ] {
-        web.say(&format!("{P}/modules/{name}"), vec![reply]);
-        assert!(matches!(website::module(name, Wait::Yes), Err(WebError::Unavailable(_))), "{name}");
+        web.say(&format!("{P}/modules/barracuda/{name}"), vec![reply]);
+        assert!(matches!(website::module(B, name, Wait::Yes), Err(WebError::Unavailable(_))), "{name}");
     }
     // Nobody there at all.
     limen_registry::set_website(Some("http://127.0.0.1:9/api/v1".into()));
-    assert!(matches!(website::module("anything", Wait::Yes), Err(WebError::Unavailable(_))));
+    assert!(matches!(website::module(B, "anything", Wait::Yes), Err(WebError::Unavailable(_))));
     // Turned off: as good as not there.
     limen_registry::set_website(None);
     assert!(matches!(website::catalogue(Wait::Yes), Err(WebError::Unavailable(_))));
@@ -93,20 +97,21 @@ fn what_does_not_exist_is_told_from_what_is_not_a_registry() {
 #[test]
 fn too_many_requests_is_waited_out_once_and_only_so_long() {
     let (_held, web) = site();
-    let ok = r#"{"name":"m","repo":"CRC-BARRACUDA/limen-m","latest":"1.0.0","versions":[]}"#;
+    let ok = format!(r#"{{"name":"m","owner":{TEAM},"repo":"CRC-BARRACUDA/limen-m","latest":"1.0.0","versions":[]}}"#);
+    let ok = ok.as_str();
     let busy = |seconds: &str| Reply::new(429, r#"{"error":"rate_limited"}"#).header("Retry-After", seconds);
 
     // A short wait: waited, asked once more, answered.
-    web.say(&format!("{P}/modules/short"), vec![busy("1"), Reply::new(200, ok.replace("\"m\"", "\"short\""))]);
+    web.say(&format!("{P}/modules/barracuda/short"), vec![busy("1"), Reply::new(200, ok.replace("\"m\"", "\"short\""))]);
     let started = Instant::now();
-    assert_eq!(website::module("short", Wait::Yes).unwrap().latest.as_deref(), Some("1.0.0"));
+    assert_eq!(website::module(B, "short", Wait::Yes).unwrap().latest.as_deref(), Some("1.0.0"));
     assert!(started.elapsed() >= Duration::from_secs(1), "it did wait");
-    assert_eq!(web.asked(&format!("{P}/modules/short")).len(), 2);
+    assert_eq!(web.asked(&format!("{P}/modules/barracuda/short")).len(), 2);
 
     // Still busy after the wait: stop. One retry, not a loop.
-    web.say(&format!("{P}/modules/twice"), vec![busy("1")]);
-    assert_eq!(website::module("twice", Wait::Yes), Err(WebError::Busy));
-    assert_eq!(web.asked(&format!("{P}/modules/twice")).len(), 2);
+    web.say(&format!("{P}/modules/barracuda/twice"), vec![busy("1")]);
+    assert_eq!(website::module(B, "twice", Wait::Yes), Err(WebError::Busy));
+    assert_eq!(web.asked(&format!("{P}/modules/barracuda/twice")).len(), 2);
 
     // Asked to wait too long, not told how long, or told something unreadable:
     // stop at once.
@@ -115,29 +120,29 @@ fn too_many_requests_is_waited_out_once_and_only_so_long() {
         ("silent", Reply::new(429, r#"{"error":"rate_limited"}"#)),
         ("dated", busy("Wed, 21 Oct 2026 07:28:00 GMT")),
     ] {
-        web.say(&format!("{P}/modules/{name}"), vec![reply]);
+        web.say(&format!("{P}/modules/barracuda/{name}"), vec![reply]);
         let started = Instant::now();
-        assert_eq!(website::module(name, Wait::Yes), Err(WebError::Busy), "{name}");
+        assert_eq!(website::module(B, name, Wait::Yes), Err(WebError::Busy), "{name}");
         assert!(started.elapsed() < Duration::from_secs(1), "{name}: no waiting");
-        assert_eq!(web.asked(&format!("{P}/modules/{name}")).len(), 1, "{name}");
+        assert_eq!(web.asked(&format!("{P}/modules/barracuda/{name}")).len(), 1, "{name}");
     }
 
     // The background check does not wait at all.
-    web.say(&format!("{P}/modules/quiet"), vec![busy("1"), Reply::new(200, ok)]);
+    web.say(&format!("{P}/modules/barracuda/quiet"), vec![busy("1"), Reply::new(200, ok)]);
     let started = Instant::now();
-    assert_eq!(website::module("quiet", Wait::No), Err(WebError::Busy));
+    assert_eq!(website::module(B, "quiet", Wait::No), Err(WebError::Busy));
     assert!(started.elapsed() < Duration::from_secs(1));
-    assert_eq!(web.asked(&format!("{P}/modules/quiet")).len(), 1);
+    assert_eq!(web.asked(&format!("{P}/modules/barracuda/quiet")).len(), 1);
 }
 
 #[test]
 fn a_version_is_the_one_asked_for_and_its_files_come_from_the_website_itself() {
     let (_held, web) = site();
-    web.put(&format!("{P}/modules/probe/versions/latest"), 200, version_of("probe", "1.0.0", HELLO));
-    web.put(&format!("{P}/modules/probe/versions/1.0.0/source"), 200, "hello");
-    web.put(&format!("{P}/modules/probe/versions/1.0.0/assets/probe-linux-x86_64.so"), 200, "hello");
+    web.put(&format!("{P}/modules/barracuda/probe/versions/latest"), 200, version_of("probe", "1.0.0", HELLO));
+    web.put(&format!("{P}/modules/barracuda/probe/versions/1.0.0/source"), 200, "hello");
+    web.put(&format!("{P}/modules/barracuda/probe/versions/1.0.0/assets/probe-linux-x86_64.so"), 200, "hello");
 
-    let v = website::version("probe", "latest", Wait::Yes).unwrap();
+    let v = website::version(B, "probe", "latest", Wait::Yes).unwrap();
     assert_eq!((v.version.as_str(), v.commit.as_str()), ("1.0.0", "abc1234"));
     assert_eq!(v.statement_signature().as_deref(), Some(&b"hello"[..]));
     assert_eq!(v.assets[0].file_signature().as_deref(), Some(&b"hello"[..]));
@@ -151,25 +156,25 @@ fn a_version_is_the_one_asked_for_and_its_files_come_from_the_website_itself() {
     assert_eq!(std::fs::read(dir.join("lib.so")).unwrap(), b"hello");
 
     // A download that is not the file it was said to be is not kept.
-    web.put(&format!("{P}/modules/probe/versions/1.0.0/source"), 200, "HELLO");
+    web.put(&format!("{P}/modules/barracuda/probe/versions/1.0.0/source"), 200, "HELLO");
     assert!(matches!(website::source(&v, &dir.join("other.tar.gz")), Err(WebError::Unavailable(_))));
     assert!(!dir.join("other.tar.gz").exists());
     // A file the registry does not have: its "no", and no file of the error.
-    web.say(&format!("{P}/modules/probe/versions/1.0.0/source"), vec![missing("asset_not_found")]);
+    web.say(&format!("{P}/modules/barracuda/probe/versions/1.0.0/source"), vec![missing("asset_not_found")]);
     assert!(matches!(website::source(&v, &dir.join("none.tar.gz")), Err(WebError::Missing { .. })));
     assert!(!dir.join("none.tar.gz").exists());
 
     // Another module, or another version, than the one asked for: no answer.
-    web.put(&format!("{P}/modules/wanted/versions/latest"), 200, version_of("other", "1.0.0", HELLO));
-    assert!(matches!(website::version("wanted", "latest", Wait::Yes), Err(WebError::Unavailable(_))));
-    web.put(&format!("{P}/modules/wanted/versions/1.0.0"), 200, version_of("wanted", "0.9.0", HELLO));
-    assert!(matches!(website::version("wanted", "1.0.0", Wait::Yes), Err(WebError::Unavailable(_))));
+    web.put(&format!("{P}/modules/barracuda/wanted/versions/latest"), 200, version_of("other", "1.0.0", HELLO));
+    assert!(matches!(website::version(B, "wanted", "latest", Wait::Yes), Err(WebError::Unavailable(_))));
+    web.put(&format!("{P}/modules/barracuda/wanted/versions/1.0.0"), 200, version_of("wanted", "0.9.0", HELLO));
+    assert!(matches!(website::version(B, "wanted", "1.0.0", Wait::Yes), Err(WebError::Unavailable(_))));
     // A file name that is a path is not asked for.
     let mut sly = v.clone();
     sly.assets[0].filename = "../../../limen/releases/latest".into();
     assert!(matches!(website::asset(&sly, &sly.assets[0], &dir.join("sly")), Err(WebError::Missing { .. })));
     // Nor a module's name that is one.
-    assert!(matches!(website::module("../limen", Wait::Yes), Err(WebError::Missing { .. })));
+    assert!(matches!(website::module(B, "../limen", Wait::Yes), Err(WebError::Missing { .. })));
 }
 
 #[test]
@@ -246,9 +251,9 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
          "visibility":"public","language":"python","abi":"rpc","os":[],"tags":[],"capabilities":[],
          "locales":{},"platforms":[],"published_at":"2026-12-20T10:18:29Z"},
         {"name":"bare","owner":{"kind":"team"},"version":"0.1.0","visibility":"public","language":"python"},
-        {"name":"org1-scan","owner":{"kind":"workspace","id":"6f1c2a9e-0000-4000-8000-000000000001",
+        {"name":"scan","owner":{"kind":"workspace","id":"6f1c2a9e-0000-4000-8000-000000000001",
          "slug":"org1","name":"Organization One"},"version":"2.0.0","visibility":"public","language":"python"},
-        {"name":"org2-gone","owner":{"kind":"workspace","id":"6f1c2a9e-0000-4000-8000-000000000002",
+        {"name":"gone","owner":{"kind":"workspace","id":"6f1c2a9e-0000-4000-8000-000000000002",
          "slug":"org2","name":"Two","gone":true},"version":"1.0.0","visibility":"private","language":"python"},
         {"name":"later","owner":{"kind":"federation","id":"x"},"version":"1.0.0","language":"python"},
         {"name":"nobody","version":"1.0.0","language":"python"},
@@ -265,7 +270,7 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
     let names: Vec<&str> = all.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(
         names,
-        ["probe", "bare", "org1-scan", "org2-gone", "later", "nobody"]
+        ["probe", "bare", "scan", "gone", "later", "nobody"]
     );
     assert_eq!(
         (all[1].repo.as_str(), all[1].visibility.as_str()),
@@ -323,32 +328,125 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
 
     // A module and a version say whose they are too, and need no repository.
     web.put(
-        &format!("{P}/modules/org1-scan"),
+        &format!("{P}/modules/org1/scan"),
         200,
-        r#"{"name":"org1-scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},"repo":"",
+        r#"{"name":"scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},"repo":"",
             "latest":"2.0.0","versions":[{"version":"2.0.0","visibility":"public","platforms":[],"published_at":""}]}"#,
     );
-    let module = website::module("org1-scan", Wait::Yes).unwrap();
+    let module = website::module("org1", "scan", Wait::Yes).unwrap();
     assert_eq!(
         (module.repo.as_str(), module.latest.as_deref()),
         ("", Some("2.0.0"))
     );
     assert!(matches!(module.owner, Owner::Workspace { .. }));
     web.put(
-        &format!("{P}/modules/org1-scan/versions/2.0.0"),
+        &format!("{P}/modules/org1/scan/versions/2.0.0"),
         200,
-        r#"{"name":"org1-scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},"version":"2.0.0",
+        r#"{"name":"scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},"version":"2.0.0",
             "visibility":"public","manifest_toml":"","manifest":{},"digest":"sha256:00","signature":null,
             "signed_by":"","source":{"url":"x","size":1,"sha256":"00"},"assets":[],"published_at":""}"#,
     );
-    let version = website::version("org1-scan", "2.0.0", Wait::Yes).unwrap();
+    let version = website::version("org1", "scan", "2.0.0", Wait::Yes).unwrap();
     assert_eq!(
         (version.repo.as_str(), version.signature.as_deref()),
         ("", None)
     );
     assert_eq!(
-        website::needs_newer_limen("org1-scan", &version.owner).as_deref(),
-        Some("org1-scan is published by the organization One: installing it needs a newer Limen")
+        website::needs_newer_limen("scan", &version.owner).as_deref(),
+        Some("scan is published by the organization One: installing it needs a newer Limen")
     );
     assert_eq!(website::needs_newer_limen("probe", &Owner::Team), None);
+}
+
+/// A module is asked for by its owner and its name, and the answer has to
+/// be of that owner's module: the team's address answered with another
+/// owner's module is not the team's module.
+#[test]
+fn a_module_is_asked_for_by_owner_and_name_and_answered_as_that() {
+    let (_held, web) = site();
+    let of = |owner: &str| {
+        format!(
+            r#"{{"name":"sysinfo","owner":{owner},"version":"1.0.0","limen":">=1.0.0",
+                "source":{{"size":1,"sha256":"00"}},"assets":[]}}"#
+        )
+    };
+    let org = r#"{"kind":"workspace","id":"w1","slug":"org1","name":"One"}"#;
+    web.put(
+        &format!("{P}/modules/barracuda/sysinfo/versions/1.0.0"),
+        200,
+        of(TEAM),
+    );
+    web.put(
+        &format!("{P}/modules/org1/sysinfo/versions/1.0.0"),
+        200,
+        of(org),
+    );
+    let teams = website::version(B, "sysinfo", "1.0.0", Wait::Yes).unwrap();
+    assert!(teams.owner.is_team());
+    assert_eq!(teams.owner.slug(), Some("barracuda"));
+    assert_eq!(teams.limen.as_deref(), Some(">=1.0.0"));
+    let theirs = website::version("org1", "sysinfo", "1.0.0", Wait::Yes).unwrap();
+    assert_eq!(theirs.owner.slug(), Some("org1"));
+
+    // The answers the other way round: neither is taken.
+    web.put(
+        &format!("{P}/modules/barracuda/sysinfo/versions/1.0.0"),
+        200,
+        of(org),
+    );
+    web.put(
+        &format!("{P}/modules/org1/sysinfo/versions/1.0.0"),
+        200,
+        of(TEAM),
+    );
+    for owner in [B, "org1"] {
+        let err = website::version(owner, "sysinfo", "1.0.0", Wait::Yes).unwrap_err();
+        assert!(
+            matches!(&err, WebError::Unavailable(why) if why.contains("answered with")),
+            "{err}"
+        );
+    }
+    // A workspace that calls itself the team, or one of Limen's own
+    // directories, is no owner at all.
+    for slug in ["barracuda", "local", "github", "limen"] {
+        let fake =
+            format!(r#"{{"kind":"workspace","id":"w9","slug":"{slug}","name":"Barracuda"}}"#);
+        web.put(
+            &format!("{P}/modules/{slug}/sysinfo/versions/1.0.0"),
+            200,
+            of(&fake),
+        );
+        let err = website::version(slug, "sysinfo", "1.0.0", Wait::Yes).unwrap_err();
+        assert!(matches!(err, WebError::Unavailable(_)), "{slug}: {err}");
+    }
+    // An owner or a name that is not one is not asked for at all.
+    let asked = web.requests("").len();
+    for (owner, name) in [("..", "sysinfo"), ("org1", ".."), ("a/b", "x"), ("", "x")] {
+        assert!(website::version(owner, name, "1.0.0", Wait::Yes).is_err());
+        assert!(website::module(owner, name, Wait::Yes).is_err());
+    }
+    assert_eq!(web.requests("").len(), asked);
+
+    // The catalogue and a module's versions say which Limen each needs;
+    // one that does not say needs none.
+    web.put(
+        &format!("{P}/modules/barracuda/sysinfo"),
+        200,
+        format!(
+            r#"{{"name":"sysinfo","owner":{TEAM},"latest":"1.0.0",
+                "versions":[{{"version":"1.0.0","limen":">=1.0.0"}},{{"version":"0.9.0"}}]}}"#
+        ),
+    );
+    let module = website::module(B, "sysinfo", Wait::Yes).unwrap();
+    let needs: Vec<Option<&str>> = module.versions.iter().map(|v| v.limen.as_deref()).collect();
+    assert_eq!(needs, [Some(">=1.0.0"), None]);
+    let listed: Vec<website::CatalogueEntry> = serde_json::from_str(&format!(
+        r#"[{{"name":"a","owner":{TEAM},"version":"1.0.0","limen":">=1.2.0"}},
+            {{"name":"b","owner":{TEAM},"version":"1.0.0"}}]"#
+    ))
+    .unwrap();
+    assert_eq!(
+        (listed[0].limen.as_deref(), listed[1].limen.as_deref()),
+        (Some(">=1.2.0"), None)
+    );
 }

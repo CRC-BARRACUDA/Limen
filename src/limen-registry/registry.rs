@@ -9,8 +9,10 @@ use std::sync::Mutex;
 use anyhow::{bail, Context, Result};
 use limen_proto::{Abi, Language, Manifest};
 
-use crate::lockfile::{GIT, Installed, LockEntry, LockOwner, Lockfile, PATH, WEBSITE, hold};
-use crate::migrate::{plain_name, version_dir};
+use crate::lockfile::{
+    GIT, Installed, LOCAL_DIR, LockEntry, LockOwner, Lockfile, PATH, TEAM_DIR, WEBSITE, hold,
+};
+use crate::migrate::{module_home, not_to_move, plain_name, version_dir};
 use crate::source::SourceSpec;
 use crate::util::{copy_tree, digest_dir};
 
@@ -176,6 +178,16 @@ impl Resolved {
         }
     }
 
+    /// Whose directory in `modules/` it goes to — what
+    /// [`LockEntry::owner_dir`] will say of its entry.
+    fn owner_dir(&self) -> String {
+        match &self.owner {
+            None => LOCAL_DIR.to_string(),
+            Some(LockOwner::Workspace { slug, .. }) if !slug.is_empty() => slug.clone(),
+            Some(_) => TEAM_DIR.to_string(),
+        }
+    }
+
     /// Where it comes from, to be shown.
     fn origin(&self) -> String {
         match self.kind() {
@@ -248,6 +260,25 @@ impl Registry {
         if let Some((name, version)) = crate::source::catalogue_name(reference) {
             return self.add_by_name(name, version);
         }
+        // `a/b` is a full name — an owner and a name on the website, never
+        // a repository. `barracuda/sysinfo` is the team's `sysinfo`. Any
+        // other owner's module is not installed by this Limen, and that is
+        // what is said: not "no such module", and nobody is asked. What
+        // names the team's organization on GitHub, as an older Limen took
+        // it, is a repository: refused below, with what to do instead.
+        if let Some((owner, name, version)) = crate::source::full_name(reference) {
+            if owner == TEAM_DIR {
+                return self.add_by_name(name, version);
+            }
+            if crate::website::RESERVED_OWNERS.contains(&owner) {
+                bail!(
+                    "{owner}/{name} is not a module to install: `{owner}` is no publisher's name"
+                );
+            }
+            if !owner.eq_ignore_ascii_case(crate::release::TEAM_ORG) {
+                bail!("{}", crate::source::no_other_publishers(owner, name));
+            }
+        }
         let root = match SourceSpec::parse_ref(reference) {
             Ok(root) => root,
             Err(e) => {
@@ -294,7 +325,7 @@ impl Registry {
     pub fn add_by_name(&self, name: &str, version: Option<&str>) -> Result<InstallReport> {
         use crate::website::{self, Wait, WebError};
         let asked = version.unwrap_or("latest");
-        let found = match website::version(name, asked, Wait::Yes) {
+        let found = match website::version(website::TEAM_SLUG, name, asked, Wait::Yes) {
             Ok(found) => found,
             Err(WebError::Missing { code, .. })
                 if code == "version_not_found" && version.is_some() =>
@@ -456,7 +487,7 @@ impl Registry {
         Ok(())
     }
 
-    /// The directories under `modules/<name>/` that hold a version of
+    /// The directories under `modules/<owner>/<name>/` that hold a version of
     /// `entry` the lockfile does not have. Nothing else in there is named:
     /// only what is a module's directory by its `limen.toml`.
     ///
@@ -465,13 +496,11 @@ impl Registry {
     /// hand, without its directories — is no ground to delete by: what is
     /// there may be the only copy of the module.
     fn other_versions(&self, entry: &LockEntry) -> Vec<PathBuf> {
-        if !plain_name(&entry.name) {
+        // The user's own is one directory, and is never cleared.
+        if !plain_name(&entry.name) || !plain_name(&entry.owner_dir()) || entry.source == PATH {
             return Vec::new();
         }
-        let home = self.modules_dir().join(&entry.name);
-        if entry.source == PATH || home.join("limen.toml").is_file() {
-            return Vec::new();
-        }
+        let home = module_home(&self.modules_dir(), entry);
         let runs = entry.active.as_deref().filter(|v| plain_name(v));
         if !runs.is_some_and(|v| home.join(v).join("limen.toml").is_file()) {
             return Vec::new();
@@ -556,13 +585,19 @@ impl Registry {
         Ok(items)
     }
 
-    /// Remove an installed module: delete its files — every version — and
-    /// drop it from the lock.
+    /// Remove a module: delete its files — every version — and drop it from
+    /// the lock. `name` is a full name (`barracuda/sysinfo`,
+    /// `local/hello`) or a name alone, which is the one module of that name;
+    /// with several of them nothing is removed, and they are named.
     pub fn remove(&self, name: &str) -> Result<bool> {
+        let (owner, plain) = match name.split_once('/') {
+            Some((owner, plain)) => (Some(owner), plain),
+            None => (None, name),
+        };
         // The name becomes a directory to delete, whole. Only a module's
         // name does: `..` here was Limen's whole folder, an empty name all
         // the modules, a path any directory at all.
-        if !plain_name(name) {
+        if !plain_name(plain) || owner.is_some_and(|owner| !plain_name(owner)) {
             bail!(
                 "{name:?} is not a module's name: nothing was removed{}",
                 if crate::lockfile::one_component(name) {
@@ -573,18 +608,76 @@ impl Registry {
             );
         }
         let (_held, mut lock) = self.lock_to_change()?;
-        let existed = lock.remove(name);
-        // One put into the folder by hand has no entry, and goes too.
-        let dir = self.modules_dir().join(name);
-        let there = dir.symlink_metadata().is_ok();
-        if there {
-            std::fs::remove_dir_all(&dir)
-                .with_context(|| format!("removing {}", dir.display()))?;
+        let modules = self.modules_dir();
+        // Whose modules of that name there are: on record, and the user's
+        // own that is in `local/` without being.
+        let mut found: Vec<String> = lock.named(plain).map(|m| m.owner_dir()).collect();
+        if !found.iter().any(|owner| owner == LOCAL_DIR)
+            && modules
+                .join(LOCAL_DIR)
+                .join(plain)
+                .symlink_metadata()
+                .is_ok()
+        {
+            found.push(LOCAL_DIR.to_string());
         }
-        if existed {
+        let which = match owner {
+            Some(owner) => found.iter().find(|of| *of == owner).cloned(),
+            None if found.len() > 1 => {
+                found.sort();
+                let all: Vec<String> = found.iter().map(|of| format!("{of}/{plain}")).collect();
+                bail!(
+                    "there are {} modules called {plain}: {}. Say which, by its full name; nothing was removed",
+                    all.len(),
+                    all.join(", ")
+                );
+            }
+            None => found.first().cloned(),
+        };
+        let Some(which) = which else {
+            // One put directly into `modules/` by hand, and left there, has
+            // no entry and goes too. Only what is a module, or a link to
+            // one: never the directory of an owner's modules.
+            let flat = modules.join(plain);
+            let by_hand = owner.is_none()
+                && (flat.join("limen.toml").is_file()
+                    || flat
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.file_type().is_symlink()));
+            if by_hand {
+                std::fs::remove_dir_all(&flat)
+                    .with_context(|| format!("removing {}", flat.display()))?;
+            }
+            return Ok(by_hand);
+        };
+        // Its directory, and — one that was never moved — where an older
+        // Limen left it.
+        let home = modules.join(&which).join(plain);
+        let mut dirs = vec![home.clone()];
+        let entry = lock.exact(&which, plain).cloned();
+        if let Some(entry) = &entry {
+            for installed in &entry.installed {
+                let dir = version_dir(&modules, entry, &installed.version);
+                if !dir.starts_with(&home) && !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        let mut there = false;
+        for dir in dirs {
+            if dir.symlink_metadata().is_ok() {
+                std::fs::remove_dir_all(&dir)
+                    .with_context(|| format!("removing {}", dir.display()))?;
+                there = true;
+            }
+        }
+        // What that emptied: gone if it is empty, and only then.
+        let _ = std::fs::remove_dir(modules.join(plain));
+        let _ = std::fs::remove_dir(modules.join(&which));
+        if lock.remove(&which, plain) {
             lock.save(&self.lock_path())?;
         }
-        Ok(existed || there)
+        Ok(entry.is_some() || there)
     }
 
     /// Which version an install of `spec` takes when the caller has not
@@ -638,11 +731,11 @@ impl Registry {
         )))
     }
 
-    /// Bring locked modules (all, or just `name`) to their latest release, or
-    /// re-read an edited local path. A module with nothing newer released is
-    /// left as it is, and said so in the report's notes — and so is one an
-    /// older Limen installed from a repository, which is not updated any
-    /// more.
+    /// Bring locked modules (all, or just `name` — a name or a full name) to
+    /// their latest release. A module with nothing newer released is left as
+    /// it is, and said so in the report's notes — and so is one an older
+    /// Limen installed from a repository, which is not updated any more, and
+    /// the user's own in `local/`, which is theirs to change.
     pub fn update(&self, name: Option<&str>) -> Result<InstallReport> {
         let mut lock = Lockfile::load(&self.lock_path())?;
         // Before anything is asked of anybody.
@@ -661,7 +754,7 @@ impl Registry {
         let targets: Vec<&LockEntry> = lock
             .modules
             .iter()
-            .filter(|m| name.is_none_or(|n| n == m.name))
+            .filter(|m| name.is_none_or(|n| n == m.name || n == m.full_name()))
             .collect();
         if targets.is_empty() {
             bail!("nothing to update{}", name.map(|n| format!(" (no module {n})")).unwrap_or_default());
@@ -671,6 +764,14 @@ impl Registry {
         for entry in targets {
             // In dev mode a `--update-modules-dir` override installs from a
             // local copy instead.
+            if entry.source == PATH {
+                report.notes.push(format!(
+                    "{}: your own module; it is not updated. To copy {} again: limen-cli add",
+                    entry.full_name(),
+                    entry.path
+                ));
+                continue;
+            }
             let (spec, pin) = match (update_modules_dir(), SourceSpec::from_lock_latest(entry)) {
                 (Some(dir), _) => (
                     SourceSpec::Path {
@@ -732,9 +833,12 @@ impl Registry {
         };
         // Before anything is put in place: is each name free, or held by this
         // same module? One that another's module holds stops it all — the
-        // root and its dependencies are in this one set. A local path is the
-        // developer's own copy and may take the place of any; it is only
-        // said what it took the place of.
+        // root and its dependencies are in this one set. Until a module's
+        // secrets, approvals and data are kept by its full name, two
+        // installed modules of one name would share them: refused. The
+        // user's own copy in `local/` is the exception: it stands beside
+        // the installed one, and is the one that runs.
+        let modules = self.modules_dir();
         let mut replaced = Vec::new();
         for (name, r) in &resolved {
             // The name is a directory's name, made and deleted by it — the
@@ -746,52 +850,77 @@ impl Registry {
                      directory can have here (letters, digits, '.', '-', '_', '+')"
                 );
             }
+            let local = r.kind() == PATH;
             // The version is a directory's name from here on.
-            if r.kind() != PATH && !plain_name(&r.version) {
+            if !local && !plain_name(&r.version) {
                 cleanup(&resolved);
                 bail!(
                     "{name} says its version is {:?}, which cannot be a directory's name: not installed",
                     r.version
                 );
             }
-            let Some(held) = lock.entry(name) else {
-                continue;
-            };
-            let same = match (held.source.as_str(), r.kind()) {
-                (PATH, PATH) => true,
-                (PATH, _) => {
-                    replaced.push(format!(
-                        "{name}: replaced the local copy from {}",
-                        held.path
-                    ));
-                    true
+            let owner = r.owner_dir();
+            if !plain_name(&owner) || modules.join(&owner).join("limen.toml").is_file() {
+                cleanup(&resolved);
+                bail!(
+                    "{name} was not installed: {} is a module put there by hand, where the directory \
+                     of {owner}'s modules has to be. Move it away first",
+                    modules.join(&owner).display()
+                );
+            }
+            let mine = modules.join(LOCAL_DIR).join(name);
+            let installed: Vec<&LockEntry> =
+                lock.named(name).filter(|m| m.source != PATH).collect();
+            if local {
+                // The copy made last time, as it was made: replaced. One
+                // that was edited there since, or was put there by hand, is
+                // the user's work and is not written over.
+                let unchanged = match lock.exact(LOCAL_DIR, name) {
+                    Some(held) => digest_dir(&mine).is_ok_and(|now| now == held.digest()),
+                    None => false,
+                };
+                if mine.symlink_metadata().is_ok() && !unchanged {
+                    cleanup(&resolved);
+                    bail!(
+                        "{LOCAL_DIR}/{name} is there already, and is not the copy Limen made: it was \
+                         edited there, or put there by hand. Nothing was replaced. To replace it, \
+                         remove it first: limen-cli remove {LOCAL_DIR}/{name}"
+                    );
                 }
-                (_, PATH) => {
+                if let Some(held) = installed.first() {
                     replaced.push(format!(
-                        "{name}: this local copy replaced the one from {}",
+                        "{name}: this copy ({LOCAL_DIR}/{name}) runs in place of {} from {}",
+                        held.full_name(),
                         held.origin()
                     ));
-                    true
                 }
-                (WEBSITE, WEBSITE) => held.owner == r.owner,
-                // An older Limen's install of the team's module, and the
-                // website's module of that name: one module. Anybody else's
-                // repository under that name is another.
-                (GIT, WEBSITE) => {
-                    r.owner == Some(LockOwner::Team) && crate::release::is_team_repo(&held.repo)
-                }
-                // What is installed now is a path's or the website's: the
-                // rest is unreachable, and refused.
-                _ => false,
-            };
-            if !same {
-                let taken = crate::signing::NameTaken {
-                    name: name.clone(),
-                    installed: held.origin(),
-                    wanted: r.origin(),
+                continue;
+            }
+            for held in installed {
+                let same = match held.source.as_str() {
+                    WEBSITE => held.owner == r.owner,
+                    // An older Limen's install of the team's module, and the
+                    // website's module of that name: one module. Anybody
+                    // else's repository under that name is another.
+                    GIT => {
+                        r.owner == Some(LockOwner::Team) && crate::release::is_team_repo(&held.repo)
+                    }
+                    _ => false,
                 };
-                cleanup(&resolved);
-                return Err(taken.into());
+                if !same {
+                    let taken = crate::signing::NameTaken {
+                        name: name.clone(),
+                        installed: held.origin(),
+                        wanted: r.origin(),
+                    };
+                    cleanup(&resolved);
+                    return Err(taken.into());
+                }
+            }
+            if mine.join("limen.toml").is_file() {
+                replaced.push(format!(
+                    "{name}: installed; your own copy in {LOCAL_DIR}/{name} is the one that runs"
+                ));
             }
         }
 
@@ -817,25 +946,32 @@ impl Registry {
         std::fs::create_dir_all(self.modules_dir())
             .with_context(|| format!("creating {}", self.modules_dir().display()))?;
 
+        // What each took the place of, where an older Limen left it.
+        let mut leftovers = Vec::new();
         for (name, r) in &resolved {
-            // A local copy is the one directory `modules/<name>/`; anything
-            // else a directory of its version in there. What is fetched is
-            // whole and checked by now, and is renamed into place: a
-            // download that broke left nothing where a module is looked for.
-            let home = self.modules_dir().join(name);
+            // The user's own is the one directory `modules/local/<name>/`;
+            // anything else a directory of its version under its owner's.
+            // What is fetched is whole and checked by now, and is renamed
+            // into place: a download that broke left nothing where a module
+            // is looked for.
+            let owner = r.owner_dir();
+            let home = modules.join(&owner).join(name);
             let local = r.kind() == PATH;
             let dest = if local {
                 home.clone()
             } else {
                 home.join(&r.version)
             };
-            if local || home.join("limen.toml").is_file() {
-                // The one-level form goes, or comes: it cannot hold versions.
-                let _ = std::fs::remove_dir_all(&home);
-            } else {
-                // The same version again: over itself.
-                let _ = std::fs::remove_dir_all(&dest);
+            if let Some(held) = lock.exact(&owner, name) {
+                leftovers.extend(
+                    held.installed
+                        .iter()
+                        .map(|i| version_dir(&modules, held, &i.version))
+                        .filter(|dir| !dir.starts_with(&home)),
+                );
             }
+            // The same version again, or the copy made before: over itself.
+            let _ = std::fs::remove_dir_all(&dest);
             place(&r.tempdir, &dest)
                 .with_context(|| format!("installing {name} into {}", dest.display()))?;
             let (signed_by, fingerprint) = match &r.signature {
@@ -881,6 +1017,16 @@ impl Registry {
         for entry in &report.installed {
             for old in self.other_versions(entry) {
                 let _ = std::fs::remove_dir_all(old);
+            }
+        }
+        // And one still where an older Limen kept it — but for a link or a
+        // checkout, which is somebody's own work: that stays, and is theirs.
+        for old in leftovers {
+            if not_to_move(&old).is_none() {
+                let _ = std::fs::remove_dir_all(&old);
+                if let Some(parent) = old.parent().filter(|p| *p != modules) {
+                    let _ = std::fs::remove_dir(parent);
+                }
             }
         }
         cleanup(&resolved);
@@ -1027,9 +1173,10 @@ impl Registry {
     /// else to fetch it from.
     fn fetch_from_website(&self, name: &str, version: &str, dest: &Path) -> Result<FromWebsite> {
         use crate::website::{self, Wait};
-        let found = website::version(name, version, Wait::Yes).map_err(|no| {
-            anyhow::Error::from(no).context(format!("asking for {name} {version}"))
-        })?;
+        let found =
+            website::version(website::TEAM_SLUG, name, version, Wait::Yes).map_err(|no| {
+                anyhow::Error::from(no).context(format!("asking for {name} {version}"))
+            })?;
         if let Some(why) = website::needs_newer_limen(name, &found.owner) {
             bail!("{why}");
         }
@@ -1206,8 +1353,16 @@ mod tests {
 
         // Both modules installed.
         assert_eq!(report.installed.len(), 2);
-        assert!(reg.modules_dir().join("provider/limen.toml").is_file());
-        assert!(reg.modules_dir().join("consumer/limen.toml").is_file());
+        assert!(
+            reg.modules_dir()
+                .join("local/provider/limen.toml")
+                .is_file()
+        );
+        assert!(
+            reg.modules_dir()
+                .join("local/consumer/limen.toml")
+                .is_file()
+        );
 
         // Lockfile has both, with digests.
         let locked = reg.list().unwrap();
@@ -1219,7 +1374,7 @@ mod tests {
 
         // Remove one and confirm it's gone from disk and lock.
         assert!(reg.remove("provider").unwrap());
-        assert!(!reg.modules_dir().join("provider").exists());
+        assert!(!reg.modules_dir().join("local/provider").exists());
         assert_eq!(reg.list().unwrap().len(), 1);
 
         std::fs::remove_dir_all(&fixtures).ok();

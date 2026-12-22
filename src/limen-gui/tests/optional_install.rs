@@ -122,7 +122,7 @@ fn the_optional_module_is_installed_and_started_beside_what_is_running() {
     assert_eq!(error, None);
     assert!(restarted.is_empty(), "nothing that was running was restarted");
     assert!(loaded.contains(&"extra".to_string()), "it is running: {loaded:?}");
-    assert!(home.join("modules/extra/limen.toml").is_file(), "and installed where modules live");
+    assert!(home.join("modules/local/extra/limen.toml").is_file(), "and installed where modules live");
 
     assert_eq!(bump(&worker, "extra").unwrap()["count"], 1, "the new module answers");
     assert_eq!(

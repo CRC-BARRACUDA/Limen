@@ -46,7 +46,13 @@ fn installed_from_repository(
         line.split('"').nth(1).unwrap().to_string()
     };
     let (name, version) = (field("name"), field("version"));
-    let dir = reg.modules_dir().join(&name).join(&version);
+    // By the repository, as the move puts it: the team's, or anybody's.
+    let owner = if limen_registry::is_team_repo(repo) {
+        "barracuda"
+    } else {
+        "github"
+    };
+    let dir = reg.modules_dir().join(owner).join(&name).join(&version);
     copy(tree, &dir);
     let entry = LockEntry {
         name,
@@ -112,12 +118,12 @@ fn a_catalogue_module_comes_from_the_website_signed() {
     // In a directory of its version.
     assert!(
         reg.modules_dir()
-            .join("signed-demo/1.2.3/limen.toml")
+            .join("barracuda/signed-demo/1.2.3/limen.toml")
             .is_file()
     );
     assert_eq!(
         reg.dir_of(entry),
-        Some(reg.modules_dir().join("signed-demo/1.2.3"))
+        Some(reg.modules_dir().join("barracuda/signed-demo/1.2.3"))
     );
     assert_eq!(
         report.notes,
@@ -151,7 +157,7 @@ fn with_the_website_down_nothing_is_installed_and_nobody_else_is_asked() {
     ];
     for reply in down {
         web.say(
-            &format!("{P}/modules/signed-demo/versions/latest"),
+            &format!("{P}/modules/barracuda/signed-demo/versions/latest"),
             vec![reply.clone()],
         );
         let reg = registry();
@@ -162,7 +168,7 @@ fn with_the_website_down_nothing_is_installed_and_nobody_else_is_asked() {
             "HTTP {}: {err}",
             reply.status
         );
-        assert!(reg.list().unwrap().is_empty() && !reg.modules_dir().join("signed-demo").exists());
+        assert!(reg.list().unwrap().is_empty() && !reg.modules_dir().join("barracuda/signed-demo").exists());
     }
     // Nobody listening at all.
     limen_registry::set_website(Some("http://127.0.0.1:9/api/v1".into()));
@@ -195,7 +201,7 @@ fn the_website_going_down_between_two_answers_installs_nothing() {
     // Listed, described — and then the file is not there to download.
     web.catalogue(&[("signed-demo", slug, "1.2.3")]);
     web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), Some(&signature()), &[]);
-    web.say(&format!("{P}/modules/signed-demo/versions/1.2.3/source"), vec![Reply::new(502, "<html>Bad Gateway</html>")]);
+    web.say(&format!("{P}/modules/barracuda/signed-demo/versions/1.2.3/source"), vec![Reply::new(502, "<html>Bad Gateway</html>")]);
 
     let reg = registry();
     let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
@@ -203,7 +209,7 @@ fn the_website_going_down_between_two_answers_installs_nothing() {
         err.contains("downloading signed-demo 1.2.3") && err.contains("the website is unavailable"),
         "{err}"
     );
-    assert!(reg.list().unwrap().is_empty() && !reg.modules_dir().join("signed-demo").exists());
+    assert!(reg.list().unwrap().is_empty() && !reg.modules_dir().join("barracuda/signed-demo").exists());
     assert!(
         !reg.modules_dir().parent().unwrap().join(".tmp").exists(),
         "nothing half-fetched is left"
@@ -302,7 +308,7 @@ fn an_update_asks_the_website_and_never_goes_down() {
 
     // The old version's directory went once the new one was in place.
     let versions = |reg: &Registry| {
-        let mut found: Vec<_> = std::fs::read_dir(reg.modules_dir().join("mover"))
+        let mut found: Vec<_> = std::fs::read_dir(reg.modules_dir().join("barracuda/mover"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
@@ -364,17 +370,52 @@ fn a_dependency_on_a_repository_is_refused() {
 fn a_repository_is_refused_and_the_name_is_suggested() {
     let (_held, web) = site();
     web.catalogue(&[("other", "CRC-BARRACUDA/limen-other", "1.0.0")]);
+    web.publish(
+        "other",
+        "CRC-BARRACUDA/limen-other",
+        "1.0.0",
+        &module("other", "1.0.0"),
+        None,
+        &[],
+    );
     let reg = registry().accept_unsigned(true);
-    for reference in [
-        "someone/limen-web-outside",
-        "someone/limen-web-outside@v0.3.0",
-        "https://github.com/someone/limen-web-outside",
-        "git@github.com:someone/limen-web-outside.git",
-        "https://gitlab.com/someone/outside.git",
+    // `a/b` is an owner and a name on the website, never a repository on
+    // GitHub: a module of another publisher, which this Limen does not
+    // install. Said as that — not as "not found" — and nobody is asked.
+    let asked = web.requests("").len();
+    for (reference, full) in [
+        ("someone/limen-web-outside", "someone/limen-web-outside"),
+        (
+            "someone/limen-web-outside@v0.3.0",
+            "someone/limen-web-outside",
+        ),
+        ("org1/scan", "org1/scan"),
     ] {
         let err = format!("{:#}", reg.add(reference).unwrap_err());
         assert!(
-            err.contains("installing from a repository is no longer supported")
+            err.contains(&format!("{full} is a module of another publisher"))
+                && err.contains("not supported in this version of Limen yet"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("no such module") && !err.contains("GitHub"),
+            "{err}"
+        );
+    }
+    assert_eq!(web.requests("").len(), asked, "nobody was asked");
+    // A repository's address: Limen no longer installs from GitHub, and a
+    // module of the team's is added by its name.
+    for reference in [
+        "https://github.com/someone/limen-web-outside",
+        "git@github.com:someone/limen-web-outside.git",
+        "https://gitlab.com/someone/outside.git",
+        "CRC-BARRACUDA/limen-absent",
+        "https://github.com/CRC-BARRACUDA/limen-absent",
+    ] {
+        let err = format!("{:#}", reg.add(reference).unwrap_err());
+        assert!(
+            err.contains("Limen no longer installs from GitHub")
+                && err.contains("added by its name, e.g. `limen-cli add sysinfo`")
                 && err.contains(reference),
             "{err}"
         );
@@ -388,7 +429,7 @@ fn a_repository_is_refused_and_the_name_is_suggested() {
     ] {
         let err = format!("{:#}", reg.add(reference).unwrap_err());
         assert!(
-            err.contains("no longer supported")
+            err.contains("Limen no longer installs from GitHub")
                 && err.contains("The module in that repository is other in the catalogue"),
             "{err}"
         );
@@ -396,9 +437,34 @@ fn a_repository_is_refused_and_the_name_is_suggested() {
     // The website not answering does not change the refusal.
     web.say(&format!("{P}/modules"), vec![Reply::new(503, "")]);
     let err = format!("{:#}", reg.add("CRC-BARRACUDA/limen-other").unwrap_err());
-    assert!(err.contains("no longer supported"), "{err}");
-
+    assert!(
+        err.contains("Limen no longer installs from GitHub"),
+        "{err}"
+    );
     assert!(reg.list().unwrap().is_empty());
+
+    // `barracuda/<name>` is the same as `<name>`: the team's module.
+    web.catalogue(&[("other", "CRC-BARRACUDA/limen-other", "1.0.0")]);
+    let report = reg.add("barracuda/other").unwrap();
+    assert_eq!(report.installed[0].full_name(), "barracuda/other");
+    assert!(reg.remove("barracuda/other").unwrap());
+    let report = reg.add("barracuda/other@1.0.0").unwrap();
+    assert_eq!(
+        (
+            report.installed[0].name.as_str(),
+            report.installed[0].version()
+        ),
+        ("other", "1.0.0")
+    );
+    assert_eq!(
+        reg.add("other").unwrap().installed[0].full_name(),
+        "barracuda/other"
+    );
+    assert_eq!(reg.list().unwrap().len(), 1);
+    // `local/` and `github/` are Limen's own directories, not publishers.
+    let err = format!("{:#}", reg.add("github/other").unwrap_err());
+    assert!(err.contains("is no publisher's name"), "{err}");
+    // None of it asked GitHub, or anybody but the website.
     assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
@@ -422,7 +488,7 @@ fn a_native_modules_library_comes_from_the_website_and_is_checked() {
     // library is in place under the name the host looks for.
     let reg = registry().accept_unsigned(true);
     reg.add("nat").unwrap();
-    let placed = reg.modules_dir().join("nat/1.0.0").join(format!(
+    let placed = reg.modules_dir().join("barracuda/nat/1.0.0").join(format!(
         "{}nat{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
@@ -430,7 +496,7 @@ fn a_native_modules_library_comes_from_the_website_and_is_checked() {
     assert_eq!(std::fs::read(&placed).unwrap(), library);
     assert!(
         !reg.modules_dir()
-            .join("nat/1.0.0/.native-download")
+            .join("barracuda/nat/1.0.0/.native-download")
             .exists()
     );
 
@@ -510,20 +576,20 @@ fn a_module_is_added_by_its_name_in_the_catalogue() {
         "1.2.3"
     );
     web.say(
-        &format!("{P}/modules/signed-demo/versions/9.9.9"),
+        &format!("{P}/modules/barracuda/signed-demo/versions/9.9.9"),
         vec![Reply::new(404, r#"{"error":"version_not_found"}"#)],
     );
     let err = format!("{:#}", registry().add("signed-demo@9.9.9").unwrap_err());
     assert!(err.contains("the catalogue has no version 9.9.9 of signed-demo"), "{err}");
 
     // A name the catalogue does not have is not tried as anything else.
-    web.say(&format!("{P}/modules/nosuch/versions/latest"), vec![Reply::new(404, r#"{"error":"module_not_found"}"#)]);
+    web.say(&format!("{P}/modules/barracuda/nosuch/versions/latest"), vec![Reply::new(404, r#"{"error":"module_not_found"}"#)]);
     let err = format!("{:#}", registry().add("nosuch").unwrap_err());
     assert!(err.contains("no such module in the catalogue: nosuch"), "{err}");
 
     // The website's module comes from the website: when it cannot be
     // asked, that is said, and nothing else is tried.
-    web.say(&format!("{P}/modules/signed-demo/versions/latest"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
+    web.say(&format!("{P}/modules/barracuda/signed-demo/versions/latest"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
     let err = format!("{:#}", registry().add("signed-demo").unwrap_err());
     assert!(
         err.contains("the website is unavailable") && err.contains("registry_unavailable"),
@@ -573,7 +639,7 @@ fn a_version_the_website_listed_and_then_cannot_give_is_not_installed() {
     // 0.2.0 is listed, then the website stops answering: the update is an
     // error, and what is installed stays as it is.
     web.catalogue(&[("lag", slug, "0.2.0")]);
-    web.say(&format!("{P}/modules/lag/versions/0.2.0"), vec![Reply::new(502, "")]);
+    web.say(&format!("{P}/modules/barracuda/lag/versions/0.2.0"), vec![Reply::new(502, "")]);
     let err = format!("{:#}", reg.update(Some("lag")).unwrap_err());
     assert!(
         err.contains("asking for lag 0.2.0") && err.contains("the website is unavailable"),
@@ -581,8 +647,8 @@ fn a_version_the_website_listed_and_then_cannot_give_is_not_installed() {
     );
     assert_eq!(reg.list().unwrap()[0].version(), "0.1.0");
     assert!(
-        reg.modules_dir().join("lag/0.1.0/limen.toml").is_file()
-            && !reg.modules_dir().join("lag/0.2.0").exists()
+        reg.modules_dir().join("barracuda/lag/0.1.0/limen.toml").is_file()
+            && !reg.modules_dir().join("barracuda/lag/0.2.0").exists()
     );
     assert!(
         !reg.modules_dir().parent().unwrap().join(".tmp").exists(),
@@ -608,7 +674,7 @@ fn official_is_the_teams_signature_on_the_teams_module_unchanged() {
     reg.add("signed-demo").unwrap();
     assert_eq!(standing(&reg, "signed-demo"), Standing::Official);
     // A file changed after install: "modified", until it is reinstalled.
-    let installed = reg.modules_dir().join("signed-demo/1.2.3");
+    let installed = reg.modules_dir().join("barracuda/signed-demo/1.2.3");
     std::fs::write(installed.join("added.txt"), "x").unwrap();
     assert_eq!(standing(&reg, "signed-demo"), Standing::Modified);
     std::fs::remove_file(installed.join("added.txt")).unwrap();
@@ -676,43 +742,80 @@ fn official_is_the_teams_signature_on_the_teams_module_unchanged() {
 #[test]
 fn an_organizations_module_is_not_installed_by_this_limen() {
     let (_held, web) = site();
-    let at = format!("{P}/modules/org1-scan/versions");
-    let document = r#"{"name":"org1-scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},
+    let at = format!("{P}/modules/org1/scan/versions");
+    let document = r#"{"name":"scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},
         "version":"2.0.0","visibility":"public","signature":null,"source":{"size":1,"sha256":"00"},"assets":[]}"#;
     web.put(&format!("{at}/latest"), 200, document);
     web.put(&format!("{at}/2.0.0"), 200, document);
 
-    // By name, from the command line or from a card: said, and nothing
-    // fetched — the website may publish such modules before a Limen that
-    // knows about organizations is out.
+    // By its full name, from the command line: said, and nothing fetched —
+    // the website may publish such modules before a Limen that knows about
+    // organizations is out.
     for err in [
-        registry().add("org1-scan").unwrap_err(),
-        registry()
-            .add_by_name("org1-scan", Some("2.0.0"))
-            .unwrap_err(),
+        registry().add("org1/scan").unwrap_err(),
+        registry().add("org1/scan@2.0.0").unwrap_err(),
     ] {
         let err = format!("{err:#}");
         assert!(
-            err.contains("published by the organization One")
-                && err.contains("needs a newer Limen"),
+            err.contains("org1/scan is a module of another publisher (org1)")
+                && err.contains("not supported in this version of Limen yet"),
             "{err}"
         );
     }
     assert!(
-        web.asked(&format!("{at}/2.0.0/source")).is_empty(),
-        "nothing was downloaded"
+        web.asked(&at).is_empty(),
+        "nothing was asked for, or downloaded"
     );
-    assert!(web.asked(&format!("{at}/latest/source")).is_empty());
 
-    // An owner of a kind not known here, or none said: the same.
+    // The name alone is the team's module, and is asked for as the team's:
+    // there is none, and the organization's is not taken for it.
+    let none = r#"{"error":"module_not_found","error_description":"No such module."}"#;
+    for name in ["scan", "absent"] {
+        web.put(
+            &format!("{P}/modules/barracuda/{name}/versions/latest"),
+            404,
+            none,
+        );
+    }
+    let err = format!("{:#}", registry().add("scan").unwrap_err());
+    assert!(
+        err.contains("no such module in the catalogue: scan"),
+        "{err}"
+    );
+    // Nor when the website answers the team's address with it, or with an
+    // owner of a kind not known here: that is not an answer.
     web.put(
-        &format!("{P}/modules/later/versions/latest"),
+        &format!("{P}/modules/barracuda/scan/versions/latest"),
+        200,
+        document,
+    );
+    web.put(
+        &format!("{P}/modules/barracuda/later/versions/latest"),
         200,
         r#"{"name":"later","owner":{"kind":"federation"},"version":"1.0.0","source":{"size":1,"sha256":"00"}}"#,
     );
-    let err = format!("{:#}", registry().add("later").unwrap_err());
+    for (name, answered) in [("scan", "org1/scan"), ("later", "?/later")] {
+        let err = format!("{:#}", registry().add(name).unwrap_err());
+        assert!(
+            err.contains(&format!(
+                "asked for barracuda/{name} latest, answered with {answered}"
+            )),
+            "{err}"
+        );
+    }
+    for name in ["scan", "later"] {
+        let at = format!("{P}/modules/barracuda/{name}/versions");
+        assert!(
+            web.asked(&format!("{at}/2.0.0/source")).is_empty()
+                && web.asked(&format!("{at}/1.0.0/source")).is_empty()
+                && web.asked(&format!("{at}/latest/source")).is_empty(),
+            "nothing was downloaded"
+        );
+    }
+    // And `barracuda/x` is the team's x.
+    let err = format!("{:#}", registry().add("barracuda/absent").unwrap_err());
     assert!(
-        err.contains("a kind this Limen does not know (federation)"),
+        err.contains("no such module in the catalogue: absent"),
         "{err}"
     );
 
@@ -721,17 +824,13 @@ fn an_organizations_module_is_not_installed_by_this_limen() {
     web.put(
         &format!("{P}/modules"),
         200,
-        r#"{"modules":[{"name":"org1-scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},
+        r#"{"modules":[{"name":"scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},
             "version":"9.0.0","visibility":"public"}]}"#,
     );
-    web.put(
-        "/api/repos/someone/limen-org1-scan/releases/latest",
-        404,
-        "{}",
-    );
+    web.put("/api/repos/someone/limen-scan/releases/latest", 404, "{}");
     let mine = vec![(
-        "org1-scan".to_string(),
-        "someone/limen-org1-scan".to_string(),
+        "scan".to_string(),
+        "someone/limen-scan".to_string(),
         "1.0.0".to_string(),
     )];
     assert_eq!(available_updates(&mine).unwrap().len(), 0);
@@ -778,7 +877,7 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
         (entry.active.as_deref(), entry.installed.len()),
         (Some("1.0.0"), 1)
     );
-    let first = reg.modules_dir().join("norepo/1.0.0");
+    let first = reg.modules_dir().join("barracuda/norepo/1.0.0");
     assert!(first.join("limen.toml").is_file());
     assert_eq!(reg.verify().unwrap()[0].status, VerifyStatus::Ok);
 
@@ -805,7 +904,7 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
     // The new version is in a directory of its own, and is the one that
     // runs; the old one's directory is gone, with everything in it —
     // nothing is carried over.
-    let second = reg.modules_dir().join("norepo/1.1.0");
+    let second = reg.modules_dir().join("barracuda/norepo/1.1.0");
     assert!(second.join("limen.toml").is_file() && !first.exists());
     assert!(!second.join("tools").exists() && !second.join("topology.db").exists());
     let entry = reg.list().unwrap().remove(0);
@@ -824,16 +923,16 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
     // its library open — goes at the next start. Nothing else in there does.
     std::fs::create_dir_all(&first).unwrap();
     std::fs::write(first.join("limen.toml"), "left behind").unwrap();
-    std::fs::create_dir_all(reg.modules_dir().join("norepo/notes")).unwrap();
+    std::fs::create_dir_all(reg.modules_dir().join("barracuda/norepo/notes")).unwrap();
     reg.tidy().unwrap();
     assert!(!first.exists() && second.join("limen.toml").is_file());
     assert!(
-        reg.modules_dir().join("norepo/notes").is_dir(),
+        reg.modules_dir().join("barracuda/norepo/notes").is_dir(),
         "not a version's directory: not Limen's to delete"
     );
 
     assert!(reg.remove("norepo").unwrap());
-    assert!(!reg.modules_dir().join("norepo").exists() && reg.list().unwrap().is_empty());
+    assert!(!reg.modules_dir().join("barracuda/norepo").exists() && reg.list().unwrap().is_empty());
     assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
@@ -846,14 +945,14 @@ fn a_broken_download_leaves_what_was_installed() {
     web.publish("frail", "", "1.0.0", &module("frail", "1.0.0"), None, &[]);
     let reg = registry().accept_unsigned(true);
     reg.add_by_name("frail", None).unwrap();
-    let before = digest_dir(&reg.modules_dir().join("frail/1.0.0")).unwrap();
+    let before = digest_dir(&reg.modules_dir().join("barracuda/frail/1.0.0")).unwrap();
     let lock = std::fs::read(reg.lock_path()).unwrap();
 
     // 2.0.0 is listed; its archive is not what its checksum says.
     web.catalogue(&[("frail", "", "2.0.0")]);
     web.publish("frail", "", "2.0.0", &module("frail", "2.0.0"), None, &[]);
     web.put(
-        &format!("{P}/modules/frail/versions/2.0.0/source"),
+        &format!("{P}/modules/barracuda/frail/versions/2.0.0/source"),
         200,
         b"not the archive".to_vec(),
     );
@@ -865,10 +964,10 @@ fn a_broken_download_leaves_what_was_installed() {
         "the lockfile was not written"
     );
     assert_eq!(
-        digest_dir(&reg.modules_dir().join("frail/1.0.0")).unwrap(),
+        digest_dir(&reg.modules_dir().join("barracuda/frail/1.0.0")).unwrap(),
         before
     );
-    let there: Vec<_> = std::fs::read_dir(reg.modules_dir().join("frail"))
+    let there: Vec<_> = std::fs::read_dir(reg.modules_dir().join("barracuda/frail"))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -889,7 +988,7 @@ fn a_fork_under_a_team_modules_name_is_not_replaced_by_the_teams() {
     let fork = "someone/limen-forked";
     let reg = registry().accept_unsigned(true);
     installed_from_repository(&reg, fork, &module("forked", "1.0.0"), "");
-    let files = digest_dir(&reg.modules_dir().join("forked/1.0.0")).unwrap();
+    let files = digest_dir(&reg.modules_dir().join("github/forked/1.0.0")).unwrap();
 
     // The website lists `forked` as the team's, newer.
     web.catalogue(&[("forked", "CRC-BARRACUDA/limen-forked", "9.0.0")]);
@@ -937,23 +1036,28 @@ fn a_fork_under_a_team_modules_name_is_not_replaced_by_the_teams() {
         ("git", fork, "1.0.0")
     );
     assert_eq!(
-        digest_dir(&reg.modules_dir().join("forked/1.0.0")).unwrap(),
+        digest_dir(&reg.modules_dir().join("github/forked/1.0.0")).unwrap(),
         files
     );
     assert_eq!(reg.standing(&entry), Standing::FromGitHub);
-    assert!(!reg.modules_dir().join("forked/9.0.0").exists());
+    assert!(!reg.modules_dir().join("barracuda").exists());
     assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
-/// A local copy is the one directory `modules/<name>/`, as it always was;
-/// it and the website's module take each other's place whole.
+/// The user's own copy is the one directory `modules/local/<name>/`. It
+/// stands beside an installed module of its name and is the one that runs;
+/// it is never updated or cleared, and what was edited there is not written
+/// over.
 #[test]
-fn a_local_copy_keeps_the_one_level_form() {
+fn a_local_copy_stands_beside_the_installed_module_and_runs() {
     let (_held, web) = site();
     web.catalogue(&[("swap", "", "2.0.0")]);
     web.publish("swap", "", "2.0.0", &module("swap", "2.0.0"), None, &[]);
     let reg = registry().accept_unsigned(true);
     let local = module("swap", "0.9.0");
+    let mine = reg.modules_dir().join("local/swap");
+    let teams = reg.modules_dir().join("barracuda/swap/2.0.0");
+    let home = reg.modules_dir().parent().unwrap().to_path_buf();
 
     reg.add(local.to_str().unwrap()).unwrap();
     let entry = reg.list().unwrap().remove(0);
@@ -961,47 +1065,126 @@ fn a_local_copy_keeps_the_one_level_form() {
         (entry.source.as_str(), entry.path.as_str(), entry.version()),
         ("path", local.to_str().unwrap(), "0.9.0")
     );
-    assert!(reg.modules_dir().join("swap/limen.toml").is_file());
-    assert_eq!(reg.dir_of(&entry), Some(reg.modules_dir().join("swap")));
+    assert_eq!(entry.full_name(), "local/swap");
+    assert!(mine.join("limen.toml").is_file() && !reg.modules_dir().join("swap").exists());
+    assert_eq!(reg.dir_of(&entry), Some(mine.clone()));
     assert_eq!(reg.verify().unwrap()[0].status, VerifyStatus::Ok);
 
-    // The website's takes its place: a directory of its version, and none
-    // of the local copy's files beside it.
+    // The website's module of that name is installed beside it, and it is
+    // said which of the two runs.
     let report = reg.add_by_name("swap", None).unwrap();
     assert!(
         report
             .notes
             .iter()
-            .any(|n| n.contains("replaced the local copy")),
+            .any(|n| n.contains("your own copy in local/swap is the one that runs")),
         "{:?}",
         report.notes
     );
-    assert!(reg.modules_dir().join("swap/2.0.0/limen.toml").is_file());
-    assert!(
-        !reg.modules_dir().join("swap/limen.toml").exists()
-            && !reg.modules_dir().join("swap/main.py").exists()
-    );
+    assert!(teams.join("limen.toml").is_file() && mine.join("limen.toml").is_file());
+    let lock = Lockfile::load(&reg.lock_path()).unwrap();
+    let names: Vec<String> = lock.modules.iter().map(|m| m.full_name()).collect();
+    assert_eq!(names, ["barracuda/swap", "local/swap"]);
+    assert_eq!(lock.entry("swap").unwrap().source, "path", "what runs");
+    assert_eq!(lock.exact("barracuda", "swap").unwrap().version(), "2.0.0");
+    let loaded = limen_registry::loadable(&home);
+    assert_eq!(loaded.dirs, std::slice::from_ref(&mine));
+    assert_eq!(loaded.notes, ["local/swap runs in place of barracuda/swap"]);
 
-    // And back: one level, and no directory of a version left in it.
+    // The same directory again: the copy Limen made, as it made it, is
+    // replaced.
+    std::fs::write(local.join("main.py"), "# newer\n").unwrap();
     let report = reg.add(local.to_str().unwrap()).unwrap();
     assert!(
         report
             .notes
             .iter()
-            .any(|n| n.contains("this local copy replaced the one from the Limen team")),
+            .any(|n| n.contains("(local/swap) runs in place of barracuda/swap")),
         "{:?}",
         report.notes
     );
-    assert!(
-        reg.modules_dir().join("swap/limen.toml").is_file()
-            && !reg.modules_dir().join("swap/2.0.0").exists()
+    assert_eq!(
+        std::fs::read_to_string(mine.join("main.py")).unwrap(),
+        "# newer\n"
     );
-    assert_eq!(reg.list().unwrap()[0].source, "path");
+    assert!(teams.join("limen.toml").is_file());
+
+    // Edited where it is — that is what `local/` is for: not written over.
+    std::fs::write(mine.join("main.py"), "# my work\n").unwrap();
+    let err = format!("{:#}", reg.add(local.to_str().unwrap()).unwrap_err());
+    assert!(
+        err.contains("edited there") && err.contains("limen-cli remove local/swap"),
+        "{err}"
+    );
+    // Never updated, never cleared.
+    let report = reg.update(None).unwrap();
+    assert!(report.installed.is_empty(), "{:?}", report.notes);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.starts_with("local/swap: your own module; it is not updated")),
+        "{:?}",
+        report.notes
+    );
     reg.tidy().unwrap();
-    assert!(
-        reg.modules_dir().join("swap/main.py").is_file(),
-        "tidying does not touch a local copy"
+    assert_eq!(
+        std::fs::read_to_string(mine.join("main.py")).unwrap(),
+        "# my work\n"
     );
+
+    // Removed only when it is said which: by the name alone, neither.
+    let err = format!("{:#}", reg.remove("swap").unwrap_err());
+    assert!(
+        err.contains("barracuda/swap, local/swap") && err.contains("nothing was removed"),
+        "{err}"
+    );
+    assert!(mine.is_dir() && teams.is_dir());
+    assert!(reg.remove("local/swap").unwrap());
+    assert!(!mine.exists() && teams.join("limen.toml").is_file());
+    assert_eq!(
+        limen_registry::loadable(&home).dirs,
+        std::slice::from_ref(&teams)
+    );
+    // The one module of that name now.
+    assert!(reg.remove("swap").unwrap());
+    assert!(!teams.exists() && reg.list().unwrap().is_empty());
+}
+
+/// One put into `local/` by hand is the user's: `add` does not write over
+/// it, it loads, and it goes by its full name.
+#[test]
+fn a_module_put_into_local_by_hand_is_not_written_over() {
+    let reg = registry();
+    let mine = reg.modules_dir().join("local/handy");
+    let home = reg.modules_dir().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&mine).unwrap();
+    for file in ["limen.toml", "main.py"] {
+        std::fs::copy(module("handy", "0.1.0").join(file), mine.join(file)).unwrap();
+    }
+    std::fs::write(mine.join("notes.txt"), "mine").unwrap();
+    assert_eq!(
+        limen_registry::loadable(&home).dirs,
+        std::slice::from_ref(&mine)
+    );
+
+    let err = format!(
+        "{:#}",
+        reg.add(module("handy", "0.2.0").to_str().unwrap())
+            .unwrap_err()
+    );
+    assert!(
+        err.contains("put there by hand") && err.contains("Nothing was replaced"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(mine.join("notes.txt")).unwrap(),
+        "mine"
+    );
+    assert!(reg.list().unwrap().is_empty());
+
+    assert!(reg.remove("local/handy").unwrap());
+    assert!(!mine.exists());
 }
 
 /// The version becomes a directory's name: one that cannot be is refused
@@ -1023,4 +1206,54 @@ fn a_version_that_cannot_be_a_directory_is_not_installed() {
     assert!(
         !reg.lock_path().exists() && !reg.modules_dir().parent().unwrap().join(".tmp").exists()
     );
+}
+
+/// A module that was never moved — an older Limen's, left where it was
+/// because its version cannot be a directory — goes when its update is in
+/// place: or it would be found there at the next start and taken for the
+/// user's own, running in place of the update.
+#[test]
+fn an_update_takes_away_what_an_older_limen_left_in_its_place() {
+    let (_held, web) = site();
+    web.catalogue(&[("stale", "", "1.1.0")]);
+    web.publish("stale", "", "1.1.0", &module("stale", "1.1.0"), None, &[]);
+    let reg = registry().accept_unsigned(true);
+    let home = reg.modules_dir().parent().unwrap().to_path_buf();
+    let flat = reg.modules_dir().join("stale");
+    copy(&module("stale", "1.0 beta"), &flat);
+    let mut lock = Lockfile::default();
+    lock.upsert(LockEntry {
+        name: "stale".into(),
+        source: "website".into(),
+        repo: String::new(),
+        path: String::new(),
+        active: Some("1.0 beta".into()),
+        owner: Some(LockOwner::Team),
+        active_in: Default::default(),
+        installed: vec![Installed {
+            version: "1.0 beta".into(),
+            digest: digest_dir(&flat).unwrap(),
+            signed_by: String::new(),
+            fingerprint: String::new(),
+            commit: String::new(),
+            branch: String::new(),
+        }],
+    });
+    lock.save(&reg.lock_path()).unwrap();
+    assert_eq!(
+        limen_registry::loadable(&home).dirs,
+        std::slice::from_ref(&flat)
+    );
+    assert_eq!(
+        migrate(&home).unwrap(),
+        Migration::NotNeeded,
+        "it is on record"
+    );
+
+    let report = reg.update(Some("stale")).unwrap();
+    assert_eq!(report.installed[0].version(), "1.1.0");
+    let placed = reg.modules_dir().join("barracuda/stale/1.1.0");
+    assert!(placed.join("limen.toml").is_file() && !flat.exists());
+    assert_eq!(limen_registry::loadable(&home).dirs, [placed]);
+    assert_eq!(migrate(&home).unwrap(), Migration::NotNeeded);
 }

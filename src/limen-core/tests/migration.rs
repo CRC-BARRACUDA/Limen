@@ -1,5 +1,6 @@
 //! A home as Limen 0.36.0 leaves it, met by this Limen: the modules are
-//! moved to a directory of their version, and nothing a user has is lost by
+//! moved to a directory of their owner and version, the user's own to
+//! `local/`, and nothing a user has is lost by
 //! it — no module, no secret, no approval, nothing a module keeps in its own
 //! directory. Whole, cut short after every step, with no network, and with
 //! another Limen at it.
@@ -354,61 +355,68 @@ impl Old {
     /// The end of the move: where everything is, and what the lockfile says.
     fn moved(&self) {
         let modules = self.modules();
-        for (name, version) in [
-            ("devices", "1.4.0"),
-            ("sysinfo", "0.9.0"),
-            ("hello", "0.1.0"),
-            ("thirdp", "2.0.0"),
-            ("programs", "3.1.0"),
+        // By the lockfile, never by the name: the team's repositories to
+        // `barracuda/`, anybody else's to `github/` — `programs`, a fork
+        // under a team module's name, among them.
+        for (owner, name, version) in [
+            ("barracuda", "devices", "1.4.0"),
+            ("barracuda", "sysinfo", "0.9.0"),
+            ("barracuda", "hello", "0.1.0"),
+            ("github", "thirdp", "2.0.0"),
+            ("github", "programs", "3.1.0"),
         ] {
+            let home = modules.join(owner).join(name);
             assert!(
-                modules
-                    .join(name)
-                    .join(version)
-                    .join("limen.toml")
-                    .is_file(),
-                "{name} {version}"
+                home.join(version).join("limen.toml").is_file(),
+                "{owner}/{name} {version}"
             );
             assert!(
-                !modules.join(name).join("limen.toml").exists(),
-                "{name} is still one level"
+                !modules.join(name).exists(),
+                "{name} is still directly in modules/"
             );
-            let inside: Vec<_> = std::fs::read_dir(modules.join(name))
+            let inside: Vec<_> = std::fs::read_dir(&home)
                 .unwrap()
                 .map(|e| e.unwrap().file_name())
                 .collect();
             assert_eq!(inside, [version], "{name}");
         }
-        // Not moved: a local copy, one put there by hand, one whose version
-        // cannot be a directory.
-        for name in ["local", "byhand", "odd"] {
-            assert!(modules.join(name).join("limen.toml").is_file(), "{name}");
+        // The user's own, with no version: a local copy — called `local`,
+        // as the directory it goes into — and one put there by hand.
+        for name in ["local", "byhand"] {
+            assert!(
+                modules
+                    .join("local")
+                    .join(name)
+                    .join("limen.toml")
+                    .is_file(),
+                "{name}"
+            );
         }
-        // Nothing left over from the move.
-        let left: Vec<String> = std::fs::read_dir(&modules)
+        assert!(!modules.join("local/limen.toml").exists() && !modules.join("byhand").exists());
+        // Not moved: one whose version cannot be a directory.
+        assert!(modules.join("odd/limen.toml").is_file());
+        // Nothing else directly in `modules/`, and nothing left over.
+        let mut there: Vec<String> = std::fs::read_dir(&modules)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.starts_with('.'))
             .collect();
-        assert!(left.is_empty(), "{left:?}");
+        there.sort();
+        assert_eq!(there, ["barracuda", "github", "local", "odd"]);
         // What the modules keep in their own directory went with them.
+        let devices = modules.join("barracuda/devices/1.4.0");
         assert_eq!(
-            std::fs::read_to_string(modules.join("devices/1.4.0/tools/settings.json")).unwrap(),
+            std::fs::read_to_string(devices.join("tools/settings.json")).unwrap(),
             r#"{"threads":"all-2"}"#
         );
-        assert!(
-            modules
-                .join("devices/1.4.0/tools/scanner-2.1/scanner")
-                .is_file()
-        );
-        assert!(modules.join("devices/1.4.0/libdevices.so").is_file());
+        assert!(devices.join("tools/scanner-2.1/scanner").is_file());
+        assert!(devices.join("libdevices.so").is_file());
         assert_eq!(
-            std::fs::read_to_string(modules.join("devices/1.4.0/topology.db")).unwrap(),
+            std::fs::read_to_string(devices.join("topology.db")).unwrap(),
             "nodes"
         );
         assert!(
             modules
-                .join("thirdp/2.0.0/tools/rules/custom.toml")
+                .join("github/thirdp/2.0.0/tools/rules/custom.toml")
                 .is_file()
         );
 
@@ -420,7 +428,7 @@ impl Old {
 
         // The new one: the same modules, each with what was known of it.
         let text = std::fs::read_to_string(self.home.join("limen.lock")).unwrap();
-        assert!(text.starts_with("version = 2\n"), "{text}");
+        assert!(text.starts_with("version = 3\n"), "{text}");
         let lock = Lockfile::load(&self.home.join("limen.lock")).unwrap();
         assert!(!lock.unmigrated);
         let names: Vec<&str> = lock.modules.iter().map(|m| m.name.as_str()).collect();
@@ -524,11 +532,19 @@ fn the_whole_move_loses_nothing_and_asks_nothing_of_the_network() {
     let moved = done(migrate_as(&old.home, false, None).unwrap());
     assert_eq!(
         moved.moved,
-        ["devices", "hello", "programs", "sysinfo", "thirdp"]
+        [
+            "barracuda/devices",
+            "barracuda/hello",
+            "local/local",
+            "github/programs",
+            "barracuda/sysinfo",
+            "github/thirdp"
+        ]
     );
+    assert_eq!(moved.adopted, ["byhand"], "what was put there by hand");
     assert_eq!(moved.left.len(), 1, "{:?}", moved.left);
     assert!(
-        moved.left[0].0 == "odd" && moved.left[0].1.contains("cannot be a directory's name"),
+        moved.left[0].0 == "github/odd" && moved.left[0].1.contains("cannot be a directory's name"),
         "{:?}",
         moved.left
     );
@@ -545,8 +561,16 @@ fn the_whole_move_loses_nothing_and_asks_nothing_of_the_network() {
     old.secrets_kept("after the move");
     // Where each module is loaded from.
     let loaded = old.loaded();
-    assert_eq!(loaded["devices"], old.modules().join("devices/1.4.0"));
-    assert_eq!(loaded["local"], old.modules().join("local"));
+    assert_eq!(
+        loaded["devices"],
+        old.modules().join("barracuda/devices/1.4.0")
+    );
+    assert_eq!(
+        loaded["programs"],
+        old.modules().join("github/programs/3.1.0")
+    );
+    assert_eq!(loaded["local"], old.modules().join("local/local"));
+    assert_eq!(loaded["byhand"], old.modules().join("local/byhand"));
     assert_eq!(loaded["odd"], old.modules().join("odd"));
 
     // Again: nothing to do, and nothing done.
@@ -671,6 +695,8 @@ fn a_move_cut_short_after_any_step_is_finished_by_the_next_start() {
     let end = std::fs::read_to_string(whole.home.join("limen.lock")).unwrap();
 
     let mut steps = 0;
+    // How many of the cuts came after the lockfile was written.
+    let mut written = 0;
     loop {
         steps += 1;
         let old = Old::new("cut");
@@ -683,38 +709,47 @@ fn a_move_cut_short_after_any_step_is_finished_by_the_next_start() {
             }
             Err(e) => assert!(e.to_string().contains("as asked"), "{when}: {e:#}"),
         }
-        // The lockfile is written last: it is still 0.36.0's, whole.
-        assert_eq!(
-            std::fs::read_to_string(old.home.join("limen.lock")).unwrap(),
-            old.lock,
-            "{when}"
-        );
-        assert!(
-            Lockfile::load(&old.home.join("limen.lock"))
-                .unwrap()
-                .unmigrated,
-            "{when}"
-        );
-        // What a start in this state finds — one that cannot finish the
-        // move, another user's.
-        assert_eq!(
-            migrate_as(&old.home, true, None).unwrap(),
-            Migration::NotOwner,
-            "{when}"
-        );
+        // The lockfile is written after the last module is in its place:
+        // until then it is still 0.36.0's, whole. What comes after it is
+        // the user's own going to `local/`, which no record hangs on.
+        let recorded = !Lockfile::load(&old.home.join("limen.lock"))
+            .unwrap()
+            .unmigrated;
+        if recorded {
+            written += 1;
+        } else {
+            assert_eq!(
+                std::fs::read_to_string(old.home.join("limen.lock")).unwrap(),
+                old.lock,
+                "{when}"
+            );
+            // What a start in this state finds — one that cannot finish
+            // the move, another user's.
+            assert_eq!(
+                migrate_as(&old.home, true, None).unwrap(),
+                Migration::NotOwner,
+                "{when}"
+            );
+            // Nothing is installed, updated or removed on top of half a move.
+            let err = format!(
+                "{:#}",
+                Registry::new(&old.home).remove("thirdp").unwrap_err()
+            );
+            assert!(err.contains("have to be moved first"), "{when}: {err}");
+        }
         old.nothing_lost(&when);
         old.approvals_kept(&when);
         old.secrets_kept(&when);
-        // Nothing is installed, updated or removed on top of half a move.
-        let err = format!(
-            "{:#}",
-            Registry::new(&old.home).remove("thirdp").unwrap_err()
-        );
-        assert!(err.contains("have to be moved first"), "{when}: {err}");
 
         // The next start.
-        let moved = done(migrate_as(&old.home, false, None).unwrap());
-        assert!(moved.failed.is_empty(), "{when}: {:?}", moved.failed);
+        match migrate_as(&old.home, false, None).unwrap() {
+            Migration::Done(moved) => {
+                assert!(moved.failed.is_empty(), "{when}: {:?}", moved.failed)
+            }
+            // Cut short after the very last change: nothing was left to do.
+            Migration::NotNeeded => assert!(recorded, "{when}"),
+            other => panic!("{when}: {other:?}"),
+        }
         old.moved();
         assert_eq!(
             std::fs::read_to_string(old.home.join("limen.lock")).unwrap(),
@@ -725,8 +760,12 @@ fn a_move_cut_short_after_any_step_is_finished_by_the_next_start() {
         old.approvals_kept(&format!("{when}, then finished"));
         old.secrets_kept(&format!("{when}, then finished"));
     }
-    // The copy of the lockfile, then three changes a module moved.
-    assert_eq!(steps - 1, 1 + 5 * 3, "the steps of the move");
+    // The copy of the lockfile; `local`, which is where a directory has to
+    // be, put aside; for each of the six modules the directory it goes
+    // into made, and the module renamed; the lockfile. Then the one put
+    // there by hand.
+    assert_eq!(steps - 1, 1 + 1 + 6 * 2 + 1 + 1, "the steps of the move");
+    assert_eq!(written, 2, "cuts after the lockfile was written");
 }
 
 /// With no network at all — the website unreachable, not merely unasked —
@@ -902,16 +941,28 @@ fn a_module_that_cannot_be_moved_is_named_and_can_be_tried_again() {
         panic!("{outcome:?}")
     };
     let names: Vec<&str> = moved.failed.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["devices", "hello", "programs", "sysinfo", "thirdp"]);
+    assert_eq!(
+        names,
+        [
+            // Where the directory of the user's own modules has to be.
+            "local",
+            "barracuda/devices",
+            "barracuda/hello",
+            "local/local",
+            "github/programs",
+            "barracuda/sysinfo",
+            "github/thirdp"
+        ]
+    );
     assert!(
-        moved.failed[0].1.contains("moving") && moved.failed[0].1.contains("devices"),
+        moved.failed[0].1.contains("moving") && moved.failed[1].1.contains("barracuda"),
         "{:?}",
-        moved.failed[0]
+        moved.failed
     );
     assert!(moved.moved.is_empty());
     let said = outcome.lines().join("\n");
     assert!(
-        said.contains("devices: could not be moved") && said.contains("nothing is lost"),
+        said.contains("barracuda/devices: could not be moved") && said.contains("nothing is lost"),
         "{said}"
     );
     assert_eq!(
@@ -926,18 +977,27 @@ fn a_module_that_cannot_be_moved_is_named_and_can_be_tried_again() {
     // named, and all of them load.
     // `thirdp` is where a move cut short left it, and something has taken
     // the place it is to go to.
-    let stuck = modules.join("thirdp");
-    std::fs::rename(&stuck, modules.join(".migrating-thirdp")).unwrap();
+    std::fs::rename(modules.join("thirdp"), modules.join(".migrating-thirdp")).unwrap();
+    let stuck = modules.join("github/thirdp");
     std::fs::create_dir_all(stuck.join("2.0.0")).unwrap();
     std::fs::write(stuck.join("2.0.0/in-the-way"), "x").unwrap();
     let outcome = migrate_as(&old.home, false, None).unwrap();
     let Migration::Incomplete(moved) = &outcome else {
         panic!("{outcome:?}")
     };
-    assert_eq!(moved.moved, ["devices", "hello", "programs", "sysinfo"]);
+    assert_eq!(
+        moved.moved,
+        [
+            "barracuda/devices",
+            "barracuda/hello",
+            "local/local",
+            "github/programs",
+            "barracuda/sysinfo"
+        ]
+    );
     assert_eq!(moved.failed.len(), 1);
     assert!(
-        moved.failed[0].0 == "thirdp" && moved.failed[0].1.contains("in the way"),
+        moved.failed[0].0 == "github/thirdp" && moved.failed[0].1.contains("in the way"),
         "{:?}",
         moved.failed
     );
@@ -954,7 +1014,8 @@ fn a_module_that_cannot_be_moved_is_named_and_can_be_tried_again() {
 
     // What was in the way is gone: tried again, it goes through.
     let moved = done(migrate_as(&old.home, false, None).unwrap());
-    assert_eq!(moved.moved, ["thirdp"]);
+    assert_eq!(moved.moved, ["github/thirdp"]);
+    assert_eq!(moved.adopted, ["byhand"]);
     old.moved();
     old.nothing_lost("tried again");
     old.approvals_kept("tried again");
@@ -993,8 +1054,8 @@ fn what_0_36_0_installs_after_the_move_is_moved_again() {
     std::fs::write(home.join("limen.lock"), &theirs).unwrap();
 
     let moved = done(migrate_as(&home, false, None).unwrap());
-    assert_eq!(moved.moved, ["late"]);
-    assert!(home.join("modules/late/0.3.0/main.py").is_file());
+    assert_eq!(moved.moved, ["barracuda/late"]);
+    assert!(home.join("modules/barracuda/late/0.3.0/main.py").is_file());
     assert_eq!(
         std::fs::read_to_string(home.join("limen.lock.v1")).unwrap(),
         theirs,
@@ -1003,7 +1064,7 @@ fn what_0_36_0_installs_after_the_move_is_moved_again() {
     let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
     assert_eq!(
         (lock.version, lock.modules.len(), lock.modules[0].digest()),
-        (2, 1, digest.as_str())
+        (3, 1, digest.as_str())
     );
     assert_eq!(
         Registry::new(&home).verify().unwrap()[0].status,
@@ -1080,4 +1141,343 @@ fn a_compartment_on_record_by_repository_is_still_the_teams() {
             .unwrap()
             .is_some()
     );
+}
+
+/// The modules a Limen started in `home` would load: name → directory.
+fn loaded_in(home: &Path) -> BTreeMap<String, PathBuf> {
+    let dirs = collect_module_dirs_in(&[home.join("modules")], home).unwrap();
+    let by_name: BTreeMap<String, PathBuf> =
+        dirs.iter().map(|dir| (name_in(dir), dir.clone())).collect();
+    assert_eq!(by_name.len(), dirs.len(), "a module twice: {dirs:?}");
+    by_name
+}
+
+/// Not only once: at every start, a module put directly into `modules/` is
+/// the user's own and goes to `local/` — never to `barracuda/`, whatever it
+/// calls itself. A symbolic link, a git checkout, and one whose place is
+/// taken stay where they are, load, and are named. Nothing outside Limen's
+/// own `modules/` is rearranged.
+#[cfg(unix)]
+#[test]
+fn what_is_put_into_modules_by_hand_goes_to_local_at_every_start() {
+    let home = tmp("byhand");
+    let modules = home.join("modules");
+    Lockfile::default().save(&home.join("limen.lock")).unwrap();
+    assert_eq!(migrate(&home).unwrap(), Migration::NotNeeded);
+
+    // Calls itself as a module of the team's does.
+    write_module(&modules.join("sysinfo"), "sysinfo", "9.9.9", false);
+    // Called as a directory Limen keeps: there is none yet.
+    write_module(&modules.join("github"), "github", "0.1.0", false);
+    // A checkout: its relative paths would break.
+    write_module(&modules.join("checkout"), "checkout", "0.1.0", false);
+    std::fs::create_dir_all(modules.join("checkout/.git")).unwrap();
+    // A link to a module kept elsewhere.
+    let elsewhere = home.join("elsewhere/linked");
+    write_module(&elsewhere, "linked", "0.1.0", false);
+    std::os::unix::fs::symlink(&elsewhere, modules.join("linked")).unwrap();
+    // One whose place in `local/` is taken.
+    write_module(&modules.join("taken"), "taken", "2.0.0", false);
+    write_module(&modules.join("local/taken"), "taken", "1.0.0", false);
+    // Not a module: not Limen's to move.
+    std::fs::create_dir_all(modules.join("notes")).unwrap();
+    std::fs::write(modules.join("notes/todo.txt"), "x").unwrap();
+    // Another directory of modules, as `module_dirs` or `--modules-dir` names.
+    let extra = home.join("extra");
+    write_module(&extra.join("mine"), "mine", "0.1.0", false);
+    let extra_before = tree(&extra);
+
+    let outcome = migrate(&home).unwrap();
+    let moved = done(outcome.clone());
+    assert_eq!(moved.adopted, ["github", "sysinfo"]);
+    assert!(moved.moved.is_empty() && moved.failed.is_empty());
+    let left: BTreeMap<&str, &str> = moved
+        .left
+        .iter()
+        .map(|(name, why)| (name.as_str(), why.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        BTreeMap::from([
+            ("checkout", "it is a git checkout"),
+            ("linked", "it is a symbolic link"),
+            ("taken", "local/taken is taken"),
+        ])
+    );
+    let said = outcome.lines().join("\n");
+    assert!(
+        said.contains("from modules/ to modules/local/: github, sysinfo")
+            && said.contains("checkout: left where it was: it is a git checkout")
+            && said.contains("taken: left where it was: local/taken is taken"),
+        "{said}"
+    );
+    assert!(!modules.join("barracuda").exists(), "never the team's");
+    assert!(modules.join("notes/todo.txt").is_file());
+    assert!(
+        modules
+            .join("linked")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+            && modules.join("checkout/.git").is_dir()
+    );
+    assert_eq!(
+        std::fs::read_to_string(modules.join("local/taken/main.py")).unwrap(),
+        "# taken 1.0.0\n",
+        "what was there is not written over"
+    );
+    assert!(modules.join("taken/main.py").is_file());
+
+    // All of them load, from where they are; of the two called `taken`,
+    // the one in `local/`, and it is said.
+    let loaded = loaded_in(&home);
+    assert_eq!(loaded["sysinfo"], modules.join("local/sysinfo"));
+    assert_eq!(loaded["github"], modules.join("local/github"));
+    assert_eq!(loaded["checkout"], modules.join("checkout"));
+    assert_eq!(loaded["linked"], modules.join("linked"));
+    assert_eq!(loaded["taken"], modules.join("local/taken"));
+    assert_eq!(loaded.len(), 5);
+    assert_eq!(
+        limen_registry::loadable(&home).notes,
+        ["local/taken runs in place of modules/taken"]
+    );
+    // The lockfile has nothing of them: they are not installed modules.
+    assert!(
+        Lockfile::load(&home.join("limen.lock"))
+            .unwrap()
+            .modules
+            .is_empty()
+    );
+    assert_eq!(
+        limen_registry::left_in_place(&home).len(),
+        3,
+        "what stays is named"
+    );
+
+    // The next start: the three are named again, and nothing is changed.
+    let before = tree(&home);
+    let again = done(migrate(&home).unwrap());
+    assert!(again.adopted.is_empty() && again.moved.is_empty());
+    assert_eq!(again.left, moved.left);
+    assert_eq!(changed(&before, &tree(&home)), Vec::<String>::new());
+
+    // Another root is read as it always was, and is not rearranged.
+    let dirs = collect_module_dirs_in(&[modules.clone(), extra.clone()], &home).unwrap();
+    assert!(dirs.contains(&extra.join("mine")), "{dirs:?}");
+    assert_eq!(tree(&extra), extra_before);
+    assert!(!extra.join("local").exists());
+
+    // And the place freed: at the next start it goes there.
+    std::fs::remove_dir_all(modules.join("local/taken")).unwrap();
+    assert_eq!(done(migrate(&home).unwrap()).adopted, ["taken"]);
+    assert_eq!(loaded_in(&home)["taken"], modules.join("local/taken"));
+}
+
+/// A home laid out as `modules/<name>/<version>/`, with a lockfile of
+/// format 2 — a build of this Limen that was never released — is moved by
+/// the same move, whole or cut short.
+#[test]
+fn a_home_laid_out_by_version_alone_is_moved_too() {
+    let make = |tag: &str| {
+        let home = tmp(tag);
+        let modules = home.join("modules");
+        write_module(&modules.join("sysinfo/1.0.0"), "sysinfo", "1.0.0", false);
+        write_module(&modules.join("thirdp/2.0.0"), "thirdp", "2.0.0", false);
+        write_module(&modules.join("mine"), "mine", "0.1.0", false);
+        let digest = |at: &str| digest_dir(&modules.join(at)).unwrap();
+        let lock = format!(
+            "version = 2\n\n\
+             [[module]]\nname = \"mine\"\nsource = \"path\"\npath = \"/home/me/mine\"\nactive = \"0.1.0\"\n\n\
+             [[module.installed]]\nversion = \"0.1.0\"\ndigest = \"{}\"\n\n\
+             [[module]]\nname = \"sysinfo\"\nsource = \"website\"\nactive = \"1.0.0\"\n\n\
+             [module.owner]\nkind = \"team\"\n\n\
+             [[module.installed]]\nversion = \"1.0.0\"\ndigest = \"{}\"\nsigned_by = \"CRC-BARRACUDA\"\n\n\
+             [[module]]\nname = \"thirdp\"\nsource = \"git\"\nrepo = \"someone/limen-thirdp\"\nactive = \"2.0.0\"\n\n\
+             [[module.installed]]\nversion = \"2.0.0\"\ndigest = \"{}\"\n",
+            digest("mine"),
+            digest("sysinfo/1.0.0"),
+            digest("thirdp/2.0.0")
+        );
+        std::fs::write(home.join("limen.lock"), &lock).unwrap();
+        (home, lock)
+    };
+    let check = |home: &Path| {
+        let modules = home.join("modules");
+        let loaded = loaded_in(home);
+        assert_eq!(loaded["sysinfo"], modules.join("barracuda/sysinfo/1.0.0"));
+        assert_eq!(loaded["thirdp"], modules.join("github/thirdp/2.0.0"));
+        assert_eq!(loaded["mine"], modules.join("local/mine"));
+        let mut there: Vec<String> = std::fs::read_dir(&modules)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        there.sort();
+        assert_eq!(there, ["barracuda", "github", "local"]);
+        let text = std::fs::read_to_string(home.join("limen.lock")).unwrap();
+        assert!(text.starts_with("version = 3\n"), "{text}");
+        for item in Registry::new(home).verify().unwrap() {
+            assert_eq!(item.status, VerifyStatus::Ok, "{}", item.name);
+        }
+        // The copy is of 0.36.0's lockfile, for 0.36.0: none of this one.
+        assert!(!home.join("limen.lock.v1").exists());
+    };
+
+    let (home, _) = make("v2");
+    assert!(limen_registry::migration_pending(&home));
+    assert_eq!(loaded_in(&home).len(), 3, "before the move");
+    let moved = done(migrate_as(&home, false, None).unwrap());
+    assert_eq!(
+        moved.moved,
+        ["local/mine", "barracuda/sysinfo", "github/thirdp"]
+    );
+    check(&home);
+    assert_eq!(migrate(&home).unwrap(), Migration::NotNeeded);
+
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        let (home, lock) = make("v2-cut");
+        if migrate_as(&home, false, Some(steps)).is_ok() {
+            break;
+        }
+        assert_eq!(loaded_in(&home).len(), 3, "cut short after step {steps}");
+        // The lockfile is written last: until then it is the old one.
+        if limen_registry::migration_pending(&home) {
+            assert_eq!(
+                std::fs::read_to_string(home.join("limen.lock")).unwrap(),
+                lock
+            );
+            done(migrate_as(&home, false, None).unwrap());
+        } else {
+            assert_eq!(
+                migrate_as(&home, false, None).unwrap(),
+                Migration::NotNeeded
+            );
+        }
+        check(&home);
+    }
+    assert!(steps > 6, "{steps}");
+}
+
+/// Modules that are called as the directories Limen keeps — on record or
+/// put there by hand — are in the way of them. They are put aside first, so
+/// that nothing is made inside a module, and end where they belong.
+#[test]
+fn a_module_called_as_an_owners_directory_is_moved_out_of_its_way() {
+    let make = |tag: &str| {
+        let home = tmp(tag);
+        let modules = home.join("modules");
+        // Somebody's module called `barracuda`; the team's called `github`;
+        // one of the user's own called `local`; and an ordinary one of each.
+        write_module(&modules.join("barracuda"), "barracuda", "1.0.0", false);
+        write_module(&modules.join("github"), "github", "2.0.0", false);
+        write_module(&modules.join("local"), "local", "0.1.0", false);
+        write_module(&modules.join("sysinfo"), "sysinfo", "0.9.0", false);
+        write_module(&modules.join("thirdp"), "thirdp", "3.0.0", false);
+        let digest = |name: &str| digest_dir(&modules.join(name)).unwrap();
+        let lock = before::text(&[
+            before::entry(
+                "barracuda",
+                "1.0.0",
+                "git",
+                "someone/barracuda",
+                &digest("barracuda"),
+                "",
+            ),
+            before::entry(
+                "github",
+                "2.0.0",
+                "git",
+                "CRC-BARRACUDA/limen-github",
+                &digest("github"),
+                "CRC-BARRACUDA",
+            ),
+            before::entry(
+                "sysinfo",
+                "0.9.0",
+                "git",
+                "CRC-BARRACUDA/limen-sysinfo",
+                &digest("sysinfo"),
+                "CRC-BARRACUDA",
+            ),
+            before::entry(
+                "thirdp",
+                "3.0.0",
+                "git",
+                "someone/limen-thirdp",
+                &digest("thirdp"),
+                "",
+            ),
+        ]);
+        std::fs::write(home.join("limen.lock"), &lock).unwrap();
+        let files: BTreeMap<String, BTreeMap<String, Vec<u8>>> = std::fs::read_dir(&modules)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|dir| (name_in(&dir), tree(&dir)))
+            .collect();
+        (home, files)
+    };
+    let whole = |home: &Path, files: &BTreeMap<String, BTreeMap<String, Vec<u8>>>, when: &str| {
+        let loaded = loaded_in(home);
+        assert_eq!(
+            loaded.keys().collect::<Vec<_>>(),
+            files.keys().collect::<Vec<_>>(),
+            "{when}"
+        );
+        for (name, dir) in &loaded {
+            assert_eq!(&tree(dir), &files[name], "{when}: the files of {name}");
+        }
+    };
+    let check = |home: &Path| {
+        let modules = home.join("modules");
+        let loaded = loaded_in(home);
+        assert_eq!(
+            loaded["barracuda"],
+            modules.join("github/barracuda/1.0.0"),
+            "by the lockfile, not by the name"
+        );
+        assert_eq!(loaded["github"], modules.join("barracuda/github/2.0.0"));
+        assert_eq!(loaded["local"], modules.join("local/local"));
+        assert_eq!(loaded["sysinfo"], modules.join("barracuda/sysinfo/0.9.0"));
+        assert_eq!(loaded["thirdp"], modules.join("github/thirdp/3.0.0"));
+        let mut there: Vec<String> = std::fs::read_dir(&modules)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        there.sort();
+        assert_eq!(there, ["barracuda", "github", "local"]);
+        for item in Registry::new(home).verify().unwrap() {
+            assert_eq!(item.status, VerifyStatus::Ok, "{}", item.name);
+        }
+    };
+
+    let (home, files) = make("owners");
+    whole(&home, &files, "as 0.36.0 left it");
+    let moved = done(migrate_as(&home, false, None).unwrap());
+    assert!(
+        moved.failed.is_empty() && moved.left.is_empty(),
+        "{moved:?}"
+    );
+    assert_eq!(moved.adopted, ["local"]);
+    check(&home);
+    whole(&home, &files, "after the move");
+
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        let (home, files) = make("owners-cut");
+        let when = format!("cut short after step {steps}");
+        if migrate_as(&home, false, Some(steps)).is_ok() {
+            break;
+        }
+        whole(&home, &files, &when);
+        match migrate_as(&home, false, None).unwrap() {
+            Migration::Done(moved) => assert!(moved.failed.is_empty(), "{when}: {moved:?}"),
+            Migration::NotNeeded => {}
+            other => panic!("{when}: {other:?}"),
+        }
+        check(&home);
+        whole(&home, &files, &format!("{when}, then finished"));
+    }
 }

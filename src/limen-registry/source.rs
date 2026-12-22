@@ -26,8 +26,17 @@ pub enum SourceSpec {
 /// What a reference that names a repository is answered with.
 pub(crate) fn no_repositories(reference: &str) -> String {
     format!(
-        "installing from a repository is no longer supported ({reference}): a module comes from the \
-         Limen website, by its name, or from a local directory"
+        "Limen no longer installs from GitHub or any other repository ({reference}). A module of the \
+         team's is added by its name, e.g. `limen-cli add sysinfo`"
+    )
+}
+
+/// What a module of another owner than the team is answered with: the
+/// website may have it, and this Limen does not install it.
+pub(crate) fn no_other_publishers(owner: &str, name: &str) -> String {
+    format!(
+        "{owner}/{name} is a module of another publisher ({owner}): modules of other publishers are \
+         not supported in this version of Limen yet"
     )
 }
 
@@ -173,6 +182,20 @@ pub(crate) fn catalogue_name(input: &str) -> Option<(&str, Option<&str>)> {
     (!name.is_empty() && !Path::new(input).exists()).then_some((name, version))
 }
 
+/// A reference that is a module's full name — `barracuda/sysinfo`,
+/// `org1/scan@2.0.0` — as its owner, its name and the version asked for.
+/// Not what is on the disk, as with [`catalogue_name`].
+pub(crate) fn full_name(input: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (owner, rest) = input.split_once('/')?;
+    let (name, version) = match rest.split_once('@') {
+        Some((name, version)) => (name, Some(version)),
+        None => (rest, None),
+    };
+    let plain = crate::migrate::plain_name;
+    (plain(owner) && plain(name) && version.is_none_or(plain) && !Path::new(input).exists())
+        .then_some((owner, name, version))
+}
+
 /// The `owner/repo` slug if `repo` points at GitHub (shorthand or a github.com
 /// URL), else `None`. Nothing is fetched from a repository any more: this
 /// reads what an older Limen recorded, and what a catalogue entry links to.
@@ -305,9 +328,27 @@ mod tests {
             assert_eq!(catalogue_name(repo), None, "{repo}");
             let said = format!("{:#}", SourceSpec::parse_ref(repo).unwrap_err());
             assert!(
-                said.contains("installing from a repository is no longer supported"),
+                said.contains("Limen no longer installs from GitHub"),
                 "{said}"
             );
+        }
+        // An owner and a name, with a version or without; not a URL, and not
+        // what has more parts.
+        assert_eq!(full_name("org1/scan"), Some(("org1", "scan", None)));
+        assert_eq!(
+            full_name("barracuda/sysinfo@0.2.0"),
+            Some(("barracuda", "sysinfo", Some("0.2.0")))
+        );
+        for not in [
+            "sysinfo",
+            "a/b/c",
+            "../x",
+            "a/..",
+            "https://github.com/a/b",
+            "git@github.com:a/b.git",
+            "/a",
+        ] {
+            assert_eq!(full_name(not), None, "{not}");
         }
         // Nor is anything written as a path — there or not: a mistyped path
         // is a missing directory, not a module to look up.

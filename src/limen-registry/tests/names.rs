@@ -21,17 +21,17 @@ impl Fenced {
     fn new() -> Self {
         let fence = tmp("fence");
         let home = fence.join("home");
-        std::fs::create_dir_all(home.join("modules/kept/1.0.0")).unwrap();
+        std::fs::create_dir_all(home.join("modules/barracuda/kept/1.0.0")).unwrap();
         std::fs::write(home.join("vault.json"), "{\"secrets\":1}").unwrap();
         std::fs::write(home.join("trust.json"), "{}").unwrap();
         std::fs::write(
-            home.join("modules/kept/1.0.0/limen.toml"),
+            home.join("modules/barracuda/kept/1.0.0/limen.toml"),
             "[module]\nname = \"kept\"\nversion = \"1.0.0\"\nlanguage = \"python\"\nentry = \"main.py\"\n",
         )
         .unwrap();
         std::fs::write(
             home.join("limen.lock"),
-            "version = 2\n\n[[module]]\nname = \"kept\"\nsource = \"website\"\nactive = \"1.0.0\"\n\n\
+            "version = 3\n\n[[module]]\nname = \"kept\"\nsource = \"website\"\nactive = \"1.0.0\"\n\n\
              [module.owner]\nkind = \"team\"\n\n[[module.installed]]\nversion = \"1.0.0\"\ndigest = \"sha256:00\"\n",
         )
         .unwrap();
@@ -77,11 +77,14 @@ fn removing_takes_a_modules_name_and_nothing_else() {
         "",
         ".",
         "..",
-        "a/b",
         "..\\x",
         "../beside",
         "kept/..",
-        "kept/1.0.0",
+        "../kept",
+        "barracuda/..",
+        "barracuda/kept/1.0.0",
+        "/kept",
+        "barracuda/",
         ".hidden",
         "C:x",
         outside.to_str().unwrap(),
@@ -94,10 +97,21 @@ fn removing_takes_a_modules_name_and_nothing_else() {
         );
         assert_eq!(at.all(), before, "after `remove {name:?}`");
     }
-    // A module's name that nothing is installed under: not an error, and
-    // nothing done.
-    assert!(!reg.remove("nobody").unwrap());
-    assert_eq!(at.all(), before);
+    // A module's name that nothing is installed under — alone, or with an
+    // owner: not an error, and nothing done. Nor is an owner's directory a
+    // module to remove, though it is there under that very name.
+    for name in [
+        "nobody",
+        "a/b",
+        "kept/1.0.0",
+        "github/kept",
+        "barracuda",
+        "local",
+        "github",
+    ] {
+        assert!(!reg.remove(name).unwrap(), "{name}");
+        assert_eq!(at.all(), before, "after `remove {name:?}`");
+    }
 }
 
 #[test]
@@ -119,11 +133,15 @@ fn a_module_put_in_the_folder_by_hand_is_removed_by_its_name() {
     assert!(!at.home.join("modules/byhand").exists());
     // It had no entry: the lockfile is as it was, and the others are there.
     assert_eq!(std::fs::read(at.home.join("limen.lock")).unwrap(), lock);
-    assert!(at.home.join("modules/kept/1.0.0/limen.toml").is_file());
+    assert!(
+        at.home
+            .join("modules/barracuda/kept/1.0.0/limen.toml")
+            .is_file()
+    );
 
     // And an installed one: every version, and its entry.
     assert!(reg.remove("kept").unwrap());
-    assert!(!at.home.join("modules/kept").exists() && reg.list().unwrap().is_empty());
+    assert!(!at.home.join("modules/barracuda").exists() && reg.list().unwrap().is_empty());
     assert!(at.home.join("vault.json").is_file() && at.fence.join("beside/deep/file").is_file());
 }
 
@@ -207,7 +225,7 @@ fn nothing_is_cleared_for_a_module_whose_recorded_version_is_not_there() {
     let at = Fenced::new();
     let reg = Registry::new(&at.home);
     let manifest = |version: &str| {
-        let dir = at.home.join("modules/kept").join(version);
+        let dir = at.home.join("modules/barracuda/kept").join(version);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("limen.toml"),
@@ -219,10 +237,16 @@ fn nothing_is_cleared_for_a_module_whose_recorded_version_is_not_there() {
     // Recorded and there, with an older one beside it: the older one goes.
     let older = manifest("0.9.0");
     reg.tidy().unwrap();
-    assert!(!older.exists() && at.home.join("modules/kept/1.0.0/limen.toml").is_file());
+    assert!(
+        !older.exists()
+            && at
+                .home
+                .join("modules/barracuda/kept/1.0.0/limen.toml")
+                .is_file()
+    );
 
     // The lockfile says 1.0.0; the disk has only 2.0.0.
-    std::fs::remove_dir_all(at.home.join("modules/kept/1.0.0")).unwrap();
+    std::fs::remove_dir_all(at.home.join("modules/barracuda/kept/1.0.0")).unwrap();
     let only = manifest("2.0.0");
     let before = at.all();
     reg.tidy().unwrap();

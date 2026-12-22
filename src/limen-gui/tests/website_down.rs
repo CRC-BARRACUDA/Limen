@@ -85,7 +85,7 @@ fn a_website_that_is_away_is_said_so_with_the_list_it_gave_last() {
     // An install meanwhile: not a failure of the module, the website away.
     // Nothing is installed, and what was asked is the website alone.
     web.put(
-        "/site/api/v1/modules/alpha/versions/latest",
+        "/site/api/v1/modules/barracuda/alpha/versions/latest",
         503,
         r#"{"error":"registry_unavailable"}"#,
     );

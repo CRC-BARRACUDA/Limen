@@ -49,6 +49,9 @@ pub struct Fake {
     asked: Mutex<Vec<(String, String)>>,
 }
 
+/// The team, as the website names the owner of its modules.
+pub const TEAM: &str = r#"{"kind":"team","slug":"barracuda","name":"Barracuda"}"#;
+
 /// The server, started on first use.
 pub fn server() -> &'static Fake {
     static FAKE: OnceLock<&'static Fake> = OnceLock::new();
@@ -132,7 +135,7 @@ impl Fake {
             .iter()
             .map(|(name, repo, version)| {
                 format!(
-                    r#"{{"name":"{name}","owner":{{"kind":"team"}},"repo":"{repo}","version":"{version}",
+                    r#"{{"name":"{name}","owner":{TEAM},"repo":"{repo}","version":"{version}",
                         "visibility":"public","language":"python"}}"#
                 )
             })
@@ -152,7 +155,7 @@ impl Fake {
         signature: Option<&[u8]>,
         libraries: &[Library],
     ) {
-        let at = format!("/site/api/v1/modules/{name}/versions/{version}");
+        let at = format!("/site/api/v1/modules/barracuda/{name}/versions/{version}");
         let source = archive(&format!("{name}-{version}"), dir);
         let signed = |s: Option<&[u8]>| s.map(|s| format!(r#""{}""#, base64(s))).unwrap_or("null".into());
         let assets: Vec<String> = libraries
@@ -170,7 +173,7 @@ impl Fake {
             })
             .collect();
         let document = format!(
-            r#"{{"name":"{name}","owner":{{"kind":"team"}},"repo":"{repo}","version":"{version}",
+            r#"{{"name":"{name}","owner":{TEAM},"repo":"{repo}","version":"{version}",
                 "visibility":"public","commit":"0123456789abcdef",
                 "signature":{},"source":{{"size":{},"sha256":"{}"}},"assets":[{}]}}"#,
             signed(signature),
@@ -180,7 +183,11 @@ impl Fake {
         );
         self.put(&format!("{at}/source"), 200, source);
         self.put(&at, 200, document.clone());
-        self.put(&format!("/site/api/v1/modules/{name}/versions/latest"), 200, document);
+        self.put(
+            &format!("/site/api/v1/modules/barracuda/{name}/versions/latest"),
+            200,
+            document,
+        );
     }
 
     /// The website's API root on this server: one corner of it a test, so

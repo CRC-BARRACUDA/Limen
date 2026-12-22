@@ -191,6 +191,14 @@ pub struct Words {
     pub description: Option<String>,
 }
 
+/// The team, as an owner: the `{owner}` of its modules' addresses, and the
+/// directory they are installed in.
+pub const TEAM_SLUG: &str = "barracuda";
+
+/// What is never a workspace's slug: the team's, and the directories Limen
+/// keeps for itself.
+pub const RESERVED_OWNERS: [&str; 4] = [TEAM_SLUG, "limen", "local", "github"];
+
 /// Whose a module is, as the website says it.
 ///
 /// Said by the website, and so believed for nothing that matters: what makes
@@ -217,6 +225,17 @@ pub enum Owner {
 impl Owner {
     pub fn is_team(&self) -> bool {
         matches!(self, Owner::Team)
+    }
+
+    /// The owner as it stands in a module's full name and in its address:
+    /// `barracuda` for the team — by this Limen's word, not the website's —
+    /// and a workspace's slug. `None` for an owner that has none.
+    pub fn slug(&self) -> Option<&str> {
+        match self {
+            Owner::Team => Some(TEAM_SLUG),
+            Owner::Workspace { slug, .. } if !slug.is_empty() => Some(slug),
+            _ => None,
+        }
     }
 }
 
@@ -264,6 +283,11 @@ impl<'de> Deserialize<'de> for Owner {
             "team" => Owner::Team,
             // A workspace is its id: one without is not one that can be
             // told from another.
+            // A workspace under the team's name, or under one of Limen's
+            // own directories, is not a workspace.
+            "workspace" if RESERVED_OWNERS.contains(&said.slug.as_str()) => {
+                Owner::Unknown(format!("a workspace called {}", said.slug))
+            }
             "workspace" if !said.id.is_empty() => Owner::Workspace {
                 id: said.id,
                 slug: said.slug,
@@ -321,6 +345,10 @@ pub struct CatalogueEntry {
     /// For a native module, the platforms it has a library for.
     #[serde(default)]
     pub platforms: Vec<Platform>,
+    /// Which Limen it needs, as its manifest says (`">=1.0.0"`); none when
+    /// it does not say.
+    #[serde(default)]
+    pub limen: Option<String>,
     #[serde(default)]
     pub published_at: String,
 }
@@ -357,6 +385,9 @@ pub struct VersionSummary {
     pub version: String,
     #[serde(default)]
     pub platforms: Vec<Platform>,
+    /// Which Limen it needs; none when its manifest does not say.
+    #[serde(default)]
+    pub limen: Option<String>,
     #[serde(default)]
     pub published_at: String,
 }
@@ -423,6 +454,10 @@ pub struct Version {
     pub source: File,
     #[serde(default)]
     pub assets: Vec<Asset>,
+    /// Which Limen it needs; none when its manifest does not say. The
+    /// manifest itself is what is checked once the files are here.
+    #[serde(default)]
+    pub limen: Option<String>,
     #[serde(default)]
     pub published_at: String,
 }
@@ -560,40 +595,80 @@ pub fn remembered_catalogue() -> Vec<CatalogueEntry> {
         .unwrap_or_default()
 }
 
-/// A module and its published versions.
-pub fn module(name: &str, wait: Wait) -> R<Module> {
+/// The address of a module: `/modules/{owner}/{name}`. A module is its
+/// owner and its name; `owner` is `barracuda` for the team's, or a
+/// workspace's slug.
+fn module_path(owner: &str, name: &str) -> R<String> {
+    plain("module", owner)?;
     plain("module", name)?;
-    get(&format!("/modules/{name}"), wait)
+    Ok(format!("/modules/{owner}/{name}"))
+}
+
+/// A module and its published versions. The answer has to be of the module
+/// that was asked for, the owner's too.
+pub fn module(owner: &str, name: &str, wait: Wait) -> R<Module> {
+    let found: Module = get(&module_path(owner, name)?, wait)?;
+    if found.name != name || found.owner.slug() != Some(owner) {
+        return Err(WebError::Unavailable(format!(
+            "asked for {owner}/{name}, answered with {}/{}",
+            found.owner.slug().unwrap_or("?"),
+            found.name
+        )));
+    }
+    Ok(found)
 }
 
 /// One version of a module; `version` may be `latest`, the newest stable one.
 /// The answer has to be of the module that was asked for: one under another
-/// name is not an answer.
-pub fn version(name: &str, version: &str, wait: Wait) -> R<Version> {
-    plain("module", name)?;
+/// name, or another owner's, is not an answer.
+pub fn version(owner: &str, name: &str, version: &str, wait: Wait) -> R<Version> {
+    let at = module_path(owner, name)?;
     plain("version", version)?;
-    let found: Version = get(&format!("/modules/{name}/versions/{version}"), wait)?;
-    if found.name != name || (version != "latest" && found.version != version) {
+    let found: Version = get(&format!("{at}/versions/{version}"), wait)?;
+    if found.name != name
+        || found.owner.slug() != Some(owner)
+        || (version != "latest" && found.version != version)
+    {
         return Err(WebError::Unavailable(format!(
-            "asked for {name} {version}, answered with {} {}",
-            found.name, found.version
+            "asked for {owner}/{name} {version}, answered with {}/{} {}",
+            found.owner.slug().unwrap_or("?"),
+            found.name,
+            found.version
         )));
     }
     plain("version", &found.version)?;
     Ok(found)
 }
 
-/// Download a version's source archive to `dest`. The address is this
-/// client's own — never one the website gave.
+/// The address of a version that was read: this client's own, built from
+/// the names — never one the website gave.
+fn version_path(of: &Version) -> R<String> {
+    let owner = of.owner.slug().ok_or_else(|| WebError::Missing {
+        code: "module_not_found".into(),
+        description: format!("{} has no owner to ask for it by", of.name),
+    })?;
+    plain("version", &of.version)?;
+    Ok(format!(
+        "{}/versions/{}",
+        module_path(owner, &of.name)?,
+        of.version
+    ))
+}
+
+/// Download a version's source archive to `dest`.
 pub fn source(of: &Version, dest: &Path) -> R<()> {
-    download(&format!("/modules/{}/versions/{}/source", of.name, of.version), &of.source.sha256, dest)
+    download(
+        &format!("{}/source", version_path(of)?),
+        &of.source.sha256,
+        dest,
+    )
 }
 
 /// Download one of a version's libraries to `dest`.
 pub fn asset(of: &Version, which: &Asset, dest: &Path) -> R<()> {
     plain("asset", &which.filename)?;
     download(
-        &format!("/modules/{}/versions/{}/assets/{}", of.name, of.version, which.filename),
+        &format!("{}/assets/{}", version_path(of)?, which.filename),
         &which.sha256,
         dest,
     )

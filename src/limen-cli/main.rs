@@ -73,7 +73,7 @@ enum Command {
         targets: Vec<String>,
     },
     /// Install a module (and its dependencies): one of the website's
-    /// catalogue by its name, or a local path.
+    /// catalogue by its name, or a local path — copied into `modules/local/`.
     Add {
         /// e.g. `sysinfo`, `sysinfo@0.2.0`, `./path/to/module`, `file:/abs`.
         reference: String,
@@ -93,7 +93,8 @@ enum Command {
         #[arg(long)]
         allow_unsigned: bool,
     },
-    /// Uninstall a module by name.
+    /// Uninstall a module, by its name or — when there are several of one
+    /// name — its full name: `barracuda/sysinfo`, `local/sysinfo`.
     Remove { name: String },
     /// Show each module's declared permissions and trust status.
     Permissions,
@@ -187,7 +188,7 @@ fn main() -> Result<()> {
             for e in &report.installed {
                 println!(
                     "  {} v{} [{}] {}",
-                    e.name,
+                    e.full_name(),
                     e.version(),
                     e.source,
                     short_digest(e.digest())
@@ -242,19 +243,24 @@ fn main() -> Result<()> {
                 // MARK: whose it is — "official" is the team's signature on
                 // the team's module, with its files unchanged since.
                 set_the_website();
+                // By its full name: owner and name.
                 println!(
-                    "{:<14} {:<9} {:<7} {:<11} FROM",
+                    "{:<26} {:<9} {:<7} {:<11} FROM",
                     "MODULE", "VERSION", "SOURCE", "MARK"
                 );
                 for e in &locked {
                     println!(
-                        "{:<14} {:<9} {:<7} {:<11} {}",
-                        e.name,
+                        "{:<26} {:<9} {:<7} {:<11} {}",
+                        e.full_name(),
                         e.version(),
                         e.source,
                         reg.standing(e).word(),
                         e.origin()
                     );
+                }
+                // Of two with one name, which runs.
+                for note in limen_registry::loadable(&paths::home()).notes {
+                    println!("{note}");
                 }
             }
         }
@@ -264,7 +270,12 @@ fn main() -> Result<()> {
             let report = reg.update(name.as_deref()).map_err(explain_unsigned)?;
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {
-                println!("  {} v{} {}", e.name, e.version(), short_digest(e.digest()));
+                println!(
+                    "  {} v{} {}",
+                    e.full_name(),
+                    e.version(),
+                    short_digest(e.digest())
+                );
             }
             for note in &report.notes {
                 println!("  {note}");

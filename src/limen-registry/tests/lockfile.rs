@@ -65,7 +65,7 @@ fn the_file_comes_back_as_it_was_written() {
     let path = tmp("lock").join("limen.lock");
     every_kind().save(&path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.starts_with("version = 2\n"), "{text}");
+    assert!(text.starts_with("version = 3\n"), "{text}");
 
     let back = Lockfile::load(&path).unwrap();
     assert_eq!(back.version, LOCKFILE_FORMAT);
@@ -166,7 +166,7 @@ fn limen_0_36_0_cannot_read_a_file_with_entries_and_so_does_not_rewrite_it() {
                 !["version =", "reference =", "digest ="]
                     .iter()
                     .any(|k| line.starts_with(k))
-                    || line == "version = 2",
+                    || line == "version = 3",
                 "{line}"
             );
         }
@@ -258,11 +258,11 @@ fn a_file_with_no_entries_is_empty_to_0_36_0_and_what_it_writes_is_seen_as_old()
 #[test]
 fn a_file_of_a_later_format_is_refused_and_left_alone() {
     let path = tmp("lock").join("limen.lock");
-    let later = "version = 3\n\n[[module]]\nname = \"m\"\nsource = \"website\"\nactive = \"1.0.0\"\nheld = true\n";
+    let later = "version = 4\n\n[[module]]\nname = \"m\"\nsource = \"website\"\nactive = \"1.0.0\"\nheld = true\n";
     std::fs::write(&path, later).unwrap();
     let err = format!("{:#}", Lockfile::load(&path).unwrap_err());
     assert!(
-        err.contains("format 3")
+        err.contains("format 4")
             && err.contains("newer Limen")
             && err.contains("Nothing was changed"),
         "{err}"
@@ -299,8 +299,8 @@ fn upsert_replaces_and_remove_deletes() {
     lock.upsert(at("0.2.0"));
     assert_eq!(lock.modules.len(), 1);
     assert_eq!(lock.modules[0].version(), "0.2.0");
-    assert!(lock.remove("m"));
-    assert!(!lock.remove("m"));
+    assert!(lock.remove("barracuda", "m"));
+    assert!(!lock.remove("barracuda", "m"));
     assert!(lock.modules.is_empty());
 }
 
@@ -416,5 +416,88 @@ fn the_lock_is_taken_on_a_file_that_can_only_be_read() {
     assert!(
         taken.unwrap() >= released,
         "the second was let in while the first held it"
+    );
+}
+
+/// Whose directory a module is kept in is the entry's to say, never the
+/// name's: by where it came from.
+#[test]
+fn the_owner_is_by_the_entry_and_never_by_the_name() {
+    let git = |name: &str, repo: &str| {
+        let mut m = entry(name, "git");
+        m.repo = repo.into();
+        m
+    };
+    let mut of_workspace = entry("scan", "website");
+    of_workspace.owner = Some(LockOwner::Workspace {
+        id: "6f1c2a9e".into(),
+        slug: "org1".into(),
+    });
+    let mut of_team = entry("scan", "website");
+    of_team.owner = Some(LockOwner::Team);
+    for (module, full) in [
+        (of_team.clone(), "barracuda/scan"),
+        (git("scan", "CRC-BARRACUDA/limen-scan"), "barracuda/scan"),
+        (
+            git("scan", "https://github.com/crc-barracuda/limen-scan.git"),
+            "barracuda/scan",
+        ),
+        // A fork that kept the name, and one that calls itself the team's.
+        (git("scan", "someone/limen-scan"), "github/scan"),
+        (git("barracuda", "someone/barracuda"), "github/barracuda"),
+        (entry("barracuda", "path"), "local/barracuda"),
+        (entry("scan", "path"), "local/scan"),
+        (of_workspace.clone(), "org1/scan"),
+    ] {
+        assert_eq!(module.full_name(), full);
+    }
+
+    // Three modules of one name are three entries, and the one that runs
+    // is the user's own, then the team's.
+    let mut lock = Lockfile::default();
+    lock.upsert(of_workspace);
+    lock.upsert(of_team);
+    assert_eq!(lock.entry("scan").unwrap().full_name(), "barracuda/scan");
+    lock.upsert(entry("scan", "path"));
+    assert_eq!(lock.modules.len(), 3);
+    assert_eq!(lock.entry("scan").unwrap().full_name(), "local/scan");
+    assert_eq!(lock.exact("org1", "scan").unwrap().source, "website");
+    assert!(lock.exact("github", "scan").is_none());
+    let path = tmp("lock").join("limen.lock");
+    lock.save(&path).unwrap();
+    let back = Lockfile::load(&path).unwrap();
+    let names: Vec<String> = back.modules.iter().map(|m| m.full_name()).collect();
+    assert_eq!(names, ["barracuda/scan", "local/scan", "org1/scan"]);
+    assert!(lock.remove("local", "scan") && !lock.remove("local", "scan"));
+    assert_eq!(lock.modules.len(), 2);
+
+    // An owner that is not one directory's name is not read.
+    let said = format!(
+        "{:#}",
+        Lockfile::parse(
+            "version = 3\n\n[[module]]\nname = \"scan\"\nsource = \"website\"\n\n\
+             [module.owner]\nkind = \"workspace\"\nid = \"w\"\nslug = \"../..\"\n"
+        )
+        .unwrap_err()
+    );
+    assert!(said.contains("is not a module's name"), "{said}");
+}
+
+/// A file of format 2 — written by a build of this Limen that was never
+/// released, with the modules in `modules/<name>/<version>/` — is read, and
+/// its modules are still to be moved.
+#[test]
+fn a_file_of_format_2_is_read_and_its_modules_are_still_to_be_moved() {
+    let text = "version = 2\n\n[[module]]\nname = \"m\"\nsource = \"website\"\nactive = \"1.0.0\"\n\n\
+                [module.owner]\nkind = \"team\"\n\n[[module.installed]]\nversion = \"1.0.0\"\ndigest = \"sha256:00\"\n";
+    let lock = Lockfile::parse(text).unwrap();
+    assert!(lock.unmigrated);
+    assert_eq!(lock.modules[0].full_name(), "barracuda/m");
+    // With nothing installed there is nothing to move.
+    assert!(!Lockfile::parse("version = 2\n").unwrap().unmigrated);
+    assert!(
+        !Lockfile::parse(&text.replace("version = 2", "version = 3"))
+            .unwrap()
+            .unmigrated
     );
 }

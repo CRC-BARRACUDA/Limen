@@ -61,8 +61,7 @@ fn supervise_moves_nothing() {
         lock
     );
     assert!(
-        home.join("modules/greeter/limen.toml").is_file()
-            && !home.join("modules/greeter/0.4.0").exists()
+        home.join("modules/greeter/limen.toml").is_file() && !home.join("modules/github").exists()
     );
     assert!(!home.join("limen.lock.v1").exists() && !home.join("limen.lock.busy").exists());
     let _ = std::fs::remove_dir_all(&home);
@@ -82,13 +81,13 @@ fn any_other_command_moves_the_modules_first() {
     let listed = text(&out.stdout);
     let line = listed
         .lines()
-        .find(|l| l.starts_with("greeter"))
+        .find(|l| l.starts_with("github/greeter"))
         .unwrap_or_else(|| panic!("{listed}"));
     let columns: Vec<&str> = line.split_whitespace().collect();
     assert_eq!(
         columns,
         [
-            "greeter",
+            "github/greeter",
             "0.4.0",
             "git",
             "from",
@@ -98,8 +97,8 @@ fn any_other_command_moves_the_modules_first() {
     );
 
     assert!(
-        home.join("modules/greeter/0.4.0/main.py").is_file()
-            && !home.join("modules/greeter/limen.toml").exists()
+        home.join("modules/github/greeter/0.4.0/main.py").is_file()
+            && !home.join("modules/greeter").exists()
     );
     assert_eq!(
         std::fs::read_to_string(home.join("limen.lock.v1")).unwrap(),
@@ -108,7 +107,7 @@ fn any_other_command_moves_the_modules_first() {
     assert!(
         std::fs::read_to_string(home.join("limen.lock"))
             .unwrap()
-            .starts_with("version = 2\n")
+            .starts_with("version = 3\n")
     );
 
     // And it is found where it is now. The second start has nothing to say.
@@ -138,7 +137,7 @@ fn any_other_command_moves_the_modules_first() {
         "{}",
         text(&out.stderr)
     );
-    assert!(!home.join("modules/greeter").exists());
+    assert!(!home.join("modules/github").exists());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -155,9 +154,11 @@ fn remove_deletes_nothing_by_a_name_that_is_a_path() {
         "..",
         ".",
         "",
-        "a/b",
+        "github/..",
+        "../greeter",
         "..\\x",
         "greeter/..",
+        "github/greeter/0.4.0",
         outside.to_str().unwrap(),
     ] {
         let out = limen(&home, &["remove", name]);
@@ -176,7 +177,7 @@ fn remove_deletes_nothing_by_a_name_that_is_a_path() {
             "after remove {name:?}"
         );
         assert!(
-            home.join("modules/greeter/0.4.0/main.py").is_file() && outside.is_dir(),
+            home.join("modules/github/greeter/0.4.0/main.py").is_file() && outside.is_dir(),
             "after remove {name:?}"
         );
     }
