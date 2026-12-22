@@ -1208,10 +1208,13 @@ impl eframe::App for LimenApp {
         // "Install anyway", to modules the team did not sign: the same install
         // or update again, this time accepted.
         let mut accept_unsigned = false;
+        // An install sent again after the question: from where it was.
+        let mut held_repo: Option<Option<String>> = None;
         let (mut add_module, mut update_module) = (add_module, update_module);
         match self.confirmed_unsigned(ctx) {
-            Some(crate::worker::HeldInstall::Add(reference)) => {
-                add_module = Some(reference);
+            Some(crate::worker::HeldInstall::Add { name, repo }) => {
+                held_repo = Some(repo);
+                add_module = Some(name);
                 accept_unsigned = true;
             }
             Some(crate::worker::HeldInstall::Update(name)) => {
@@ -1222,11 +1225,23 @@ impl eframe::App for LimenApp {
             Some(crate::worker::HeldInstall::Optional) => self.optional_install(true),
             None => {}
         }
-        if let Some(reference) = add_module {
+        if let Some(name) = add_module {
+            // A module is its name. One picked from the website's list is
+            // installed by it; one from GitHub's, from its repository.
+            let repo = held_repo.unwrap_or_else(|| {
+                self.remote
+                    .iter()
+                    .find(|r| r.name == name && !r.by_name)
+                    .map(|r| r.repo.clone())
+            });
             self.busy = true;
-            self.installing = Some(reference.clone());
-            self.status = format!("installing {reference}…");
-            self.worker.send(Command::AddModule { reference, accept_unsigned });
+            self.installing = Some(name.clone());
+            self.status = format!("installing {name}…");
+            self.worker.send(Command::AddModule {
+                name,
+                repo,
+                accept_unsigned,
+            });
         }
         if let Some(name) = update_module {
             // Close its tab first — its loaded UI is about to be replaced.

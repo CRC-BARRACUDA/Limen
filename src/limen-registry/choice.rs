@@ -137,7 +137,7 @@ pub fn probe() -> Probe {
         return Probe::Off;
     }
     forget();
-    match ask(|| website::catalogue(website::Wait::No)) {
+    match ask(|| website::team_modules(website::Wait::No)) {
         Tried::Website(listed) => Probe::Website { modules: listed.len() },
         Tried::Refused(_) => Probe::Busy,
         Tried::GitHub { why } => Probe::GitHub { why },

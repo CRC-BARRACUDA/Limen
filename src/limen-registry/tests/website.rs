@@ -244,7 +244,9 @@ fn the_module_list_is_the_catalogue_as_this_machine_can_use_it() {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let other_os = if os == "windows" { "linux" } else { "windows" };
     let entry = |name: &str, rest: &str| {
-        format!(r#"{{"name":"{name}","repo":"CRC-BARRACUDA/limen-{name}","version":"1.2.0",{rest}}}"#)
+        format!(
+            r#"{{"name":"{name}","owner":{{"kind":"team"}},"repo":"CRC-BARRACUDA/limen-{name}","version":"1.2.0",{rest}}}"#
+        )
     };
     let body = format!(
         r#"{{"modules":[{},{},{},{},{}]}}"#,
@@ -311,4 +313,126 @@ fn which_source_answers_is_asked_afresh() {
     limen_registry::set_website(None);
     assert_eq!(choice::probe(), Probe::Off);
     assert_eq!(web.asked(&catalogue).len(), before);
+}
+
+#[test]
+fn the_catalogue_is_read_as_the_website_writes_it_now() {
+    use limen_registry::website::Owner;
+    let (_held, web) = site();
+    limen_registry::set_registry_cache_dir(tmp("cache-owners"));
+    // As the website builds it: `repo` left out where there is none, an
+    // owner and a visibility on every entry.
+    let body = r#"{"modules":[
+        {"name":"probe","owner":{"kind":"team"},"repo":"CRC-BARRACUDA/limen-probe","version":"1.0.0",
+         "visibility":"public","language":"python","abi":"rpc","os":[],"tags":[],"capabilities":[],
+         "locales":{},"platforms":[],"published_at":"2026-12-20T10:18:29Z"},
+        {"name":"bare","owner":{"kind":"team"},"version":"0.1.0","visibility":"public","language":"python"},
+        {"name":"org1-scan","owner":{"kind":"workspace","id":"6f1c2a9e-0000-4000-8000-000000000001",
+         "slug":"org1","name":"Organization One"},"version":"2.0.0","visibility":"public","language":"python"},
+        {"name":"org2-gone","owner":{"kind":"workspace","id":"6f1c2a9e-0000-4000-8000-000000000002",
+         "slug":"org2","name":"Two","gone":true},"version":"1.0.0","visibility":"private","language":"python"},
+        {"name":"later","owner":{"kind":"federation","id":"x"},"version":"1.0.0","language":"python"},
+        {"name":"nobody","version":"1.0.0","language":"python"},
+        {"name":"broken","owner":{"kind":"team"},"version":7},
+        "not an entry at all"
+    ]}"#;
+    web.say(
+        &format!("{P}/modules"),
+        vec![Reply::new(200, body).header("ETag", "\"owners\"")],
+    );
+
+    // One entry that cannot be read costs that entry, not the catalogue.
+    let all = website::catalogue(Wait::Yes).unwrap();
+    let names: Vec<&str> = all.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["probe", "bare", "org1-scan", "org2-gone", "later", "nobody"]
+    );
+    assert_eq!(
+        (all[1].repo.as_str(), all[1].visibility.as_str()),
+        ("", "public")
+    );
+    assert!(all[0].owner.is_team());
+    assert_eq!(
+        all[2].owner,
+        Owner::Workspace {
+            id: "6f1c2a9e-0000-4000-8000-000000000001".into(),
+            slug: "org1".into(),
+            name: "Organization One".into(),
+            gone: false
+        }
+    );
+    assert!(matches!(&all[3].owner, Owner::Workspace { gone: true, .. }));
+    assert_eq!(all[3].visibility, "private");
+    assert_eq!(all[4].owner, Owner::Unknown("federation".into()));
+    assert_eq!(
+        all[5].owner,
+        Owner::Unknown(String::new()),
+        "no owner said: nobody's that is known here"
+    );
+
+    // What is shown and installed until Limen knows about organizations:
+    // the team's, with a repository or without.
+    let shown = |listed: Vec<website::CatalogueEntry>| {
+        listed.into_iter().map(|m| m.name).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(website::team_modules(Wait::Yes).unwrap()),
+        ["probe", "bare"]
+    );
+    assert_eq!(
+        shown(website::remembered_team_modules()),
+        ["probe", "bare"],
+        "from what was kept, the same"
+    );
+    let Tried::Website(cards) = limen_registry::list_website_modules("CRC-BARRACUDA") else {
+        panic!("not listed")
+    };
+    let cards: Vec<(&str, &str, &str, bool)> = cards
+        .iter()
+        .map(|m| (m.name.as_str(), m.repo.as_str(), m.url.as_str(), m.by_name))
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            ("bare", "", "", true),
+            (
+                "probe",
+                "CRC-BARRACUDA/limen-probe",
+                "https://github.com/CRC-BARRACUDA/limen-probe",
+                true
+            )
+        ]
+    );
+
+    // A module and a version say whose they are too, and need no repository.
+    web.put(
+        &format!("{P}/modules/org1-scan"),
+        200,
+        r#"{"name":"org1-scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},"repo":"",
+            "latest":"2.0.0","versions":[{"version":"2.0.0","visibility":"public","platforms":[],"published_at":""}]}"#,
+    );
+    let module = website::module("org1-scan", Wait::Yes).unwrap();
+    assert_eq!(
+        (module.repo.as_str(), module.latest.as_deref()),
+        ("", Some("2.0.0"))
+    );
+    assert!(matches!(module.owner, Owner::Workspace { .. }));
+    web.put(
+        &format!("{P}/modules/org1-scan/versions/2.0.0"),
+        200,
+        r#"{"name":"org1-scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},"version":"2.0.0",
+            "visibility":"public","manifest_toml":"","manifest":{},"digest":"sha256:00","signature":null,
+            "signed_by":"","source":{"url":"x","size":1,"sha256":"00"},"assets":[],"published_at":""}"#,
+    );
+    let version = website::version("org1-scan", "2.0.0", Wait::Yes).unwrap();
+    assert_eq!(
+        (version.repo.as_str(), version.signature.as_deref()),
+        ("", None)
+    );
+    assert_eq!(
+        website::needs_newer_limen("org1-scan", &version.owner).as_deref(),
+        Some("org1-scan is published by the organization One: installing it needs a newer Limen")
+    );
+    assert_eq!(website::needs_newer_limen("probe", &Owner::Team), None);
 }

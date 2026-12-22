@@ -455,3 +455,87 @@ fn official_is_the_teams_signature_on_the_teams_module_unchanged() {
     reg.add(signed.to_str().unwrap()).unwrap();
     assert_eq!(standing(&reg, "signed-demo"), Standing::Local);
 }
+
+#[test]
+fn an_organizations_module_is_not_installed_by_this_limen() {
+    let (_held, web) = site();
+    let at = format!("{P}/modules/org1-scan/versions");
+    let document = r#"{"name":"org1-scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},
+        "version":"2.0.0","visibility":"public","signature":null,"source":{"size":1,"sha256":"00"},"assets":[]}"#;
+    web.put(&format!("{at}/latest"), 200, document);
+    web.put(&format!("{at}/2.0.0"), 200, document);
+
+    // By name, from the command line or from a card: said, and nothing
+    // fetched — the website may publish such modules before a Limen that
+    // knows about organizations is out.
+    for err in [
+        registry().add("org1-scan").unwrap_err(),
+        registry()
+            .add_by_name("org1-scan", Some("2.0.0"))
+            .unwrap_err(),
+    ] {
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("published by the organization One")
+                && err.contains("needs a newer Limen"),
+            "{err}"
+        );
+    }
+    assert!(
+        web.asked(&format!("{at}/2.0.0/source")).is_empty(),
+        "nothing was downloaded"
+    );
+    assert!(web.asked(&format!("{at}/latest/source")).is_empty());
+
+    // An owner of a kind not known here, or none said: the same.
+    web.put(
+        &format!("{P}/modules/later/versions/latest"),
+        200,
+        r#"{"name":"later","owner":{"kind":"federation"},"version":"1.0.0","source":{"size":1,"sha256":"00"}}"#,
+    );
+    let err = format!("{:#}", registry().add("later").unwrap_err());
+    assert!(
+        err.contains("a kind this Limen does not know (federation)"),
+        "{err}"
+    );
+
+    // The background check offers no update to one of them either, though
+    // a module of that name is installed from somewhere.
+    web.put(
+        &format!("{P}/modules"),
+        200,
+        r#"{"modules":[{"name":"org1-scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},
+            "version":"9.0.0","visibility":"public"}]}"#,
+    );
+    web.put(
+        "/api/repos/someone/limen-org1-scan/releases/latest",
+        404,
+        "{}",
+    );
+    let mine = vec![(
+        "org1-scan".to_string(),
+        "someone/limen-org1-scan".to_string(),
+        "1.0.0".to_string(),
+    )];
+    assert_eq!(available_updates(&mine).unwrap().len(), 0);
+}
+
+#[test]
+fn a_catalogue_module_is_told_by_its_name_not_by_a_repository_of_that_name() {
+    let (_held, web) = site();
+    web.catalogue(&[("probe", "CRC-BARRACUDA/limen-probe", "2.0.0")]);
+    web.put("/api/repos/someone/limen-probe/releases/latest", 404, "{}");
+    let installed = |repo: &str| vec![("probe".to_string(), repo.to_string(), "1.0.0".to_string())];
+    // The module of that name from that repository: the catalogue's version.
+    let found = available_updates(&installed(
+        "https://github.com/crc-barracuda/limen-probe.git",
+    ))
+    .unwrap();
+    assert_eq!(found.get("probe").map(String::as_str), Some("2.0.0"));
+    // Another repository's module that took the name is not the catalogue's.
+    assert!(
+        available_updates(&installed("someone/limen-probe"))
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -188,12 +188,119 @@ pub struct Words {
     pub description: Option<String>,
 }
 
+/// Whose a module is, as the website says it.
+///
+/// Said by the website, and so believed for nothing that matters: what makes
+/// a module the team's is the team's signature, checked on this machine. It
+/// decides what is shown and offered, and what is recorded as where a module
+/// came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    /// The Limen team.
+    Team,
+    /// A workspace: an organization that publishes modules of its own.
+    Workspace {
+        /// What identifies it. The slug and the name are for showing.
+        id: String,
+        slug: String,
+        name: String,
+        /// The workspace was deleted: there will be no updates.
+        gone: bool,
+    },
+    /// A kind this Limen does not know — or no owner said at all.
+    Unknown(String),
+}
+
+impl Owner {
+    pub fn is_team(&self) -> bool {
+        matches!(self, Owner::Team)
+    }
+}
+
+impl Default for Owner {
+    fn default() -> Self {
+        Owner::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Owner::Team => write!(f, "the Limen team"),
+            Owner::Workspace { name, slug, .. } if name.is_empty() => {
+                write!(f, "the organization {slug}")
+            }
+            Owner::Workspace { name, .. } => write!(f, "the organization {name}"),
+            Owner::Unknown(kind) if kind.is_empty() => {
+                write!(f, "an owner the website did not name")
+            }
+            Owner::Unknown(kind) => {
+                write!(f, "an owner of a kind this Limen does not know ({kind})")
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Owner {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Said {
+            #[serde(default)]
+            kind: String,
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            slug: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            gone: bool,
+        }
+        let said = Said::deserialize(from)?;
+        Ok(match said.kind.as_str() {
+            "team" => Owner::Team,
+            // A workspace is its id: one without is not one that can be
+            // told from another.
+            "workspace" if !said.id.is_empty() => Owner::Workspace {
+                id: said.id,
+                slug: said.slug,
+                name: said.name,
+                gone: said.gone,
+            },
+            _ => Owner::Unknown(said.kind),
+        })
+    }
+}
+
+/// What installing or showing a module with this owner needs that this Limen
+/// does not have. Until Limen knows about organizations — their keys, the
+/// question asked before the first install — only the team's modules are
+/// shown and installed; the website may publish the others before then.
+pub fn needs_newer_limen(name: &str, owner: &Owner) -> Option<String> {
+    (!owner.is_team())
+        .then(|| format!("{name} is published by {owner}: installing it needs a newer Limen"))
+}
+
+fn public() -> String {
+    "public".into()
+}
+
 /// A module as the catalogue lists it: its newest stable version.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CatalogueEntry {
     pub name: String,
+    /// Whose it is. One that does not say is nobody's this Limen knows.
+    #[serde(default)]
+    pub owner: Owner,
+    /// Where its sources are, to link to — empty when it has no repository,
+    /// as a workspace's module has none. Never where it is fetched from, and
+    /// never what tells one module from another: that is its name.
+    #[serde(default)]
     pub repo: String,
     pub version: String,
+    /// `public` or `private`.
+    #[serde(default = "public")]
+    pub visibility: String,
     #[serde(default)]
     pub language: String,
     #[serde(default)]
@@ -215,9 +322,30 @@ pub struct CatalogueEntry {
     pub published_at: String,
 }
 
+/// The catalogue as it arrives: read entry by entry, so that one this Limen
+/// cannot read — a field of a later website — costs that entry and not the
+/// list.
 #[derive(Deserialize)]
 struct Catalogue {
-    modules: Vec<CatalogueEntry>,
+    modules: Vec<serde_json::Value>,
+}
+
+impl Catalogue {
+    fn entries(self) -> Vec<CatalogueEntry> {
+        self.modules
+            .into_iter()
+            .filter_map(|said| {
+                let name = said.get("name").and_then(|n| n.as_str()).unwrap_or("?").to_string();
+                match serde_json::from_value::<CatalogueEntry>(said) {
+                    Ok(entry) => Some(entry),
+                    Err(e) => {
+                        eprintln!("[registry] the catalogue's entry for {name} cannot be read, and is left out: {e}");
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
 }
 
 /// One published version in a module's list.
@@ -234,6 +362,10 @@ pub struct VersionSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Module {
     pub name: String,
+    #[serde(default)]
+    pub owner: Owner,
+    /// Where its sources are; empty when it has no repository.
+    #[serde(default)]
     pub repo: String,
     /// The newest stable version.
     #[serde(default)]
@@ -268,8 +400,15 @@ pub struct Asset {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Version {
     pub name: String,
+    #[serde(default)]
+    pub owner: Owner,
+    /// Where its sources are; empty when it has no repository.
+    #[serde(default)]
     pub repo: String,
     pub version: String,
+    /// `public` or `private`.
+    #[serde(default = "public")]
+    pub visibility: String,
     /// The commit the release was cut from.
     #[serde(default)]
     pub commit: String,
@@ -364,11 +503,11 @@ pub fn catalogue(wait: Wait) -> R<Vec<CatalogueEntry>> {
     if answer.status == 304 {
         // Unchanged — if what was kept still reads. If not, ask afresh.
         return match kept.and_then(|k| serde_json::from_str::<Catalogue>(&k.body).ok()) {
-            Some(same) => Ok(same.modules),
+            Some(same) => Ok(same.entries()),
             None => {
                 cache.remove(&url);
                 crate::github::save_cache(&cache);
-                Ok(parse::<Catalogue>(&ask(&url, wait, None, None)?.body)?.modules)
+                Ok(parse::<Catalogue>(&ask(&url, wait, None, None)?.body)?.entries())
             }
         };
     }
@@ -377,7 +516,26 @@ pub fn catalogue(wait: Wait) -> R<Vec<CatalogueEntry>> {
         cache.insert(url, crate::github::CacheEntry { etag, body });
         crate::github::save_cache(&cache);
     }
-    Ok(listed.modules)
+    Ok(listed.entries())
+}
+
+/// The catalogue's modules this Limen shows and installs: the team's.
+///
+/// One with another owner, or an owner of a kind not known here, is left
+/// out — see [`needs_newer_limen`].
+pub fn team_modules(wait: Wait) -> R<Vec<CatalogueEntry>> {
+    Ok(catalogue(wait)?
+        .into_iter()
+        .filter(|m| m.owner.is_team())
+        .collect())
+}
+
+/// [`team_modules`], from the catalogue as it was last read: no request.
+pub fn remembered_team_modules() -> Vec<CatalogueEntry> {
+    remembered_catalogue()
+        .into_iter()
+        .filter(|m| m.owner.is_team())
+        .collect()
 }
 
 /// The catalogue as it was last read, from what is kept on the disk: no
@@ -388,7 +546,7 @@ pub fn remembered_catalogue() -> Vec<CatalogueEntry> {
     crate::github::load_cache()
         .get(&format!("{base}/modules"))
         .and_then(|kept| serde_json::from_str::<Catalogue>(&kept.body).ok())
-        .map(|kept| kept.modules)
+        .map(Catalogue::entries)
         .unwrap_or_default()
 }
 

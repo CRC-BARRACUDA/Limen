@@ -132,7 +132,10 @@ impl Fake {
         let entries: Vec<String> = modules
             .iter()
             .map(|(name, repo, version)| {
-                format!(r#"{{"name":"{name}","repo":"{repo}","version":"{version}","language":"python"}}"#)
+                format!(
+                    r#"{{"name":"{name}","owner":{{"kind":"team"}},"repo":"{repo}","version":"{version}",
+                        "visibility":"public","language":"python"}}"#
+                )
             })
             .collect();
         self.put("/site/api/v1/modules", 200, format!(r#"{{"modules":[{}]}}"#, entries.join(",")));
@@ -168,7 +171,8 @@ impl Fake {
             })
             .collect();
         let document = format!(
-            r#"{{"name":"{name}","repo":"{repo}","version":"{version}","commit":"0123456789abcdef",
+            r#"{{"name":"{name}","owner":{{"kind":"team"}},"repo":"{repo}","version":"{version}",
+                "visibility":"public","commit":"0123456789abcdef",
                 "signature":{},"source":{{"size":{},"sha256":"{}"}},"assets":[{}]}}"#,
             signed(signature),
             source.len(),

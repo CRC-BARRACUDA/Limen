@@ -10,6 +10,7 @@ fn spec() -> RemoteModule {
         name: "programs-banlist-ua".into(),
         title: Some("Banned Programs in Ukraine".into()),
         repo: "CRC-BARRACUDA/limen-programs-banlist-ua".into(),
+        by_name: true,
         description: Some("Flags installed software banned in Ukraine.".into()),
         url: String::new(),
         version: Some("0.1.0".into()),

@@ -145,7 +145,9 @@ impl Catalogue {
     fn entry(&self, repo: &str) -> Result<Option<crate::website::CatalogueEntry>> {
         use crate::choice::Tried;
         if self.listed.borrow().is_none() {
-            let listed = match crate::choice::ask(|| crate::website::catalogue(crate::website::Wait::Yes)) {
+            let listed = match crate::choice::ask(|| {
+                crate::website::team_modules(crate::website::Wait::Yes)
+            }) {
                 Tried::Website(listed) => listed,
                 Tried::Refused(no) => return Err(no.into()),
                 Tried::GitHub { why } => {
@@ -162,7 +164,7 @@ impl Catalogue {
             .borrow()
             .iter()
             .flatten()
-            .find(|m| crate::source::same_repository(&m.repo, repo))
+            .find(|m| !m.repo.is_empty() && crate::source::same_repository(&m.repo, repo))
             .cloned())
     }
 }
@@ -284,13 +286,15 @@ impl Registry {
     }
 
     /// Install a module of the website's catalogue by its name, at `version`
-    /// or at its newest.
+    /// or at its newest. What [`Registry::add`] does with a bare name, for a
+    /// caller that has the name from the catalogue itself: nothing on the
+    /// disk is looked at first.
     ///
     /// Only the website can say which repository a name means, so there is
     /// no going to GitHub for it: with the website out of reach the error
     /// says so, and to name the repository. A name the catalogue does not
     /// have is not tried as anything else.
-    fn add_by_name(&self, name: &str, version: Option<&str>) -> Result<InstallReport> {
+    pub fn add_by_name(&self, name: &str, version: Option<&str>) -> Result<InstallReport> {
         use crate::choice::Tried;
         use crate::website::{self, Wait, WebError};
         let asked = version.unwrap_or("latest");
@@ -306,6 +310,17 @@ impl Registry {
                  install it by its repository instead: `owner/repo`"
             ),
         };
+        if let Some(why) = website::needs_newer_limen(name, &found.owner) {
+            bail!("{why}");
+        }
+        // An install is still recorded by its repository — until the
+        // lockfile records the website and the owner. A module with none
+        // waits for that.
+        if found.repo.is_empty() {
+            bail!(
+                "{name} has no repository, and this Limen still records an install by it: not installed"
+            );
+        }
         // From here on it is the module of that repository, as if it had
         // been asked for by it: the lockfile entry is the same.
         let spec = SourceSpec::Git { repo: found.repo.clone(), version: None };
@@ -341,9 +356,9 @@ impl Registry {
         // are hosted: the team's signed files republished elsewhere are
         // genuine, and are another module.
         let theirs = crate::release::is_team_repo(&entry.reference)
-            || crate::website::remembered_catalogue()
-                .iter()
-                .any(|m| m.name == entry.name && crate::source::same_repository(&m.repo, &entry.reference));
+            || crate::website::remembered_team_modules().iter().any(|m| {
+                m.name == entry.name && crate::source::same_repository(&m.repo, &entry.reference)
+            });
         if !theirs {
             return Standing::ThirdParty;
         }
@@ -810,6 +825,9 @@ impl Registry {
                 return Ok(None);
             }
         };
+        if let Some(why) = website::needs_newer_limen(name, &found.owner) {
+            bail!("{why}");
+        }
         let parent = dest.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         let archive = parent.join(format!(

@@ -155,8 +155,13 @@ pub struct RemoteModule {
     pub name: String,
     /// Pretty display title for the card (localized), if the module supplies one.
     pub title: Option<String>,
-    /// `owner/repo`, for `limen add`.
+    /// `owner/repo`: where its sources are. Empty for a module of the
+    /// website's catalogue that has no repository. What tells one module
+    /// from another is its name.
     pub repo: String,
+    /// It is a module of the website's catalogue, installed by its name.
+    /// Otherwise it is a repository on GitHub, installed by `repo`.
+    pub by_name: bool,
     pub description: Option<String>,
     /// Browsable repo URL.
     pub url: String,
@@ -299,6 +304,7 @@ pub fn fetch_remote_module(c: &RepoCandidate) -> Option<RemoteModule> {
         name: c.name.strip_prefix("limen-").unwrap_or(&c.name).to_string(),
         title,
         repo,
+        by_name: false,
         description,
         url: c.html_url.clone(),
         version: Some(m.module.version.clone()),
@@ -330,11 +336,12 @@ pub fn list_website_modules(org: &str) -> Tried<Vec<RemoteModule>> {
     if !org.eq_ignore_ascii_case(crate::release::TEAM_ORG) {
         return Tried::GitHub { why: format!("the list is set to show {org}, and the website's is the Limen team's") };
     }
-    let listed = match crate::choice::ask(|| crate::website::catalogue(crate::website::Wait::Yes)) {
-        Tried::Website(listed) => listed,
-        Tried::Refused(no) => return Tried::Refused(no),
-        Tried::GitHub { why } => return Tried::GitHub { why },
-    };
+    let listed =
+        match crate::choice::ask(|| crate::website::team_modules(crate::website::Wait::Yes)) {
+            Tried::Website(listed) => listed,
+            Tried::Refused(no) => return Tried::Refused(no),
+            Tried::GitHub { why } => return Tried::GitHub { why },
+        };
     let lang = limen_proto::locale::current();
     let os = std::env::consts::OS;
     let archs = crate::release::running_arch_aliases();
@@ -352,7 +359,13 @@ pub fn list_website_modules(org: &str) -> Tried<Vec<RemoteModule>> {
             RemoteModule {
                 title: words(|w| &w.title),
                 description: words(|w| &w.description),
-                url: format!("https://github.com/{}", m.repo),
+                // A link to the sources, where it has any.
+                url: if m.repo.is_empty() {
+                    String::new()
+                } else {
+                    format!("https://github.com/{}", m.repo)
+                },
+                by_name: true,
                 // What an install fetches is this version, as published.
                 release: Some(m.version.clone()),
                 version: Some(m.version),

@@ -49,7 +49,12 @@ pub struct ModuleSnapshot {
 /// An install or update that was held back, to be sent again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldInstall {
-    Add(String),
+    /// A module by its name; `repo` when it is a repository on GitHub that
+    /// is installed, and not the website's module of that name.
+    Add {
+        name: String,
+        repo: Option<String>,
+    },
     Update(String),
     /// The modules an optional function asked for. What they were is kept by
     /// the window that offered them, which is still open.
@@ -77,7 +82,14 @@ pub enum Command {
     },
     /// Install a module (and deps) from `owner/repo[@ver]` or a local path.
     /// `accept_unsigned`: the user said to install what the team did not sign.
-    AddModule { reference: String, accept_unsigned: bool },
+    /// `name`: the module, as its card has it. `repo`: the repository to
+    /// install it from, when the list it was picked from is GitHub's; with
+    /// none it is the website's module of that name.
+    AddModule {
+        name: String,
+        repo: Option<String>,
+        accept_unsigned: bool,
+    },
     /// Re-install an installed module from its locked source (update in place).
     UpdateModule { name: String, accept_unsigned: bool },
     /// Install the modules an optional function needs, each from the entry in
@@ -334,17 +346,18 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
     }
 }
 
-/// `(name, repo, installed_version)` for each git-installed module with a repo —
-/// the set to check for available updates.
+/// `(name, repo, installed_version)` for each module installed from a
+/// repository — the set to check for available updates. The repository is
+/// the one it was installed from, as the lockfile has it: what a manifest
+/// says of its own repository is a link, and a module need not have one.
 fn update_check_refs(snap: &ModuleSnapshot) -> Vec<(String, String, String)> {
     let git: std::collections::HashSet<&String> = snap.git_installed.iter().collect();
     snap.specs
         .iter()
         .filter(|m| git.contains(&m.name))
         .filter_map(|m| {
-            m.repo
-                .clone()
-                .map(|r| (m.name.clone(), r, m.version.clone()))
+            let (_, from) = snap.standing.get(&m.name)?;
+            Some((m.name.clone(), from.clone(), m.version.clone()))
         })
         .collect()
 }
@@ -599,19 +612,39 @@ fn run(
                     .map_err(|e| format!("{e:#}"));
                 let _ = evt_tx.send(Event::RunDone { tag, result });
             }
-            Command::AddModule { reference, accept_unsigned } => {
+            Command::AddModule {
+                name,
+                repo,
+                accept_unsigned,
+            } => {
                 // Download on its own thread so the worker keeps serving other
                 // commands (e.g. running another module's UI). The reload — which
                 // needs the live engine — is marshaled back via `FinishAdd`.
                 let cmd_tx = cmd_tx.clone();
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
-                    let (status, ok) = match Registry::new(paths::home()).accept_unsigned(accept_unsigned).add(&reference) {
+                    let registry = Registry::new(paths::home()).accept_unsigned(accept_unsigned);
+                    let installed = match &repo {
+                        Some(repo) => registry.add(repo),
+                        // By its name in the catalogue, and nothing else: a
+                        // directory that happens to be called the same is
+                        // not what the card stood for.
+                        None => registry.add_by_name(&name, None),
+                    };
+                    let (status, ok) = match installed {
                         Ok(report) => (
                             format!("installed {} module(s)", report.installed.len()),
                             true,
                         ),
-                        Err(e) => (held_or_failed(e, HeldInstall::Add(reference), "install failed", &evt), false),
+                        Err(e) => (
+                            held_or_failed(
+                                e,
+                                HeldInstall::Add { name, repo },
+                                "install failed",
+                                &evt,
+                            ),
+                            false,
+                        ),
                     };
                     let _ = cmd_tx.send(Command::FinishAdd { status, ok });
                 });

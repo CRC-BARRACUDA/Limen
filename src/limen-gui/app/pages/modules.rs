@@ -600,7 +600,7 @@ pub(crate) fn available_card(
 ) {
     // While any install runs, every Install button is disabled; the one being
     // installed shows a spinner in place of the button.
-    let this_installing = installing.as_deref() == Some(r.repo.as_str());
+    let this_installing = installing.as_deref() == Some(r.name.as_str());
     let any_installing = installing.is_some();
     egui::Frame::none()
         .fill(ui::color::BG_ELEVATED)
@@ -637,7 +637,12 @@ pub(crate) fn available_card(
                                         .color(ui::color::TEXT_MUTED),
                                 );
                             }
-                            mark_badge_pending(ui, limen_registry::is_team_repo(&r.repo));
+                            // The website's list is the team's modules only;
+                            // GitHub's is whatever organization it shows.
+                            mark_badge_pending(
+                                ui,
+                                r.by_name || limen_registry::is_team_repo(&r.repo),
+                            );
                             for cap in &r.capabilities {
                                 badge(ui, cap);
                             }
@@ -678,12 +683,14 @@ pub(crate) fn available_card(
                                     .color(ui::color::TEXT_MUTED),
                             );
                         }
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(&r.repo)
-                                .small()
-                                .color(ui::color::TEXT_MUTED),
-                        );
+                        if !r.repo.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(&r.repo)
+                                    .small()
+                                    .color(ui::color::TEXT_MUTED),
+                            );
+                        }
                     },
                 );
 
@@ -714,10 +721,11 @@ pub(crate) fn available_card(
                                 .inner
                                 .clicked();
                             if clicked {
-                                *add = Some(r.repo.clone());
+                                *add = Some(r.name.clone());
                             }
                         }
-                        if ui::outline_button(ui, &github_lbl, bw).clicked() {
+                        // A link to the sources, for a module that has any.
+                        if !r.url.is_empty() && ui::outline_button(ui, &github_lbl, bw).clicked() {
                             let url = r.url.clone();
                             ui.output_mut(|o| o.open_url = Some(egui::OpenUrl::new_tab(url)));
                         }

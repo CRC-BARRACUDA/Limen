@@ -36,7 +36,8 @@ pub fn latest_release_version(repo: &str) -> Option<String> {
 }
 
 /// Which of the installed modules have a newer version to move to: name →
-/// that version. `installed` is each module's name, repository and version.
+/// that version. `installed` is each module's name, the repository it was
+/// installed from and its version.
 ///
 /// The check that runs in the background. A module of the website's
 /// catalogue is compared with what the catalogue lists — one request for all
@@ -52,7 +53,7 @@ pub fn available_updates(installed: &[(String, String, String)]) -> Option<std::
         // Dev mode: updates are read from a local folder, not asked for.
         Vec::new()
     } else {
-        match crate::choice::ask(|| crate::website::catalogue(crate::website::Wait::No)) {
+        match crate::choice::ask(|| crate::website::team_modules(crate::website::Wait::No)) {
             Tried::Website(listed) => listed,
             Tried::Refused(_) => return None,
             Tried::GitHub { .. } => Vec::new(),
@@ -60,7 +61,13 @@ pub fn available_updates(installed: &[(String, String, String)]) -> Option<std::
     };
     let mut updates = std::collections::HashMap::new();
     for (name, repo, version) in installed {
-        let latest = match listed.iter().find(|m| crate::source::same_repository(&m.repo, repo)) {
+        // The catalogue's module is the one of this name. While installs are
+        // still recorded by repository, a module of that name from somewhere
+        // else is not it: its updates are its own repository's.
+        let ours = |m: &&crate::website::CatalogueEntry| {
+            &m.name == name && (m.repo.is_empty() || crate::source::same_repository(&m.repo, repo))
+        };
+        let latest = match listed.iter().find(ours) {
             Some(listed) => Some(listed.version.clone()),
             None => latest_release_version(repo),
         };
