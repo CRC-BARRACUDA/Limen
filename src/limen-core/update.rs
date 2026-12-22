@@ -1,11 +1,11 @@
 //! Self-update: check the app's releases and (best-effort) apply.
 //!
-//! **Where from.** The Limen website first, GitHub when the website cannot be
-//! asked — the same choice, by the same rules, as for modules
-//! (`limen_registry::choice`). Which of them answered changes nothing about
-//! what is trusted: the build is checked against the team's signature either
-//! way, and a release that is not newer than the running one is never an
-//! update, so a source that lags — or lies — cannot take Limen backwards.
+//! **Where from.** The Limen website, and nowhere else. With the website out
+//! of reach there is no update this time, and nothing is said unless the
+//! user asked. What the website says changes nothing about what is trusted:
+//! the build is checked against the team's signature, and a release that is
+//! not newer than the running one is never an update, so a website that
+//! lags — or lies — cannot take Limen backwards.
 //!
 //! The check compares the running version against the latest release tag. Apply
 //! downloads the platform asset, and — if it's a `.tar.gz`/`.zip` distribution
@@ -30,11 +30,12 @@ use std::process::Command;
 use limen_proto::NoConsole;
 use std::sync::Mutex;
 
-/// The GitHub repo the app updates from.
+/// The repository Limen's sources are in: for a link. Nothing is fetched
+/// from there.
 pub const APP_REPO: &str = "CRC-BARRACUDA/Limen";
 
 /// Dev-mode override: a local directory of `Limen-<ver>-<platform>.tar.gz` builds
-/// to source app updates from instead of GitHub. Session-only (see below).
+/// to source app updates from instead of the website. Session-only (see below).
 static UPDATE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Point the app self-update at a local directory (or `None` to clear). Drop
@@ -58,17 +59,17 @@ fn update_dir() -> Option<PathBuf> {
 pub struct UpdateInfo {
     pub current: String,
     pub latest: String,
-    /// The release page (for "view details").
+    /// The release page (for "view details"), when there is one to show.
     pub url: String,
     /// Release notes (may be empty).
     pub notes: String,
-    /// Direct download URL of the binary for this platform, if the release has one.
+    /// The build for this platform, if the release has one: its file name
+    /// on the website, or — from the dev-mode update directory — its path.
     pub asset_url: Option<String>,
-    /// Where that build's detached signature is, if the release has one.
+    /// The path of a local build's detached signature, if one is beside it.
     pub signature_url: Option<String>,
-    /// The build as the website publishes it, when it was the website that
-    /// answered: it is then downloaded from there, and `asset_url` is only
-    /// its file name.
+    /// The build as the website publishes it: downloaded from there, with
+    /// its signature. `None` for a build from the dev-mode update directory.
     pub website: Option<limen_registry::website::LimenAsset>,
 }
 
@@ -122,32 +123,9 @@ pub fn admit(verdict: &limen_sign::Verdict, accept_unsigned: bool) -> Result<(),
     }
 }
 
-/// From `(lowercased_name, url)` release assets, the detached signature of the
-/// build at `asset_url`: the asset named as the build is, with `.sig` or `.asc`.
-#[doc(hidden)]
-pub fn select_signature(assets: &[(String, String)], asset_url: &str) -> Option<String> {
-    let build = assets.iter().find(|(_, url)| url == asset_url)?.0.as_str();
-    [".sig", ".asc"]
-        .iter()
-        .find_map(|ext| assets.iter().find(|(n, _)| n.strip_suffix(ext) == Some(build)))
-        .map(|(_, url)| url.clone())
-}
-
-/// The signature at `at` (a URL, or a local path): its bytes.
+/// A local build's signature, from the file beside it.
 fn fetch_signature(at: &str) -> Result<Vec<u8>, String> {
-    if at.starts_with("http://") || at.starts_with("https://") {
-        let out = Command::new("curl")
-            .args(["-fsSL", "--max-filesize", "1000000", at])
-            .no_console()
-            .output()
-            .map_err(|e| format!("running curl: {e}"))?;
-        if !out.status.success() {
-            return Err("downloading the update's signature failed".into());
-        }
-        Ok(out.stdout)
-    } else {
-        std::fs::read(at).map_err(|e| format!("reading the update's signature: {e}"))
-    }
+    std::fs::read(at).map_err(|e| format!("reading the update's signature: {e}"))
 }
 
 /// Parse `1.2.3` / `v1.2.3` into a comparable `(major, minor, patch)`.
@@ -244,24 +222,19 @@ pub fn check_update_local(dir: &Path, current: &str) -> Option<UpdateInfo> {
     })
 }
 
-/// Check for a newer release than `current` (e.g. `env!("CARGO_PKG_VERSION")`):
-/// on the website, or on GitHub when the website cannot be asked.
-/// Returns `None` if up to date, offline, or there's no release. When dev mode set
+/// Check for a newer release than `current` (e.g. `env!("CARGO_PKG_VERSION")`)
+/// on the website. Returns `None` if up to date, there's no release, or the
+/// website cannot be asked. When dev mode set
 /// an update dir (see [`set_update_dir`]), it sources from there instead.
 pub fn check_update(current: &str) -> Option<UpdateInfo> {
     use limen_registry::website::{self, Wait};
-    use limen_registry::Tried;
     if let Some(dir) = update_dir() {
         return check_update_local(&dir, current);
     }
     // A check nobody is waiting for: told "too many requests", it skips the
-    // round rather than wait — and rather than ask GitHub, which was not the
-    // one that said no.
-    match limen_registry::choice::ask(|| website::limen_release("latest", Wait::No)) {
-        Tried::Website(release) => from_website(release, current),
-        Tried::Refused(_) => None,
-        Tried::GitHub { .. } => check_update_github(current),
-    }
+    // round rather than wait.
+    let release = website::limen_release("latest", Wait::No).ok()?;
+    from_website(release, current)
 }
 
 /// The website's release as an update, if it is one: newer than `current`.
@@ -269,7 +242,7 @@ fn from_website(release: limen_registry::website::LimenRelease, current: &str) -
     if !is_newer(&release.version, current) {
         return None;
     }
-    // The same file names as GitHub's, so the same choice of one.
+    // By their names: the one for this system.
     let named: Vec<(String, String)> =
         release.assets.iter().map(|a| (a.filename.to_lowercase(), a.filename.clone())).collect();
     let build = select_asset(&named).and_then(|name| release.assets.iter().find(|a| a.filename == name).cloned());
@@ -281,59 +254,6 @@ fn from_website(release: limen_registry::website::LimenRelease, current: &str) -
         asset_url: build.as_ref().map(|b| b.filename.clone()),
         signature_url: None,
         website: build,
-    })
-}
-
-/// [`check_update`], asking GitHub.
-fn check_update_github(current: &str) -> Option<UpdateInfo> {
-    let url = limen_registry::github_api_url(&format!("/repos/{APP_REPO}/releases/latest"));
-    let out = Command::new("curl")
-        .args([
-            "-sSL",
-            "-H",
-            "User-Agent: limen",
-            "-H",
-            "Accept: application/vnd.github+json",
-            &url,
-        ])
-        .no_console()
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let tag = json.get("tag_name")?.as_str()?;
-    if !is_newer(tag, current) {
-        return None;
-    }
-
-    // Pick the asset for this OS + arch (see `select_asset`).
-    let assets: Vec<(String, String)> = json
-        .get("assets")
-        .and_then(|a| a.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|a| {
-                    Some((
-                        a.get("name")?.as_str()?.to_lowercase(),
-                        a.get("browser_download_url")?.as_str()?.to_string(),
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let asset_url = select_asset(&assets);
-    let signature_url = asset_url.as_deref().and_then(|a| select_signature(&assets, a));
-
-    Some(UpdateInfo {
-        current: current.to_string(),
-        latest: tag.trim_start_matches('v').to_string(),
-        url: json.get("html_url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        notes: json.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        asset_url,
-        signature_url,
-        website: None,
     })
 }
 
@@ -352,35 +272,14 @@ pub fn apply_update(info: &UpdateInfo, accept_unsigned: bool) -> Result<(), Upda
         .ok_or("executable has no file name")?
         .to_owned();
 
-    // Fetch next to the current executable — over the network, or (testing) copy
-    // from a local path when the "asset" is a filesystem path rather than a URL.
+    // Fetch next to the current executable — from the website, or (dev mode)
+    // copied from the local update directory.
     let staged = exe.with_extension("update-download");
     let _ = std::fs::remove_file(&staged);
-    let remote = info.website.is_some() || asset.starts_with("http://") || asset.starts_with("https://");
+    let remote = info.website.is_some();
     if let Some(build) = &info.website {
-        use limen_registry::Tried;
-        // From the website, through the same choice as the check was. If it
-        // has stopped answering since, the next check finds the release on
-        // GitHub: that is said, not guessed at here.
-        match limen_registry::choice::ask(|| limen_registry::website::limen_asset(&info.latest, build, &staged)) {
-            Tried::Website(()) => {}
-            Tried::Refused(no) => return Err(no.to_string().into()),
-            Tried::GitHub { why } => {
-                return Err(format!("the website stopped answering ({why}): check for updates again").into())
-            }
-        }
-    } else if remote {
-        let status = Command::new("curl")
-            .args(["-fsSL", "-o"])
-            .arg(&staged)
-            .arg(asset)
-            .no_console()
-            .status()
-            .map_err(|e| format!("running curl: {e}"))?;
-        if !status.success() {
-            let _ = std::fs::remove_file(&staged);
-            return Err("download failed".into());
-        }
+        limen_registry::website::limen_asset(&info.latest, build, &staged)
+            .map_err(|no| format!("{no}: the update was not downloaded; try again later"))?;
     } else {
         std::fs::copy(asset, &staged).map_err(|e| format!("copying local update: {e}"))?;
     }

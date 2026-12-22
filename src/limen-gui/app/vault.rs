@@ -68,6 +68,14 @@ impl Shared {
         self.vault.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Erase one of Limen's own secrets that nothing reads any more. Only
+    /// that name in Limen's compartment: a module's secret of the same name
+    /// is its own. Whether it was there; `false` too with the vault shut.
+    fn forget_own(&self, name: &str) -> bool {
+        let mut vault = self.vault();
+        matches!(vault.get(LIMEN, name), Ok(Some(_))) && vault.delete(LIMEN, name).is_ok()
+    }
+
     fn touch(&self) {
         *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
@@ -566,18 +574,9 @@ impl VaultUi {
         }
     }
 
-    /// Limen's own secret, when the vault is open: the GitHub token, say.
-    pub(crate) fn limen_secret(&self, name: &str) -> Option<String> {
-        self.shared.vault().get(LIMEN, name).ok().flatten()
-    }
-
-    /// Keep one of Limen's own secrets. `false` if the vault is not open.
-    pub(crate) fn set_limen_secret(&self, name: &str, value: Option<&str>) -> bool {
-        let mut v = self.shared.vault();
-        match value {
-            Some(val) => v.set(LIMEN, name, val).is_ok(),
-            None => v.delete(LIMEN, name).is_ok(),
-        }
+    /// Erase what an older Limen kept as `name` among Limen's own secrets.
+    pub(crate) fn forget_limen_secret(&self, name: &str) -> bool {
+        self.shared.forget_own(name)
     }
 
     /// Once a frame: take in finished work, lock when idle, and answer a
@@ -1479,6 +1478,38 @@ mod tests {
         shared.vault().lock();
         assert_eq!(st.get("crowdstrike", "client_secret").unwrap().as_deref(), Some("s"));
         assert_eq!(asked(&shared), None, "opened with this machine's key; nobody asked");
+    }
+
+    /// The GitHub token an older Limen kept is erased once the vault is
+    /// open, and nothing else with it: not a module's secret of that name,
+    /// not Limen's other secrets.
+    #[test]
+    fn the_github_token_of_an_older_limen_is_erased_and_nothing_else() {
+        let keys = MemKeys::default();
+        let (st, shared) = store("forget-token", &keys);
+        shared.vault().create("correct horse", Kdf::TEST).unwrap();
+        shared.vault().set(LIMEN, "github_token", "G").unwrap();
+        shared.vault().set(LIMEN, "other", "kept").unwrap();
+        st.set("a", "github_token", "the module's own").unwrap();
+        let own = |name: &str| shared.vault().get(LIMEN, name).unwrap();
+
+        // Shut: nothing can be erased, and nothing is lost by trying.
+        shared.vault().lock();
+        assert!(!shared.forget_own("github_token"));
+        shared.vault().unlock("correct horse").unwrap();
+        assert_eq!(own("github_token").as_deref(), Some("G"));
+
+        assert!(shared.forget_own("github_token"));
+        assert_eq!(own("github_token"), None);
+        assert_eq!(own("other").as_deref(), Some("kept"));
+        let theirs = st.get("a", "github_token").unwrap();
+        assert_eq!(theirs.as_deref(), Some("the module's own"));
+        assert!(!shared.forget_own("github_token"), "already gone");
+
+        // And it stays gone in the file: opened again, it is not there.
+        shared.vault().lock();
+        shared.vault().unlock("correct horse").unwrap();
+        assert_eq!(own("github_token"), None);
     }
 
     #[test]

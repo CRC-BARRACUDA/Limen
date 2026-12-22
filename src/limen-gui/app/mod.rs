@@ -194,12 +194,9 @@ pub struct LimenApp {
     // Modules page state
     pub(crate) search: String,
     pub(crate) filter: ModuleFilter,
-    // Modules available in the GitHub org
+    // Modules available on the website
     pub(crate) remote: Vec<RemoteModule>,
     pub(crate) remote_error: Option<String>,
-    /// The list of available modules came from GitHub because the website
-    /// was unavailable: said on the page, so it is not taken for the usual.
-    pub(crate) remote_from_github: bool,
     pub(crate) remote_loading: bool,
     pub(crate) remote_fetched: bool,
     /// The repo currently being installed, if any (disables Install + shows a spinner).
@@ -210,7 +207,7 @@ pub struct LimenApp {
     pub(crate) logs: std::collections::VecDeque<String>,
     pub(crate) log_autoscroll: bool,
 
-    /// Dev mode: source app/module updates from local dirs instead of GitHub.
+    /// Dev mode: source app/module updates from local dirs instead of the website.
     /// Session-only — never persisted, so it resets on restart.
     pub(crate) dev_mode_on: bool,
     pub(crate) dev_limen_path: String,
@@ -227,9 +224,6 @@ pub struct LimenApp {
     pub(crate) animations: bool,
     /// Whether passing notices are shown (persisted in settings).
     pub(crate) alerts: bool,
-    /// Whether the Limen website is asked for modules and updates before
-    /// GitHub (persisted in settings).
-    pub(crate) use_website: bool,
 
     /// The active UI language (persisted in settings; mirrors `i18n`'s global).
     pub(crate) language: i18n::Lang,
@@ -271,8 +265,8 @@ pub struct LimenApp {
     pub(crate) modules_revealed_at: Option<f64>,
     /// The filter the current reveal was started for; a change replays the reveal.
     pub(crate) shown_filter: ModuleFilter,
-    /// Arrival time per available module — the cards stream in from GitHub in
-    /// parallel (out of order), so each animates in from when *it* arrived.
+    /// Arrival time per available module, so each card animates in from when
+    /// *it* arrived.
     pub(crate) remote_arrivals: HashMap<String, f64>,
 
     /// Modules mid-removal: name → animation start time (or a negative sentinel
@@ -355,15 +349,11 @@ impl LimenApp {
         // Share it with the module host + registry (host.locale callback, and the
         // localized-description lookup when listing modules).
         limen_proto::locale::set(language.code());
-        // Apply the admin's GitHub token (if set) to the module registry before the
-        // first request; absent = unauthenticated (the default). Point the registry
-        // at ~/.limen for its conditional-request (ETag) cache.
+        // Point the registry at ~/.limen for what it keeps of the website's
+        // answers (the catalogue, with its ETag).
         limen_registry::set_registry_cache_dir(limen_core::paths::home());
-        limen_registry::set_github_token(
-            limen_core::Config::load().ok().and_then(|c| c.github_token),
-        );
-        // Where the website is — the first source of modules — or that it is
-        // turned off. Settings that cannot be read are the defaults: it is on.
+        // Where the website is: the one place modules come from. Settings
+        // that cannot be read are the defaults.
         limen_registry::set_website(limen_core::Config::load().unwrap_or_default().website_api());
         // The saved scale, as a percentage. Nothing saved (or a zero left by an
         // older settings file) means the unscaled 100%.
@@ -445,7 +435,6 @@ impl LimenApp {
             filter: ModuleFilter::All,
             remote: Vec::new(),
             remote_error: None,
-            remote_from_github: false,
             remote_loading: false,
             remote_fetched: false,
             installing: None,
@@ -461,7 +450,6 @@ impl LimenApp {
             zoom: ui::Glide::resting(ui_scale),
             animations,
             alerts,
-            use_website: limen_core::Config::load().map(|c| c.use_website).unwrap_or(true),
             language,
             page_at: None,
             about_revealed_at: None,
@@ -843,16 +831,6 @@ impl LimenApp {
         }
     }
 
-    /// Persist whether the website is asked first, tell the registry, and
-    /// list the available modules again: they may now come from elsewhere.
-    pub(crate) fn save_use_website(&mut self) {
-        let mut cfg = limen_core::Config::load().unwrap_or_default();
-        cfg.use_website = self.use_website;
-        let _ = cfg.save();
-        limen_registry::set_website(cfg.website_api());
-        self.remote_fetched = false;
-    }
-
     pub(crate) fn save_alerts(&self) {
         if let Ok(mut cfg) = limen_core::Config::load() {
             cfg.alerts = self.alerts;
@@ -914,20 +892,13 @@ impl LimenApp {
         }
     }
 
-    /// The vault has just opened: a GitHub token still in the settings file
-    /// moves into it (and out of the file), and the registry uses the vault's.
-    pub(crate) fn adopt_github_token(&mut self) {
-        use crate::app::pages::GITHUB_TOKEN;
-        if let Ok(mut cfg) = limen_core::Config::load()
-            && let Some(t) = cfg.github_token.clone()
-            && self.vault.set_limen_secret(GITHUB_TOKEN, Some(&t))
-        {
-            cfg.github_token = None;
-            let _ = cfg.save();
-        }
-        if let Some(t) = self.vault.limen_secret(GITHUB_TOKEN) {
-            limen_registry::set_github_token(Some(t));
-        }
+    /// The vault has just opened: the GitHub token an older Limen kept in
+    /// it is erased. Nothing asks GitHub any more, and a secret nobody uses
+    /// is not one to keep. (The copy in the settings file goes when the
+    /// settings are read.)
+    pub(crate) fn forget_github_token(&mut self) {
+        self.vault
+            .forget_limen_secret(crate::app::pages::GITHUB_TOKEN);
     }
 
     /// Apply any path the user chose in a file dialog to its widget's input.
@@ -1205,9 +1176,6 @@ impl LimenApp {
                         self.remote.sort_by(|a, b| a.name.cmp(&b.name));
                     }
                     self.remote_error = None;
-                }
-                Event::RemoteFromGitHub => {
-                    self.remote_from_github = true;
                 }
                 Event::RemoteDone(result) => {
                     self.remote_loading = false;

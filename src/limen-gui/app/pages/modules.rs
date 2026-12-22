@@ -15,7 +15,7 @@ pub(crate) struct Categories<'a> {
 }
 
 /// The Modules page — a Zed-Extensions-style list: installed modules plus the
-/// ones available in the GitHub org (installable in a click).
+/// ones available on the website (installable in a click).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn modules_page(
     ui: &mut egui::Ui,
@@ -28,7 +28,6 @@ pub(crate) fn modules_page(
     remote: &[RemoteModule],
     remote_loading: bool,
     remote_error: &Option<String>,
-    remote_from_github: bool,
     installing: &Option<String>,
     installing_runtime: &Option<String>,
     filter: &mut ModuleFilter,
@@ -213,8 +212,8 @@ pub(crate) fn modules_page(
             shown += 1;
         }
 
-        // Available in the org (not already installed). These stream in from
-        // GitHub in parallel, so a card has two possible entrances and takes
+        // Available on the website (not already installed). They arrive
+        // after the page may have shown, so a card has two entrances and takes
         // whichever is newer: it either lands *after* the page revealed, and
         // pops in alone the moment it arrives, or it was already listed and
         // joins the page's cascade at its position. Keying only off arrival —
@@ -242,12 +241,6 @@ pub(crate) fn modules_page(
             shown += 1;
         }
 
-        // Said, so that a list from the fallback is not taken for the usual
-        // one: GitHub may be behind the website.
-        if remote_from_github {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(i18n::t("modules.from_github")).small().color(ui::color::TEXT_MUTED));
-        }
         if let Some(err) = remote_error {
             ui.add_space(8.0);
             ui.label(
@@ -645,12 +638,8 @@ pub(crate) fn available_card(
                                         .color(ui::color::TEXT_MUTED),
                                 );
                             }
-                            // The website's list is the team's modules only;
-                            // GitHub's is whatever organization it shows.
-                            mark_badge_pending(
-                                ui,
-                                r.by_name || limen_registry::is_team_repo(&r.repo),
-                            );
+                            // The list is the team's modules only.
+                            mark_badge_pending(ui, true);
                             for cap in &r.capabilities {
                                 badge(ui, cap);
                             }
@@ -669,27 +658,6 @@ pub(crate) fn available_card(
                                     }
                                 }
                             });
-                        }
-                        // What a fresh install would fetch: the release, by its
-                        // tag — or, for a repository that has none, its branch
-                        // and that branch's commit.
-                        let fetched = [
-                            ("about.release", &r.release),
-                            ("about.branch", &r.branch),
-                            ("about.commit", &r.commit),
-                        ];
-                        let mut first = true;
-                        for (key, value) in fetched {
-                            let Some(value) = value else { continue };
-                            if std::mem::take(&mut first) {
-                                ui.add_space(4.0);
-                            }
-                            ui.label(
-                                egui::RichText::new(format!("{} - {value}", i18n::t(key)))
-                                    .monospace()
-                                    .small()
-                                    .color(ui::color::TEXT_MUTED),
-                            );
                         }
                         if !r.repo.is_empty() {
                             ui.add_space(6.0);
@@ -801,7 +769,6 @@ mod entrance {
                         &[],
                         false,
                         &None,
-                        false,
                         &None,
                         &None,
                         &mut ModuleFilter::All,

@@ -12,8 +12,6 @@ pub(crate) fn settings_view(
     anim_changed: &mut bool,
     alerts: &mut bool,
     alerts_changed: &mut bool,
-    use_website: &mut bool,
-    website_changed: &mut bool,
     lang: &mut i18n::Lang,
     lang_changed: &mut bool,
     reveal_at: f64,
@@ -93,15 +91,4 @@ pub(crate) fn settings_view(
         }
     });
 
-    ui.add_space(16.0);
-    reveal_item(ui, 5, reveal_at, now, animate, |ui| {
-        ui.separator();
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(i18n::t("settings.website")).strong());
-        hint(ui, "settings.website_hint");
-        ui.add_space(6.0);
-        if ui::toggle(ui, use_website, &i18n::t("settings.website_toggle")).changed() {
-            *website_changed = true;
-        }
-    });
 }

@@ -10,19 +10,21 @@ pub(crate) enum DevTab {
     Console,
 }
 
-/// The Developer tab's "Dev mode" sub-tab: source app/module updates from local
-/// directories instead of GitHub, for testing. Session-only (resets on restart).
-/// `applied` is set when the source changes so the caller can re-run the checks.
-/// The GitHub token's name in the vault's own (Limen's) compartment.
+/// What an older Limen kept its GitHub token as, in the vault's own (Limen's)
+/// compartment. Nothing asks GitHub any more: it is erased when the vault
+/// is next opened.
 pub(crate) const GITHUB_TOKEN: &str = "github_token";
 
+/// The Developer tab's "Dev mode" sub-tab: source app/module updates from local
+/// directories instead of the website, for testing. Session-only (resets on
+/// restart). `applied` is set when the source changes so the caller can re-run
+/// the checks.
 pub(crate) fn dev_mode_view(
     ui: &mut egui::Ui,
     dev_mode_on: &mut bool,
     dev_limen_path: &mut String,
     dev_modules_path: &mut String,
     applied: &mut bool,
-    vault: &crate::app::vault::VaultUi,
 ) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(i18n::t("dev.dev_mode")).strong());
@@ -82,125 +84,6 @@ pub(crate) fn dev_mode_view(
         }
     });
 
-    // GitHub token (persistent) — authenticates module-registry requests, lifting
-    // the 60/hr anonymous limit to 5,000/hr and making conditional (304) checks
-    // free. Self-contained: the edit buffer lives in egui memory; Save persists it
-    // to settings.json and applies it live.
-    ui.add_space(12.0);
-    ui.separator();
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new(i18n::t("dev.token_title")).strong());
-    ui.label(
-        egui::RichText::new(i18n::t("dev.token_help"))
-            .small()
-            .color(ui::color::TEXT_MUTED),
-    );
-    ui.add_space(4.0);
-    // The validation call hits the network, so it runs on a background thread; the
-    // shared slot below carries its result back (`Ok(token)` = verified, save it;
-    // `Err(msg)` = rejected). While the slot is present but empty, a spinner shows.
-    type TokenProbe = std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>;
-    let tok_id = egui::Id::new("dev_github_token_buf");
-    let status_id = egui::Id::new("dev_github_token_status");
-    let probe_id = egui::Id::new("dev_github_token_probe");
-    // The token in force: the vault's, or — no open vault — the settings'.
-    let mut token = ui.data_mut(|d| {
-        d.get_temp::<String>(tok_id).unwrap_or_else(|| {
-            vault
-                .limen_secret(GITHUB_TOKEN)
-                .or_else(|| limen_core::Config::load().ok().and_then(|c| c.github_token))
-                .unwrap_or_default()
-        })
-    });
-    // (message, is_error) — result of the last Save, kept in egui memory.
-    let mut status = ui.data_mut(|d| d.get_temp::<(String, bool)>(status_id).unwrap_or_default());
-
-    // Collect the result of an in-flight validation, if any has finished.
-    let probe = ui.data_mut(|d| d.get_temp::<TokenProbe>(probe_id));
-    let mut testing = false;
-    if let Some(p) = probe {
-        match p.lock().unwrap().take() {
-            Some(Ok(t)) => {
-                // Into the vault when it is open; the settings file otherwise,
-                // from where it moves into the vault once there is one open.
-                if !vault.set_limen_secret(GITHUB_TOKEN, Some(&t))
-                    && let Ok(mut cfg) = limen_core::Config::load()
-                {
-                    cfg.github_token = Some(t.clone());
-                    let _ = cfg.save();
-                }
-                limen_registry::set_github_token(Some(t));
-                status = (i18n::t("dev.token_saved"), false);
-                *applied = true;
-                ui.data_mut(|d| d.remove::<TokenProbe>(probe_id));
-            }
-            Some(Err(e)) => {
-                status = (format!("{} {e}", i18n::t("dev.token_not_saved")), true);
-                ui.data_mut(|d| d.remove::<TokenProbe>(probe_id));
-            }
-            None => {
-                // Still running — keep the frame animating.
-                testing = true;
-                ui.ctx().request_repaint();
-            }
-        }
-    }
-
-    ui.horizontal(|ui| {
-        ui::text_field(ui, &mut token, &i18n::t("dev.token_hint"), 320.0, true);
-        ui.add_enabled_ui(!testing, |ui| {
-            if ui::primary_button(ui, &i18n::t("dev.save_token"), egui::Vec2::ZERO).clicked() {
-                let t = token.trim().to_string();
-                if t.is_empty() {
-                    // Clearing needs no test — revert to the unauthenticated default,
-                    // wherever it was kept.
-                    vault.set_limen_secret(GITHUB_TOKEN, None);
-                    if let Ok(mut cfg) = limen_core::Config::load() {
-                        cfg.github_token = None;
-                        let _ = cfg.save();
-                    }
-                    limen_registry::set_github_token(None);
-                    status = (i18n::t("dev.token_cleared"), false);
-                    *applied = true;
-                } else {
-                    // Verify the token grants API access, off-thread, before saving.
-                    let slot: TokenProbe = std::sync::Arc::new(std::sync::Mutex::new(None));
-                    let sink = slot.clone();
-                    let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let res = limen_registry::test_github_token(&t).map(|()| t);
-                        *sink.lock().unwrap() = Some(res);
-                        ctx.request_repaint();
-                    });
-                    ui.data_mut(|d| d.insert_temp(probe_id, slot));
-                    status = (String::new(), false);
-                    ui.ctx().request_repaint();
-                }
-            }
-        });
-        if testing {
-            ui.add(egui::Spinner::new().size(16.0));
-            ui.label(
-                egui::RichText::new(i18n::t("dev.verifying"))
-                    .small()
-                    .color(ui::color::TEXT_MUTED),
-            );
-        }
-    });
-    if !status.0.is_empty() {
-        ui.add_space(2.0);
-        let color = if status.1 {
-            ui::color::ERROR
-        } else {
-            ui::color::SUCCESS
-        };
-        ui.label(egui::RichText::new(&status.0).small().color(color));
-    }
-    ui.data_mut(|d| {
-        d.insert_temp(tok_id, token);
-        d.insert_temp(status_id, status);
-    });
-
     if *dev_mode_on {
         ui.add_space(4.0);
         ui.label(
@@ -227,7 +110,6 @@ pub(crate) fn developer_view(
     dev_applied: &mut bool,
     revealed_at: &mut Option<f64>,
     shown_dev_tab: &mut DevTab,
-    vault: &crate::app::vault::VaultUi,
 ) {
     ui.horizontal(|ui| {
         if ui::chip(
@@ -264,7 +146,6 @@ pub(crate) fn developer_view(
             dev_limen_path,
             dev_modules_path,
             dev_applied,
-            vault,
         ),
         DevTab::UiKit => ui::render_demo_ui(ui, inputs),
         DevTab::Console => dev_console(ui, logs, autoscroll),

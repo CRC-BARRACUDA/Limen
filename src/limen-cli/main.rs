@@ -30,10 +30,6 @@ struct Cli {
     #[arg(long, global = true)]
     allow_untrusted: bool,
 
-    /// Do not ask the Limen website for modules: GitHub only, for this run.
-    #[arg(long, global = true)]
-    no_website: bool,
-
     #[command(subcommand)]
     command: Command,
 }
@@ -76,11 +72,10 @@ enum Command {
         #[arg(long = "target", value_name = "ID")]
         targets: Vec<String>,
     },
-    /// Install a module (and its dependencies): one of the catalogue by its
-    /// name, one from a repository, or a local path.
+    /// Install a module (and its dependencies): one of the website's
+    /// catalogue by its name, or a local path.
     Add {
-        /// e.g. `sysinfo`, `sysinfo@0.2.0`, `owner/repo`, `owner/repo@1.2.0`,
-        /// `./path/to/module`, `file:/abs`.
+        /// e.g. `sysinfo`, `sysinfo@0.2.0`, `./path/to/module`, `file:/abs`.
         reference: String,
         /// Install it even if it is not signed by the Limen team.
         #[arg(long)]
@@ -88,8 +83,8 @@ enum Command {
     },
     /// List installed modules from the lockfile.
     List,
-    /// Show where modules and updates come from: ask the Limen website now,
-    /// and say whether it answers or GitHub is used in its place.
+    /// Show where modules and updates come from: the Limen website's
+    /// address, and whether it answers now.
     Source,
     /// Re-fetch and reinstall installed modules (all, or one by name).
     Update {
@@ -120,14 +115,10 @@ enum Command {
     Demo,
 }
 
-/// Tell the registry where the website is — the first source of modules —
-/// or that it is turned off in the settings. Settings that cannot be read
-/// are the defaults: it is on.
-///
-/// `not_this_run`: `--no-website` — GitHub only, whatever the settings say.
-fn ask_the_website_first(not_this_run: bool) {
-    let api = if not_this_run { None } else { Config::load().unwrap_or_default().website_api() };
-    limen_registry::set_website(api);
+/// Tell the registry where the website is: the one place modules come
+/// from. Settings that cannot be read are the defaults.
+fn set_the_website() {
+    limen_registry::set_website(Config::load().unwrap_or_default().website_api());
 }
 
 fn main() -> Result<()> {
@@ -185,7 +176,7 @@ fn main() -> Result<()> {
             engine.shutdown();
         }
         Command::Add { reference, allow_unsigned } => {
-            ask_the_website_first(cli.no_website);
+            set_the_website();
             let reg = Registry::new(paths::home()).accept_unsigned(*allow_unsigned);
             let report = reg.add(reference).map_err(explain_unsigned).context("installing module")?;
             println!(
@@ -207,35 +198,40 @@ fn main() -> Result<()> {
             }
         }
         Command::Source => {
-            use limen_registry::choice::Probe;
+            use limen_registry::{Wait, WebError};
             let config = Config::load().unwrap_or_default();
-            ask_the_website_first(cli.no_website);
-            match limen_registry::website::api() {
-                Some(api) => {
-                    let set_by = if std::env::var("LIMEN_WEBSITE_URL").is_ok_and(|v| !v.trim().is_empty()) {
-                        "LIMEN_WEBSITE_URL"
-                    } else if config.website_url.as_deref().is_some_and(|v| !v.trim().is_empty()) {
-                        "the settings"
-                    } else {
-                        "this build"
-                    };
-                    println!("website  {api}  (from {set_by})");
-                }
-                None if cli.no_website => println!("website  off  (--no-website)"),
-                None => println!("website  off  (turned off in the settings)"),
-            }
-            match limen_registry::choice::probe() {
-                Probe::Website { modules } => println!("source   the website: it answers, and lists {modules} module(s)"),
-                Probe::Busy => println!(
-                    "source   the website: it says \"too many requests\" — try again later; GitHub is not used in its place"
+            set_the_website();
+            let set_by = if std::env::var("LIMEN_WEBSITE_URL").is_ok_and(|v| !v.trim().is_empty()) {
+                "LIMEN_WEBSITE_URL"
+            } else if config
+                .website_url
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty())
+            {
+                "the settings"
+            } else {
+                "this build"
+            };
+            println!(
+                "website  {}  (from {set_by})",
+                config.website_api().unwrap_or_default()
+            );
+            // Asked now, without waiting: what is said is what is so.
+            match limen_registry::list_modules(Wait::No) {
+                Ok(modules) => println!(
+                    "answers  yes: it lists {} module(s) for this machine",
+                    modules.len()
                 ),
-                Probe::GitHub { why } => {
-                    println!("source   GitHub: {why}");
-                    println!("         the website is asked again at the next command");
+                Err(WebError::Busy) => {
+                    println!("answers  yes: it says \"too many requests\" — try again later")
                 }
-                Probe::Off => println!("source   GitHub only"),
+                Err(no) => {
+                    println!("answers  no: {no}");
+                    println!(
+                        "         installed modules run as they are; installing and updating wait for it"
+                    );
+                }
             }
-            println!("team     {}  (its modules are the ones marked official)", limen_registry::TEAM_ORG);
         }
         Command::List => {
             let reg = Registry::new(paths::home());
@@ -245,7 +241,7 @@ fn main() -> Result<()> {
             } else {
                 // MARK: whose it is — "official" is the team's signature on
                 // the team's module, with its files unchanged since.
-                ask_the_website_first(cli.no_website);
+                set_the_website();
                 println!(
                     "{:<14} {:<9} {:<7} {:<11} FROM",
                     "MODULE", "VERSION", "SOURCE", "MARK"
@@ -263,7 +259,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Update { name, allow_unsigned } => {
-            ask_the_website_first(cli.no_website);
+            set_the_website();
             let reg = Registry::new(paths::home()).accept_unsigned(*allow_unsigned);
             let report = reg.update(name.as_deref()).map_err(explain_unsigned)?;
             println!("updated {} module(s)", report.installed.len());

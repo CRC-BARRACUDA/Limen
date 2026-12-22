@@ -209,7 +209,6 @@ impl eframe::App for LimenApp {
         let mut scale_changed = false;
         let mut anim_changed = false;
         let mut alerts_changed = false;
-        let mut website_changed = false;
         let mut lang_changed = false;
         let mut account_action: Option<account::AccountAction> = None;
         let mut dev_applied = false;
@@ -818,7 +817,6 @@ impl eframe::App for LimenApp {
                 filter,
                 remote,
                 remote_error,
-                remote_from_github,
                 remote_loading,
                 installing,
                 installing_runtime,
@@ -830,7 +828,6 @@ impl eframe::App for LimenApp {
                 ui_scale,
                 animations,
                 alerts,
-                use_website,
                 language,
                 dev_mode_on,
                 dev_limen_path,
@@ -902,7 +899,6 @@ impl eframe::App for LimenApp {
                             remote,
                             *remote_loading,
                             remote_error,
-                            *remote_from_github,
                             installing,
                             installing_runtime,
                             filter,
@@ -975,8 +971,6 @@ impl eframe::App for LimenApp {
                                         &mut anim_changed,
                                         alerts,
                                         &mut alerts_changed,
-                                        use_website,
-                                        &mut website_changed,
                                         language,
                                         &mut lang_changed,
                                         settings_reveal,
@@ -995,7 +989,6 @@ impl eframe::App for LimenApp {
                             &mut dev_applied,
                             developer_revealed_at,
                             shown_dev_tab,
-                            vault,
                         ),
                         Some(Tab::Update) => {
                             update_view(
@@ -1058,9 +1051,6 @@ impl eframe::App for LimenApp {
         if alerts_changed {
             ui::toast::set_enabled(self.alerts);
             self.save_alerts();
-        }
-        if website_changed {
-            self.save_use_website();
         }
         if let Some(a) = account_action {
             self.account.act(a);
@@ -1212,12 +1202,9 @@ impl eframe::App for LimenApp {
         // "Install anyway", to modules the team did not sign: the same install
         // or update again, this time accepted.
         let mut accept_unsigned = false;
-        // An install sent again after the question: from where it was.
-        let mut held_repo: Option<Option<String>> = None;
         let (mut add_module, mut update_module) = (add_module, update_module);
         match self.confirmed_unsigned(ctx) {
-            Some(crate::worker::HeldInstall::Add { name, repo }) => {
-                held_repo = Some(repo);
+            Some(crate::worker::HeldInstall::Add { name }) => {
                 add_module = Some(name);
                 accept_unsigned = true;
             }
@@ -1230,20 +1217,12 @@ impl eframe::App for LimenApp {
             None => {}
         }
         if let Some(name) = add_module {
-            // A module is its name. One picked from the website's list is
-            // installed by it; one from GitHub's, from its repository.
-            let repo = held_repo.unwrap_or_else(|| {
-                self.remote
-                    .iter()
-                    .find(|r| r.name == name && !r.by_name)
-                    .map(|r| r.repo.clone())
-            });
+            // A module is its name: installed by it, from the website.
             self.busy = true;
             self.installing = Some(name.clone());
             self.status = format!("installing {name}…");
             self.worker.send(Command::AddModule {
                 name,
-                repo,
                 accept_unsigned,
             });
         }
@@ -1401,7 +1380,6 @@ impl eframe::App for LimenApp {
             self.remote.clear();
             self.remote_arrivals.clear();
             self.remote_error = None;
-            self.remote_from_github = false;
             self.worker.send(Command::ListRemote);
         }
 
@@ -1416,7 +1394,7 @@ impl eframe::App for LimenApp {
         {
             self.account.sign_out_dialog(ctx, self.content_rect);
             if self.vault.frame(ctx, self.content_rect) {
-                self.adopt_github_token();
+                self.forget_github_token();
             }
             let open = self.pending_confirm.is_some();
             if open {

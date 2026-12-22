@@ -1,11 +1,9 @@
-//! Asking the website: what it answers, and what each answer means for where
-//! to go next.
+//! Asking the website: what it answers, and which failure each answer is.
 
 mod support;
 
 use std::time::{Duration, Instant};
 
-use limen_registry::choice::{self, Source, Tried};
 use limen_registry::website::{self, Wait, WebError};
 use support::{site, tmp, Reply};
 
@@ -52,12 +50,7 @@ fn the_catalogue_is_read_and_asked_again_with_its_etag() {
     assert_eq!(website::catalogue(Wait::Yes).unwrap(), listed);
     let requests = web.requests(&format!("{P}/modules"));
     assert!(requests.last().unwrap().contains("If-None-Match: \"v1\""), "{requests:?}");
-    // GitHub's token is GitHub's.
-    limen_registry::set_github_token(Some("ghp_secret".into()));
-    website::catalogue(Wait::Yes).unwrap();
-    limen_registry::set_github_token(None);
-    let requests = web.requests(&format!("{P}/modules"));
-    assert!(!requests.last().unwrap().contains("ghp_secret"), "the token went to the website");
+    // Nobody is signed in to anything here: no request says who asks.
     assert!(!requests.last().unwrap().to_lowercase().contains("authorization"));
 }
 
@@ -180,65 +173,6 @@ fn a_version_is_the_one_asked_for_and_its_files_come_from_the_website_itself() {
 }
 
 #[test]
-fn github_is_the_source_only_while_the_website_cannot_be_asked() {
-    let (_held, web) = site();
-    let ok = r#"{"name":"m","repo":"CRC-BARRACUDA/limen-m","latest":"1.0.0","versions":[]}"#;
-    let path = format!("{P}/modules/m");
-    web.put(&path, 200, ok);
-    assert_eq!(choice::source(), Source::NotAskedYet);
-
-    // Up: it answers, and it is the source.
-    assert!(matches!(choice::ask(|| website::module("m", Wait::Yes)), Tried::Website(m) if m.name == "m"));
-    assert_eq!(choice::source(), Source::Website);
-
-    // Its refusals are answers: GitHub is not the next stop, and it is not left.
-    web.say(&format!("{P}/modules/gone"), vec![missing("module_not_found")]);
-    assert!(matches!(
-        choice::ask(|| website::module("gone", Wait::Yes)),
-        Tried::Refused(WebError::Missing { .. })
-    ));
-    web.say(&format!("{P}/modules/busy"), vec![Reply::new(429, "{}")]);
-    assert_eq!(choice::ask(|| website::module("busy", Wait::Yes)), Tried::Refused(WebError::Busy));
-    assert_eq!(choice::source(), Source::Website);
-
-    // Down: GitHub — and for the time after, without the website being asked.
-    choice::set_stay(Duration::from_millis(600));
-    web.say(&path, vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
-    assert!(matches!(choice::ask(|| website::module("m", Wait::Yes)), Tried::GitHub { .. }));
-    let asked = web.asked(&path).len();
-    web.put(&path, 200, ok);
-    let mut ran = false;
-    let tried = choice::ask(|| {
-        ran = true;
-        website::module("m", Wait::Yes)
-    });
-    assert!(matches!(&tried, Tried::GitHub { why } if why.contains("registry_unavailable")), "{tried:?}");
-    assert!(!ran, "not asked at all while GitHub is the source");
-    assert_eq!(web.asked(&path).len(), asked);
-    assert!(matches!(choice::source(), Source::GitHub { again_in, .. } if again_in <= Duration::from_millis(600)));
-
-    // The time over: asked again, and it is back.
-    std::thread::sleep(Duration::from_millis(700));
-    assert!(matches!(choice::ask(|| website::module("m", Wait::Yes)), Tried::Website(_)));
-    assert_eq!(choice::source(), Source::Website);
-
-    // Left again — and pointed at another address, that is forgotten: the
-    // new one has not failed anybody.
-    web.say(&path, vec![Reply::new(500, "")]);
-    choice::set_stay(Duration::from_secs(300));
-    assert!(matches!(choice::ask(|| website::module("m", Wait::Yes)), Tried::GitHub { .. }));
-    limen_registry::set_website(Some(format!("{}/", web.site_api())));
-    assert!(matches!(choice::source(), Source::GitHub { .. }), "the same address, spelled with a slash");
-    limen_registry::set_website(Some(format!("{}/site2/api/v1", web.base)));
-    assert_eq!(choice::source(), Source::NotAskedYet);
-
-    // Turned off: GitHub only, and the question is never put.
-    limen_registry::set_website(None);
-    assert_eq!(choice::source(), Source::GitHubOnly);
-    assert!(matches!(choice::ask(|| -> Result<(), WebError> { panic!("asked") }), Tried::GitHub { .. }));
-}
-
-#[test]
 fn the_module_list_is_the_catalogue_as_this_machine_can_use_it() {
     let (_held, web) = site();
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
@@ -260,9 +194,9 @@ fn the_module_list_is_the_catalogue_as_this_machine_can_use_it() {
     web.put(&format!("{P}/modules"), 200, body);
 
     limen_proto::locale::set("uk");
-    let listed = limen_registry::list_website_modules("crc-barracuda");
+    let listed = limen_registry::list_modules(Wait::Yes);
     limen_proto::locale::set("en");
-    let Tried::Website(listed) = listed else { panic!("{listed:?}") };
+    let listed = listed.unwrap();
     let names: Vec<&str> = listed.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names, ["here", "zeta"], "sorted, and only what runs here");
 
@@ -270,49 +204,34 @@ fn the_module_list_is_the_catalogue_as_this_machine_can_use_it() {
     assert_eq!(zeta.title.as_deref(), Some("Зета"), "in the language of the screen");
     assert_eq!(zeta.description.as_deref(), Some("In English."), "and in English where it has no words");
     assert_eq!(zeta.repo, "CRC-BARRACUDA/limen-zeta");
-    assert_eq!((zeta.version.as_deref(), zeta.release.as_deref()), (Some("1.2.0"), Some("1.2.0")));
+    assert_eq!(zeta.version.as_deref(), Some("1.2.0"));
     assert_eq!(zeta.url, "https://github.com/CRC-BARRACUDA/limen-zeta");
     assert_eq!((zeta.capabilities.as_slice(), zeta.tags.as_slice()), (&["z.run".to_string()][..], &["t".to_string()][..]));
 
-    // A list set to show another organization is not the website's to give.
-    let before = web.asked(&format!("{P}/modules")).len();
-    assert!(matches!(limen_registry::list_website_modules("acme"), Tried::GitHub { .. }));
-    assert_eq!(web.asked(&format!("{P}/modules")).len(), before, "not asked");
-
-    // Busy is an answer; down is GitHub's turn.
+    // Busy and down are the website's answers, and there is no other list:
+    // what was read last is still there to show.
     web.say(&format!("{P}/modules"), vec![Reply::new(429, "{}")]);
-    assert!(matches!(limen_registry::list_website_modules("CRC-BARRACUDA"), Tried::Refused(WebError::Busy)));
-    web.say(&format!("{P}/modules"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
-    assert!(matches!(limen_registry::list_website_modules("CRC-BARRACUDA"), Tried::GitHub { .. }));
-}
-
-#[test]
-fn which_source_answers_is_asked_afresh() {
-    use limen_registry::choice::Probe;
-    let (_held, web) = site();
-    let catalogue = format!("{P}/modules");
-    web.put(&catalogue, 200, r#"{"modules":[]}"#);
-    assert_eq!(choice::probe(), Probe::Website { modules: 0 });
-
-    // Down: GitHub, and why.
-    web.say(&catalogue, vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#), Reply::new(200, r#"{"modules":[]}"#)]);
-    let Probe::GitHub { why } = choice::probe() else { panic!("expected GitHub") };
-    assert!(why.contains("registry_unavailable") || why.contains("503"), "{why}");
-    // Asked again, not answered from the memory of having left.
-    assert!(matches!(choice::source(), Source::GitHub { .. }));
-    assert_eq!(choice::probe(), Probe::Website { modules: 0 });
-
-    // Busy: still the website's, and no waiting.
-    web.say(&catalogue, vec![Reply::new(429, "{}").header("Retry-After", "5")]);
-    let started = Instant::now();
-    assert_eq!(choice::probe(), Probe::Busy);
-    assert!(started.elapsed() < Duration::from_secs(2));
-
-    // Turned off: not asked at all.
-    let before = web.asked(&catalogue).len();
-    limen_registry::set_website(None);
-    assert_eq!(choice::probe(), Probe::Off);
-    assert_eq!(web.asked(&catalogue).len(), before);
+    assert_eq!(
+        limen_registry::list_modules(Wait::No).unwrap_err(),
+        WebError::Busy
+    );
+    web.say(
+        &format!("{P}/modules"),
+        vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)],
+    );
+    assert!(
+        matches!(limen_registry::list_modules(Wait::Yes), Err(WebError::Unavailable(why)) if why.contains("registry_unavailable"))
+    );
+    let kept: Vec<String> = limen_registry::remembered_modules()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(kept, ["here", "zeta"]);
+    assert!(
+        web.asked("").iter().all(|path| path.starts_with(P)),
+        "{:?}",
+        web.asked("")
+    );
 }
 
 #[test]
@@ -385,22 +304,19 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
         ["probe", "bare"],
         "from what was kept, the same"
     );
-    let Tried::Website(cards) = limen_registry::list_website_modules("CRC-BARRACUDA") else {
-        panic!("not listed")
-    };
-    let cards: Vec<(&str, &str, &str, bool)> = cards
+    let cards = limen_registry::list_modules(Wait::Yes).unwrap();
+    let cards: Vec<(&str, &str, &str)> = cards
         .iter()
-        .map(|m| (m.name.as_str(), m.repo.as_str(), m.url.as_str(), m.by_name))
+        .map(|m| (m.name.as_str(), m.repo.as_str(), m.url.as_str()))
         .collect();
     assert_eq!(
         cards,
         [
-            ("bare", "", "", true),
+            ("bare", "", ""),
             (
                 "probe",
                 "CRC-BARRACUDA/limen-probe",
                 "https://github.com/CRC-BARRACUDA/limen-probe",
-                true
             )
         ]
     );

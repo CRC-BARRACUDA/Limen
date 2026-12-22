@@ -1,8 +1,9 @@
-//! A GitHub that is not GitHub: a server on this machine answering the calls
-//! the registry makes, with what a test puts there.
+//! A website that is not the website: a server on this machine answering
+//! the calls the registry makes, with what a test puts there.
 //!
-//! One for the whole test binary — where GitHub is, is one setting for the
-//! process — so every test works in a repository of its own name.
+//! One for the whole test binary — where the website is, is one setting for
+//! the process — so a test holds it while it uses it ([`site`]). Anything
+//! asked of it that is not the website's API is on record too: nothing is.
 
 // Shared by several test binaries, none of which uses all of it.
 #![allow(dead_code)]
@@ -48,8 +49,8 @@ pub struct Fake {
     asked: Mutex<Vec<(String, String)>>,
 }
 
-/// The server, started on first use, with the registry pointed at it.
-pub fn github() -> &'static Fake {
+/// The server, started on first use.
+pub fn server() -> &'static Fake {
     static FAKE: OnceLock<&'static Fake> = OnceLock::new();
     FAKE.get_or_init(|| {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -57,7 +58,6 @@ pub fn github() -> &'static Fake {
             base: format!("http://{}", listener.local_addr().unwrap()),
             ..Fake::default()
         }));
-        limen_registry::set_github_base(Some(fake.base.clone()));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 std::thread::spawn(move || fake.answer(stream));
@@ -82,7 +82,6 @@ impl Fake {
         self.asked.lock().unwrap().push((path.clone(), head.clone()));
         let mut reply = {
             let mut routes = self.routes.lock().unwrap();
-            // As GitHub: `Owner/Repo` is `owner/repo`.
             match routes.get_mut(&path.to_lowercase()) {
                 Some(turns) if turns.len() > 1 => turns.remove(0),
                 Some(turns) => turns[0].clone(),
@@ -190,47 +189,6 @@ impl Fake {
     pub fn site_api(&self) -> String {
         format!("{}/site/api/v1", self.base)
     }
-
-    /// The repository's latest release is `tag`.
-    pub fn latest(&self, slug: &str, tag: &str) {
-        self.put(&format!("/api/repos/{slug}/releases/latest"), 200, format!(r#"{{"tag_name":"{tag}","assets":[]}}"#));
-    }
-
-    /// The tree in `dir` is what `slug` holds at `reference`: a tag, a branch.
-    pub fn source(&self, slug: &str, reference: &str, dir: &Path) {
-        self.put(&format!("/api/repos/{slug}/tarball/{reference}"), 200, tarball(slug, dir));
-    }
-
-    /// A release `tag` of `slug`: the tree in `dir` as its source, and
-    /// `files` — name and bytes — attached to it.
-    pub fn release(&self, slug: &str, tag: &str, dir: &Path, files: &[(&str, Vec<u8>)]) {
-        self.source(slug, tag, dir);
-        let assets: Vec<String> = files
-            .iter()
-            .map(|(name, bytes)| {
-                let path = format!("/files/{slug}/{tag}/{name}");
-                self.put(&path, 200, bytes.clone());
-                format!(r#"{{"name":"{name}","browser_download_url":"{}{path}"}}"#, self.base)
-            })
-            .collect();
-        self.put(
-            &format!("/api/repos/{slug}/releases/tags/{tag}"),
-            200,
-            format!(r#"{{"tag_name":"{tag}","assets":[{}]}}"#, assets.join(",")),
-        );
-    }
-
-    /// The manifest of the tree in `dir` is what `slug` holds at `reference`,
-    /// read as a single file.
-    pub fn manifest(&self, slug: &str, reference: &str, dir: &Path) {
-        self.put(&format!("/raw/{slug}/{reference}/limen.toml"), 200, std::fs::read(dir.join("limen.toml")).unwrap());
-    }
-
-    /// The tip of the repository's default branch, `main`, is the tree in `dir`.
-    pub fn branch(&self, slug: &str, dir: &Path) {
-        self.put(&format!("/api/repos/{slug}"), 200, r#"{"default_branch":"main"}"#);
-        self.put(&format!("/api/repos/{slug}/tarball"), 200, tarball(slug, dir));
-    }
 }
 
 /// The website on this server, for one test at a time: the registry is
@@ -238,16 +196,9 @@ impl Fake {
 pub fn site() -> (std::sync::MutexGuard<'static, ()>, &'static Fake) {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let fake = github();
+    let fake = server();
     limen_registry::set_website(Some(fake.site_api()));
-    limen_registry::choice::forget();
-    limen_registry::choice::set_stay(limen_registry::choice::STAY);
     (held, fake)
-}
-
-/// `dir` as GitHub archives a commit: one top directory, `owner-repo-<sha>`.
-fn tarball(slug: &str, dir: &Path) -> Vec<u8> {
-    archive(&format!("{}-abc1234def", slug.replace('/', "-")), dir)
 }
 
 /// `dir` as a `.tar.gz` with one top directory, `top`.
@@ -288,7 +239,8 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn copy(from: &Path, to: &Path) {
+/// Copy the tree `from` to `to`, made if it is not there.
+pub fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap().flatten() {
         let dest = to.join(entry.file_name());

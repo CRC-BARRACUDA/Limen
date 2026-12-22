@@ -35,10 +35,6 @@ pub struct Config {
     #[serde(default)]
     pub module_dirs: Vec<PathBuf>,
 
-    /// GitHub organization to browse/install modules from.
-    #[serde(default)]
-    pub default_org: Option<String>,
-
     /// Global UI scale, as a percentage (100 = default). 0/absent means default.
     #[serde(default)]
     pub ui_scale_percent: u32,
@@ -78,14 +74,6 @@ pub struct Config {
     #[serde(default)]
     pub categories: BTreeMap<String, Vec<String>>,
 
-    /// A GitHub token (personal access token) for the module registry, set by an
-    /// administrator in Developer mode. When present, registry requests are
-    /// authenticated — raising the rate limit from 60/hour (unauthenticated, per
-    /// IP) to 5,000/hour and enabling free conditional (304) requests. Absent =
-    /// unauthenticated (the default). Only a read/public-repo scope is needed.
-    #[serde(default)]
-    pub github_token: Option<String>,
-
     /// The platform's API root to sign in to (`https://auth…/api`). Absent =
     /// this build's [environment](crate::environment) — local for a debug
     /// build, production for a release one. `LIMEN_PLATFORM_URL` wins.
@@ -115,15 +103,10 @@ pub struct Config {
     pub avatar_asset_base: Option<String>,
 
     /// The Limen website's API root (`https://limen…/api/v1`): where modules
-    /// and Limen's own releases are asked for first, before GitHub. Absent =
-    /// this build's [environment](crate::environment). `LIMEN_WEBSITE_URL` wins.
+    /// and Limen's own releases come from. Absent = this build's
+    /// [environment](crate::environment). `LIMEN_WEBSITE_URL` wins.
     #[serde(default)]
     pub website_url: Option<String>,
-
-    /// Whether the website is asked at all. Off = GitHub only, as before the
-    /// website was a source. Defaults to on.
-    #[serde(default = "default_true")]
-    pub use_website: bool,
 
     /// Lock the vault after this many minutes without use. Absent = 15;
     /// 0 = never.
@@ -157,21 +140,18 @@ impl Default for Config {
         Self {
             version: None,
             module_dirs: Vec::new(),
-            default_org: None,
             ui_scale_percent: 0,
             animations: true,
             alerts: true,
             language: None,
             favorites: Vec::new(),
             categories: BTreeMap::new(),
-            github_token: None,
             platform_url: None,
             platform_client_id: None,
             account: None,
             avatar_url: None,
             avatar_asset_base: None,
             website_url: None,
-            use_website: true,
             vault_lock_minutes: None,
             vault_keyfile: None,
             gpg_key: None,
@@ -181,8 +161,24 @@ impl Default for Config {
     }
 }
 
-/// The org used when none is configured.
-pub const DEFAULT_ORG: &str = "CRC-BARRACUDA";
+/// Settings an older Limen kept that this one has no use for: where the
+/// module list was read from on GitHub, the token for it, and whether the
+/// website was asked at all. Modules come from the website only.
+const GONE: [&str; 3] = ["github_token", "default_org", "use_website"];
+
+/// Take what is [`GONE`] out of `raw`. The token is a secret: it does not
+/// stay in the file because nothing reads it. Whether anything was there.
+fn forget(raw: &mut Value) -> bool {
+    let Some(file) = raw.as_object_mut() else {
+        return false;
+    };
+    // Each of them, not only the first that is there.
+    let before = file.len();
+    for key in GONE {
+        file.remove(key);
+    }
+    file.len() != before
+}
 
 /// This build's version, as the settings file records it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -231,7 +227,8 @@ impl Config {
             serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         let cfg: Self =
             serde_json::from_value(raw.clone()).with_context(|| format!("parsing {}", path.display()))?;
-        if upgrade(&mut raw, &cfg)? {
+        let forgot = forget(&mut raw);
+        if upgrade(&mut raw, &cfg)? || forgot {
             // Settings that load but cannot be written back are still settings.
             let _ = write(&raw);
         }
@@ -246,10 +243,9 @@ impl Config {
         write(&raw)
     }
 
-    /// The website's API root to ask first, without a trailing `/` — or
-    /// `None` when the website is turned off and GitHub is the only source.
-    /// `LIMEN_WEBSITE_URL` in the environment wins over the settings, and
-    /// those over this build's environment.
+    /// The website's API root, without a trailing `/`. `LIMEN_WEBSITE_URL`
+    /// in the environment wins over the settings, and those over this
+    /// build's environment. Always one: there is nothing to turn off.
     pub fn website_api(&self) -> Option<String> {
         self.website_api_with(std::env::var("LIMEN_WEBSITE_URL").ok())
     }
@@ -257,9 +253,6 @@ impl Config {
     /// [`Config::website_api`], given what the environment variable holds.
     #[doc(hidden)]
     pub fn website_api_with(&self, variable: Option<String>) -> Option<String> {
-        if !self.use_website {
-            return None;
-        }
         let set = |v: Option<String>| v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let url = set(variable)
             .or_else(|| set(self.website_url.clone()))

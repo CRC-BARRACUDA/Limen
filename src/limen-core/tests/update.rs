@@ -4,8 +4,8 @@ use std::process::Command;
 
 use limen_core::update::*;
 
-/// The registry's stand-in for the website and for GitHub: the same one,
-/// since Limen's own update goes through the same choice of source.
+/// The registry's stand-in for the website: Limen's own update is asked of
+/// the same one.
 #[path = "../../limen-registry/tests/support/mod.rs"]
 mod support;
 #[test]
@@ -177,26 +177,6 @@ fn extracts_binary_from_7z() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// A build's signature is the asset named as the build is, with `.sig` or
-/// `.asc` — not another build's, and not the checksum.
-#[test]
-fn a_builds_signature_is_the_asset_named_after_it() {
-    let a = |n: &str| (n.to_string(), format!("https://x/{n}"));
-    let assets = vec![
-        a("limen-1.0.0-linux-x86_64.tar.gz"),
-        a("limen-1.0.0-linux-x86_64.tar.gz.sha256"),
-        a("limen-1.0.0-windows-x86_64.zip.sig"),
-        a("limen-1.0.0-linux-x86_64.tar.gz.sig"),
-    ];
-    assert_eq!(
-        select_signature(&assets, "https://x/limen-1.0.0-linux-x86_64.tar.gz").as_deref(),
-        Some("https://x/limen-1.0.0-linux-x86_64.tar.gz.sig")
-    );
-    assert_eq!(select_signature(&assets[..2], "https://x/limen-1.0.0-linux-x86_64.tar.gz"), None, "none published");
-    let armored = vec![a("limen-1.0.0-linux-x86_64.tar.gz"), a("limen-1.0.0-linux-x86_64.tar.gz.asc")];
-    assert!(select_signature(&armored, "https://x/limen-1.0.0-linux-x86_64.tar.gz").unwrap().ends_with(".asc"));
-}
-
 /// The team's signature installs; a wrong one never does; none, or a
 /// stranger's, only when the user said so.
 #[test]
@@ -231,12 +211,11 @@ fn a_local_builds_signature_is_the_file_beside_it() {
 }
 
 #[test]
-fn limens_own_update_asks_the_website_first_and_never_goes_back() {
+fn limens_own_update_asks_the_website_and_nobody_else() {
     use support::{site, Reply};
     let (_held, web) = site();
     let (os, arch) = platform_needle();
     let latest = "/site/api/v1/limen/releases/latest";
-    let github = "/api/repos/CRC-BARRACUDA/Limen/releases/latest";
     let release = |version: &str| {
         format!(
             r#"{{"version":"{version}","notes":"What is new.","published_at":"2026-12-20T10:18:29Z","assets":[
@@ -255,39 +234,36 @@ fn limens_own_update_asks_the_website_first_and_never_goes_back() {
     assert_eq!(build.filename, format!("Limen-9.1.0-{os}-{arch}.tar.gz"));
     assert_eq!(build.file_signature().as_deref(), Some(&b"hello"[..]));
     assert_eq!(info.asset_url.as_deref(), Some(build.filename.as_str()));
-    assert!(web.asked(github).is_empty(), "GitHub was not asked");
 
     // The same version, or an older one: not an update, whoever offers it.
     assert!(check_update("9.1.0").is_none());
     assert!(check_update("9.2.0").is_none(), "a website offering an older build");
 
-    // No release there, or too many requests: nothing — and not GitHub's turn.
-    web.put(github, 200, r#"{"tag_name":"v9.9.9","html_url":"https://x","body":"","assets":[]}"#);
+    // No release there, or too many requests: nothing.
     web.say(latest, vec![Reply::new(404, r#"{"error":"release_not_found"}"#)]);
     assert!(check_update("9.0.0").is_none());
     web.say(latest, vec![Reply::new(429, "{}").header("Retry-After", "1")]);
     let started = std::time::Instant::now();
     assert!(check_update("9.0.0").is_none());
     assert!(started.elapsed() < std::time::Duration::from_secs(1), "the background check does not wait");
-    assert!(web.asked(github).is_empty());
 
-    // The website down: GitHub, as it always was.
-    web.say(latest, vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
-    let name = format!("Limen-9.9.9-{os}-{arch}.tar.gz");
-    web.put(
-        github,
-        200,
-        format!(
-            r#"{{"tag_name":"v9.9.9","html_url":"https://x/rel","body":"From GitHub.","assets":[
-                {{"name":"{name}","browser_download_url":"https://x/{name}"}},
-                {{"name":"{name}.sig","browser_download_url":"https://x/{name}.sig"}}]}}"#
-        ),
-    );
-    let info = check_update("9.0.0").expect("an update, from GitHub");
-    assert_eq!((info.latest.as_str(), info.notes.as_str()), ("9.9.9", "From GitHub."));
-    assert!(info.website.is_none());
-    assert_eq!(info.asset_url.as_deref(), Some(format!("https://x/{name}").as_str()));
-    assert_eq!(info.signature_url.as_deref(), Some(format!("https://x/{name}.sig").as_str()));
-    // And GitHub behind what is running: not an update either.
-    assert!(check_update("9.9.9").is_none());
+    // The website down, in each way it can be: no update this time, said to
+    // nobody, and nobody else asked.
+    for down in [
+        Reply::new(503, r#"{"error":"registry_unavailable"}"#),
+        Reply::new(500, ""),
+        Reply::new(404, r#"{"error":"not_found"}"#),
+        Reply::new(200, "<html>a captive portal</html>"),
+    ] {
+        web.say(latest, vec![down]);
+        assert!(check_update("9.0.0").is_none());
+    }
+    limen_registry::set_website(Some("http://127.0.0.1:9/api/v1".into()));
+    assert!(check_update("9.0.0").is_none());
+    let elsewhere: Vec<String> = web
+        .asked("")
+        .into_iter()
+        .filter(|path| !path.starts_with("/site/api/v1"))
+        .collect();
+    assert_eq!(elsewhere, Vec::<String>::new());
 }

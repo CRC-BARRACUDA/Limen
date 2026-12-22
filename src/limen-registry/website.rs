@@ -1,14 +1,13 @@
 //! The Limen website as a source: the module catalogue, a module's versions,
 //! and their files.
 //!
-//! Only the asking is here — what the website answers, and what each answer
-//! means for where to go next. Whether to ask it at all, and what to do when
-//! it cannot be asked, is the chooser's; what is trusted is nobody's here:
-//! every file from the website is checked against the team's signature
-//! exactly as one from GitHub is, and the website's own `digest` and `sha256`
+//! It is the only place a module or a new Limen comes from. Only the asking
+//! is here — what the website answers, and which failure each answer is.
+//! What is trusted is nobody's here: every file from the website is checked
+//! against the team's signature, and the website's own `digest` and `sha256`
 //! are a convenience, never a reason to trust anything.
 //!
-//! No sign-in, and never GitHub's token: that is GitHub's.
+//! No sign-in.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,21 +20,15 @@ use sha2::{Digest, Sha256};
 
 use crate::http::{self, Ask};
 
-/// The website's API root (`https://limen…/api/v1`), or `None`: no website,
-/// GitHub only.
+/// The website's API root (`https://limen…/api/v1`), or `None`: not said
+/// yet, and nothing can be asked.
 static WEBSITE: RwLock<Option<String>> = RwLock::new(None);
 
 /// Say where the website is — its API root — or, with `None`, that it is not
 /// to be asked. Until this is called it is not.
 pub fn set_website(api: Option<String>) {
     let api = api.map(|a| a.trim().trim_end_matches('/').to_string()).filter(|a| !a.is_empty());
-    let mut current = WEBSITE.write().unwrap();
-    if *current != api {
-        *current = api;
-        drop(current);
-        // Another website is not the one that was left.
-        crate::choice::forget();
-    }
+    *WEBSITE.write().unwrap() = api;
 }
 
 /// The website's API root, when there is a website to ask.
@@ -59,19 +52,20 @@ pub enum Wait {
 }
 
 /// Why the website did not give what was asked for. Which of these it is
-/// decides where to go next, and that is the whole reason they are apart.
+/// decides what the user is told, and that is the whole reason they are
+/// apart. None of them is a reason to ask anywhere else: there is nowhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebError {
     /// The registry says there is no such thing: the module, the version, the
-    /// file. Not a reason to ask GitHub — a module withdrawn from the
-    /// catalogue, or a mistyped name, must not quietly come from elsewhere.
+    /// file.
     Missing { code: String, description: String },
-    /// Too many requests, and waiting did not help or was too long. Not a
-    /// reason to ask GitHub either: try again later.
+    /// Too many requests, and waiting did not help or was too long: try
+    /// again later.
     Busy,
     /// The website could not be asked, or what answered was not the registry:
     /// no connection, a timeout, a TLS error, a server error, a page from a
-    /// captive portal, a site that has no registry yet. Ask GitHub.
+    /// captive portal, a site that has no registry yet. Try again later;
+    /// what is installed keeps running meanwhile.
     Unavailable(String),
 }
 
@@ -102,7 +96,7 @@ struct ErrorBody {
     error_description: String,
 }
 
-/// One request to the website, by the fallback table: a success gives the
+/// One request to the website, by its status: a success gives the
 /// answer, and everything else says which of the three failures it is.
 /// `429` is waited out once here, when the caller can wait.
 fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<http::Response> {
@@ -145,7 +139,7 @@ fn parse<T: DeserializeOwned>(body: &[u8]) -> R<T> {
 }
 
 fn base() -> R<String> {
-    api().ok_or_else(|| WebError::Unavailable("it is turned off".into()))
+    api().ok_or_else(|| WebError::Unavailable("its address is not set".into()))
 }
 
 fn get<T: DeserializeOwned>(path: &str, wait: Wait) -> R<T> {
@@ -497,24 +491,31 @@ pub fn limen_asset(version: &str, which: &LimenAsset, dest: &Path) -> R<()> {
 /// answer, so one that has not changed costs the website nothing to repeat.
 pub fn catalogue(wait: Wait) -> R<Vec<CatalogueEntry>> {
     let url = format!("{}/modules", base()?);
-    let mut cache = crate::github::load_cache();
+    let mut cache = crate::cache::load_cache();
     let kept = cache.get(&url).cloned();
-    let answer = ask(&url, wait, kept.as_ref().map(|k| k.etag.as_str()), None)?;
+    let held = kept
+        .as_ref()
+        .map(|k| k.etag.as_str())
+        .filter(|etag| !etag.is_empty());
+    let answer = ask(&url, wait, held, None)?;
     if answer.status == 304 {
         // Unchanged — if what was kept still reads. If not, ask afresh.
         return match kept.and_then(|k| serde_json::from_str::<Catalogue>(&k.body).ok()) {
             Some(same) => Ok(same.entries()),
             None => {
                 cache.remove(&url);
-                crate::github::save_cache(&cache);
+                crate::cache::save_cache(&cache);
                 Ok(parse::<Catalogue>(&ask(&url, wait, None, None)?.body)?.entries())
             }
         };
     }
     let listed: Catalogue = parse(&answer.body)?;
-    if let (Some(etag), Ok(body)) = (answer.etag, String::from_utf8(answer.body)) {
-        cache.insert(url, crate::github::CacheEntry { etag, body });
-        crate::github::save_cache(&cache);
+    // Kept with or without an `ETag`: it is also what there is to show
+    // when the website is not there to ask.
+    if let Ok(body) = String::from_utf8(answer.body) {
+        let etag = answer.etag.unwrap_or_default();
+        cache.insert(url, crate::cache::CacheEntry { etag, body });
+        crate::cache::save_cache(&cache);
     }
     Ok(listed.entries())
 }
@@ -543,7 +544,7 @@ pub fn remembered_team_modules() -> Vec<CatalogueEntry> {
 /// answered.
 pub fn remembered_catalogue() -> Vec<CatalogueEntry> {
     let Ok(base) = base() else { return Vec::new() };
-    crate::github::load_cache()
+    crate::cache::load_cache()
         .get(&format!("{base}/modules"))
         .and_then(|kept| serde_json::from_str::<Catalogue>(&kept.body).ok())
         .map(Catalogue::entries)

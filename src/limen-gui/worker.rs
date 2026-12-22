@@ -6,20 +6,16 @@
 //! frame.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use std::collections::HashMap;
 
 use limen_core::{
-    Config, Engine, ModuleSpec, UpdateInfo, apply_update, can_install, check_update,
-    install_runtime, paths,
+    Engine, ModuleSpec, UpdateInfo, apply_update, can_install, check_update, install_runtime, paths,
 };
-use limen_registry::{
-    Lockfile, Registry, RemoteModule, TrustStore, digest_dir, fetch_remote_module,
-    list_org_module_repos,
-};
+use limen_registry::{Lockfile, Registry, RemoteModule, TrustStore, digest_dir};
 use serde_json::Value;
 
 /// A snapshot of installed modules plus which ones came from a git install
@@ -53,20 +49,15 @@ pub struct ModuleSnapshot {
 /// An install or update that was held back, to be sent again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldInstall {
-    /// A module by its name; `repo` when it is a repository on GitHub that
-    /// is installed, and not the website's module of that name.
+    /// A module of the website's, by its name.
     Add {
         name: String,
-        repo: Option<String>,
     },
     Update(String),
     /// The modules an optional function asked for. What they were is kept by
     /// the window that offered them, which is still open.
     Optional,
 }
-
-/// How many available-module metadata fetches run concurrently.
-const REMOTE_FETCH_WORKERS: usize = 5;
 
 /// A request from the UI to the worker.
 pub enum Command {
@@ -75,7 +66,7 @@ pub enum Command {
     /// Re-scan the module directories and rebuild the engine — picks up added
     /// modules and drops ones whose folder is gone. Heavier than `Refresh`.
     Reload,
-    /// List the modules published in the configured GitHub org.
+    /// List the modules of the website's catalogue.
     ListRemote,
     /// Invoke `capability.method(params)`. `tag` routes the result back.
     Run {
@@ -84,16 +75,10 @@ pub enum Command {
         method: String,
         params: Value,
     },
-    /// Install a module (and deps) from `owner/repo[@ver]` or a local path.
-    /// `accept_unsigned`: the user said to install what the team did not sign.
-    /// `name`: the module, as its card has it. `repo`: the repository to
-    /// install it from, when the list it was picked from is GitHub's; with
-    /// none it is the website's module of that name.
-    AddModule {
-        name: String,
-        repo: Option<String>,
-        accept_unsigned: bool,
-    },
+    /// Install the website's module `name` (and its dependencies), as its
+    /// card has it. `accept_unsigned`: the user said to install what the
+    /// team did not sign.
+    AddModule { name: String, accept_unsigned: bool },
     /// Re-install an installed module from its locked source (update in place).
     UpdateModule { name: String, accept_unsigned: bool },
     /// Install the modules an optional function needs, each from the entry in
@@ -172,12 +157,9 @@ pub enum Event {
     OptionalDone { restarted: Vec<String>, error: Option<String> },
     /// One available module resolved (streamed as it's fetched, in parallel).
     RemoteFound(RemoteModule),
-    /// The available-module listing finished (`Ok`) or the org list failed.
+    /// The available-module listing finished (`Ok`), or the website could
+    /// not be asked for it.
     RemoteDone(Result<(), String>),
-    /// The list being streamed comes from GitHub because the website could
-    /// not be asked — not because it is turned off, or the list is another
-    /// organization's: those are what the user chose.
-    RemoteFromGitHub,
     /// A run finished.
     RunDone {
         tag: RunTag,
@@ -394,9 +376,9 @@ fn spawn_update_check(refs: Vec<(String, String, String)>, evt_tx: Sender<Event>
         return;
     }
     thread::spawn(move || {
-        // The website's catalogue for the modules it lists, GitHub for the
-        // rest. Told "too many requests", the round is skipped: what the
-        // last one found stays on the screen.
+        // The website's catalogue, in one answer. When it cannot be asked,
+        // or says "too many requests", the round is skipped: what the last
+        // one found stays on the screen.
         //
         // The same answer says which of an older Limen's installs are the
         // website's modules: their entries are put right from it.
@@ -499,13 +481,6 @@ fn install_optional(
         }
     }
     (changed, Ok(()))
-}
-
-fn org() -> String {
-    Config::load()
-        .ok()
-        .and_then(|c| c.default_org)
-        .unwrap_or_else(|| limen_core::config::DEFAULT_ORG.to_string())
 }
 
 /// Move what an older Limen installed to this Limen's layout, and clear what
@@ -618,59 +593,22 @@ fn run(
                 }
             }
             Command::ListRemote => {
-                // Off-thread so the worker stays responsive, and fan the per-repo
-                // metadata fetches across a small pool — each module is streamed
-                // to the UI (RemoteFound) the moment it resolves, so cards appear
-                // progressively instead of all at once.
+                // Off-thread so the worker stays responsive: the website's
+                // catalogue is the whole list in one answer.
                 let evt = evt_tx.clone();
-                let org = org();
                 thread::spawn(move || {
-                    // The website first: its catalogue is the whole list in
-                    // one answer. GitHub when it cannot be asked.
-                    match limen_registry::list_website_modules(&org) {
-                        limen_registry::Tried::Website(modules) => {
+                    match limen_registry::list_modules(limen_registry::Wait::Yes) {
+                        Ok(modules) => {
                             for m in modules {
                                 let _ = evt.send(Event::RemoteFound(m));
                             }
                             let _ = evt.send(Event::RemoteDone(Ok(())));
-                            return;
                         }
-                        // Its "try again later" is the answer: not GitHub's turn.
-                        limen_registry::Tried::Refused(no) => {
+                        // There is nowhere else to ask.
+                        Err(no) => {
                             let _ = evt.send(Event::RemoteDone(Err(no.to_string())));
-                            return;
-                        }
-                        limen_registry::Tried::GitHub { why } => {
-                            let _ = evt.send(Event::Log(format!("[modules] listing from GitHub: {why}")));
-                            if matches!(limen_registry::choice::source(), limen_registry::RegistrySource::GitHub { .. }) {
-                                let _ = evt.send(Event::RemoteFromGitHub);
-                            }
                         }
                     }
-                    let candidates = match list_org_module_repos(&org) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            let _ = evt.send(Event::RemoteDone(Err(format!("{e:#}"))));
-                            return;
-                        }
-                    };
-                    let queue = Arc::new(Mutex::new(candidates.into_iter()));
-                    let mut handles = Vec::new();
-                    for _ in 0..REMOTE_FETCH_WORKERS {
-                        let queue = Arc::clone(&queue);
-                        let evt = evt.clone();
-                        handles.push(thread::spawn(move || loop {
-                            let next = queue.lock().unwrap().next();
-                            let Some(cand) = next else { break };
-                            if let Some(m) = fetch_remote_module(&cand) {
-                                let _ = evt.send(Event::RemoteFound(m));
-                            }
-                        }));
-                    }
-                    for h in handles {
-                        let _ = h.join();
-                    }
-                    let _ = evt.send(Event::RemoteDone(Ok(())));
                 });
             }
             Command::Run {
@@ -686,7 +624,6 @@ fn run(
             }
             Command::AddModule {
                 name,
-                repo,
                 accept_unsigned,
             } => {
                 // Download on its own thread so the worker keeps serving other
@@ -696,25 +633,17 @@ fn run(
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
                     let registry = Registry::new(paths::home()).accept_unsigned(accept_unsigned);
-                    let installed = match &repo {
-                        Some(repo) => registry.add(repo),
-                        // By its name in the catalogue, and nothing else: a
-                        // directory that happens to be called the same is
-                        // not what the card stood for.
-                        None => registry.add_by_name(&name, None),
-                    };
+                    // By its name in the catalogue, and nothing else: a
+                    // directory that happens to be called the same is not
+                    // what the card stood for.
+                    let installed = registry.add_by_name(&name, None);
                     let (status, ok) = match installed {
                         Ok(report) => (
                             format!("installed {} module(s)", report.installed.len()),
                             true,
                         ),
                         Err(e) => (
-                            held_or_failed(
-                                e,
-                                HeldInstall::Add { name, repo },
-                                "install failed",
-                                &evt,
-                            ),
+                            held_or_failed(e, HeldInstall::Add { name }, "install failed", &evt),
                             false,
                         ),
                     };

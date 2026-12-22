@@ -122,7 +122,7 @@ fn a_file_without_a_version_is_upgraded() {
 }
 
 #[test]
-fn the_website_is_this_builds_unless_told_otherwise_and_can_be_turned_off() {
+fn the_website_is_this_builds_unless_told_otherwise() {
     let mut cfg = Config::default();
     let built_in = limen_core::environment::current().website_api;
     assert_eq!(cfg.website_api_with(None).as_deref(), Some(built_in));
@@ -135,15 +135,50 @@ fn the_website_is_this_builds_unless_told_otherwise_and_can_be_turned_off() {
     assert_eq!(cfg.website_api_with(Some("  ".into())).as_deref(), Some("https://limen-dev.barracuda-team.tech/api/v1"));
     assert_eq!(cfg.website_api_with(Some("http://127.0.0.1:8080/api/v1".into())).as_deref(), Some("http://127.0.0.1:8080/api/v1"));
 
-    // Turned off: nothing to ask, whatever else is set.
-    cfg.use_website = false;
-    assert_eq!(cfg.website_api_with(Some("http://127.0.0.1:8080/api/v1".into())), None);
-
-    // A settings file from before the website was a source has it on.
-    let old: Config = serde_json::from_str(r#"{"animations": false}"#).unwrap();
-    assert!(old.use_website && old.website_url.is_none());
+    // There is nothing to turn off: a settings file that says it is off —
+    // an older Limen's — is read, and the website is asked all the same.
+    let old: Config =
+        serde_json::from_str(r#"{"animations": false, "use_website": false}"#).unwrap();
+    assert_eq!(old.website_api_with(None).as_deref(), Some(built_in));
 
     for env in [&limen_core::environment::LOCAL, &limen_core::environment::DEV, &limen_core::environment::PRODUCTION] {
         assert!(env.website_api.starts_with("https://") && env.website_api.ends_with("/api/v1"), "{}", env.name);
     }
+}
+
+/// The GitHub token an older Limen kept is a secret with nobody left to use
+/// it: it does not stay in the file. Whatever version wrote the file — this
+/// one too, were it ever put back by hand.
+#[test]
+fn a_stored_github_token_is_erased_from_the_settings() {
+    in_temp_home("token", || {
+        let path = limen_core::paths::settings_path();
+        for version in ["0.36.0", limen_core::config::VERSION] {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"version":"{version}","alerts":false,"github_token":"ghp_secret","default_org":"acme","use_website":false,"kept":"x"}}"#
+                ),
+            )
+            .unwrap();
+            let cfg = Config::load().expect("load");
+            assert!(!cfg.alerts);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains("ghp_secret") && !text.contains("github_token"),
+                "{text}"
+            );
+            let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let file = file.as_object().unwrap();
+            assert!(!file.contains_key("default_org") && !file.contains_key("use_website"));
+            // What Limen does not know and did not put there is left alone.
+            assert_eq!(
+                (file["alerts"].clone(), file["kept"].clone()),
+                (false.into(), "x".into())
+            );
+            // And a save does not bring any of it back.
+            cfg.save().unwrap();
+            assert!(!std::fs::read_to_string(&path).unwrap().contains("github"));
+        }
+    });
 }

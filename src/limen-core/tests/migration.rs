@@ -758,19 +758,14 @@ fn with_the_website_unreachable_the_modules_are_moved_and_load() {
     // The check that runs in the background finds nobody to ask: nothing
     // changes, and the modules stay as they are.
     let lock = std::fs::read(old.home.join("limen.lock")).unwrap();
-    web.put(
-        "/api/repos/CRC-BARRACUDA/limen-devices/releases/latest",
-        404,
-        "{}",
-    );
     let devices = vec![(
         "devices".to_string(),
         "CRC-BARRACUDA/limen-devices".to_string(),
         "1.4.0".to_string(),
     )];
-    let (updates, converted) = reg.check_updates(&devices).unwrap();
-    assert!(updates.is_empty() && converted.is_empty());
+    assert_eq!(reg.check_updates(&devices), None, "no answer this round");
     assert_eq!(std::fs::read(old.home.join("limen.lock")).unwrap(), lock);
+    assert_eq!(web.requests("").len(), asked, "and nobody else was asked");
     old.nothing_lost("offline, after the check");
 }
 

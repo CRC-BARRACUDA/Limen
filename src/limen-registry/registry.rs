@@ -20,7 +20,7 @@ pub(crate) use crate::release::*;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Dev-mode override: a local directory of module builds to update from instead
-/// of GitHub. Layout: `<dir>/<name>/` holding the module's `limen.toml` and built
+/// of the website. Layout: `<dir>/<name>/` holding the module's `limen.toml` and built
 /// library — the same shape as the dev `modules/` tree. Session-only.
 static UPDATE_MODULES_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -38,16 +38,11 @@ pub(crate) fn update_modules_dir() -> Option<PathBuf> {
     UPDATE_MODULES_DIR.lock().ok().and_then(|slot| slot.clone())
 }
 
-/// A module's name as used for the local update dir: the repo slug's last segment
-/// without the `limen-` prefix (`owner/limen-devices` → `devices`).
-fn module_name_from_repo(repo: &str) -> &str {
-    let last = repo.rsplit('/').next().unwrap_or(repo);
-    last.strip_prefix("limen-").unwrap_or(last)
-}
-
 /// The version declared in `<dir>/<name>/limen.toml`, for the local update check.
-pub(crate) fn local_module_version(dir: &Path, repo: &str) -> Option<String> {
-    let name = module_name_from_repo(repo);
+pub(crate) fn local_module_version(dir: &Path, name: &str) -> Option<String> {
+    if !plain_name(name) {
+        return None;
+    }
     let text = std::fs::read_to_string(dir.join(name).join("limen.toml")).ok()?;
     let manifest: Manifest = toml::from_str(&text).ok()?;
     Some(manifest.module.version)
@@ -58,25 +53,17 @@ pub(crate) fn local_module_version(dir: &Path, repo: &str) -> Option<String> {
 pub struct InstallReport {
     pub installed: Vec<LockEntry>,
     /// What there is to say of it, a line a module: which release was taken,
-    /// that a repository has none and its branch was, that nothing newer is
-    /// released.
+    /// that nothing newer is released, that it is not updated any more.
     pub notes: Vec<String>,
 }
 
-/// Which revision of a repository an install takes.
+/// Which version an install takes.
 #[derive(Debug, Clone)]
 enum Pin {
-    /// Its latest release, by the tag: what an install that names no version
-    /// takes. Source, signature and library then come from that one release.
-    Release(String),
-    /// A module of the website's catalogue, at the version the catalogue
-    /// lists: taken from the website — or, if the website cannot be asked
-    /// after all, from GitHub, as [`Pin::Release`].
+    /// A module of the website's catalogue, at this version: the one that
+    /// was asked for, or the newest the website has.
     Website { name: String, version: String },
-    /// Its default branch: a repository outside the team's with no release.
-    Branch,
-    /// What was asked for by name — a tag, a branch — or a source with no
-    /// releases to ask about: a local path, a git remote that is not GitHub.
+    /// A local path: what is there.
     AsGiven,
 }
 
@@ -141,75 +128,25 @@ impl Standing {
 /// — knows of the website's catalogue, asked once.
 #[derive(Default)]
 struct Catalogue {
-    /// `None`: not asked yet. An empty list when the website cannot be asked:
-    /// nothing is a catalogue module then, and everything goes to GitHub.
+    /// `None`: not asked yet.
     listed: std::cell::RefCell<Option<Vec<crate::website::CatalogueEntry>>>,
-    /// Why the website could not be asked, when it could not.
-    unasked: std::cell::RefCell<Option<String>>,
 }
 
 impl Catalogue {
-    /// The catalogue's module that lives in `repo`, if it has one. The team's
-    /// repository and the website are the same module, so it is the
-    /// repository that says whether the website is where to ask. Only "too
-    /// many requests" is an error: that is the website's answer, and GitHub
-    /// is not asked in its place.
-    fn entry(&self, repo: &str) -> Result<Option<crate::website::CatalogueEntry>> {
-        self.ask()?;
-        Ok(self
-            .listed
-            .borrow()
-            .iter()
-            .flatten()
-            .find(|m| !m.repo.is_empty() && crate::source::same_repository(&m.repo, repo))
-            .cloned())
-    }
-
-    /// The catalogue's module called `name`. For a module that is the
-    /// website's there is nowhere else to ask: that the website cannot be
-    /// asked is an error.
+    /// The catalogue's module called `name`. There is nowhere else to ask:
+    /// that the website cannot be asked is an error.
     fn named(&self, name: &str) -> Result<Option<crate::website::CatalogueEntry>> {
-        match self.answered()? {
-            Some(listed) => Ok(listed.into_iter().find(|m| m.name == name)),
-            None => bail!(
-                "the Limen website cannot be asked ({}): {name} was not looked up; try again later",
-                self.unasked
-                    .borrow()
-                    .as_deref()
-                    .unwrap_or("it is turned off")
-            ),
-        }
+        Ok(self.answered()?.into_iter().find(|m| m.name == name))
     }
 
-    /// What the website lists — `None` when it could not be asked.
-    fn answered(&self) -> Result<Option<Vec<crate::website::CatalogueEntry>>> {
-        self.ask()?;
-        if self.unasked.borrow().is_some() {
-            return Ok(None);
-        }
-        Ok(self.listed.borrow().clone())
-    }
-
-    /// Ask the website for its catalogue, the once.
-    fn ask(&self) -> Result<()> {
-        use crate::choice::Tried;
+    /// What the website lists, asked the once. An error is the website's:
+    /// it cannot be asked, or says to ask later.
+    fn answered(&self) -> Result<Vec<crate::website::CatalogueEntry>> {
         if self.listed.borrow().is_none() {
-            let listed = match crate::choice::ask(|| {
-                crate::website::team_modules(crate::website::Wait::Yes)
-            }) {
-                Tried::Website(listed) => listed,
-                Tried::Refused(no) => return Err(no.into()),
-                Tried::GitHub { why } => {
-                    if crate::website::api().is_some() {
-                        eprintln!("[registry] from GitHub: {why}");
-                    }
-                    *self.unasked.borrow_mut() = Some(why);
-                    Vec::new()
-                }
-            };
+            let listed = crate::website::team_modules(crate::website::Wait::Yes)?;
             *self.listed.borrow_mut() = Some(listed);
         }
-        Ok(())
+        Ok(self.listed.borrow().clone().unwrap_or_default())
     }
 }
 
@@ -218,24 +155,24 @@ struct Resolved {
     version: String,
     source: SourceSpec,
     tempdir: PathBuf,
-    branch: String,
+    /// The commit of its sources the version was published from, as the
+    /// website gives it. Empty for a local path.
     commit: String,
-    /// Which release, or that it was the branch: for the report.
+    /// Which release it was: for the report.
     note: Option<String>,
     /// What its signature says. None: from a local path, not checked.
     signature: Option<limen_sign::Verdict>,
     /// The website gave it, as this owner's: recorded as the website's
-    /// module. `None`: from a repository or a path.
+    /// module. `None`: from a path.
     owner: Option<LockOwner>,
 }
 
 impl Resolved {
     /// What the lockfile's `source` will say of it.
     fn kind(&self) -> &'static str {
-        match (&self.owner, &self.source) {
-            (Some(_), _) => WEBSITE,
-            (None, SourceSpec::Path { .. }) => PATH,
-            (None, _) => GIT,
+        match &self.owner {
+            Some(_) => WEBSITE,
+            None => PATH,
         }
     }
 
@@ -252,7 +189,6 @@ impl Resolved {
 /// the version — its signatures and its libraries.
 struct FromWebsite {
     version: crate::website::Version,
-    meta: crate::source::GitMeta,
 }
 
 pub struct Registry {
@@ -288,34 +224,6 @@ impl Registry {
         self.keys.as_deref().unwrap_or_else(|| limen_sign::Keyring::team())
     }
 
-    /// What the team's signature says of a module fetched from `repo` into
-    /// `dir`: its statement's signature is looked for in the release of its
-    /// version. No release, or none reachable: unsigned.
-    fn check_fetched(&self, repo: &str, pinned: Option<&str>, name: &str, version: &str, dir: &Path) -> Result<limen_sign::Verdict> {
-        let digest = digest_dir(dir)?;
-        let slug = github_slug(repo);
-        let on_github = !slug.contains("://") && !slug.starts_with("git@") && slug.matches('/').count() == 1;
-        let mut signature = None;
-        if on_github {
-            // The release of this version: tagged as asked for, or `v1.2.3`, or `1.2.3`.
-            let tags: Vec<String> = match pinned {
-                Some(tag) => vec![tag.to_string()],
-                None => vec![format!("v{version}"), version.to_string()],
-            };
-            for tag in tags {
-                let Ok(assets) = release_assets(slug, Some(&tag)) else { continue };
-                if let Some(url) = crate::signing::statement_signature(&assets) {
-                    signature = Some(
-                        crate::signing::fetch(url)
-                            .ok_or_else(|| anyhow::anyhow!("downloading the signature of {name} {version} failed"))?,
-                    );
-                }
-                break;
-            }
-        }
-        Ok(crate::signing::check_statement(self.keys(), name, version, &digest, signature.as_deref()))
-    }
-
     pub fn modules_dir(&self) -> PathBuf {
         self.home.join("modules")
     }
@@ -328,17 +236,41 @@ impl Registry {
         self.home.join(".tmp")
     }
 
-    /// Install a module (and its dependency graph) from a ref like
-    /// `owner/repo@1.2.0`, a `file:`/local path, updating the lockfile.
+    /// Install a module (and its dependency graph) from a ref: a name of
+    /// the website's catalogue — `sysinfo`, `sysinfo@0.2.0` — or a
+    /// `file:`/local path, updating the lockfile.
     ///
-    /// A bare name — `sysinfo`, `sysinfo@0.2.0` — is a module of the website's
-    /// catalogue, unless a directory of that name is here: that comes first,
-    /// and the report says it did.
+    /// A directory of the name that is here comes first, and the report
+    /// says it did. A repository — `owner/repo`, a URL — is refused: the
+    /// error names the catalogue's module that lives there, if the website
+    /// knows one.
     pub fn add(&self, reference: &str) -> Result<InstallReport> {
         if let Some((name, version)) = crate::source::catalogue_name(reference) {
             return self.add_by_name(name, version);
         }
-        let root = SourceSpec::parse_ref(reference);
+        let root = match SourceSpec::parse_ref(reference) {
+            Ok(root) => root,
+            Err(e) => {
+                let repo = reference
+                    .split_once('@')
+                    .map_or(reference, |(repo, _)| repo);
+                // Asked without waiting: it is only for the hint.
+                let known = crate::website::team_modules(crate::website::Wait::No)
+                    .ok()
+                    .and_then(|listed| {
+                        listed.into_iter().find(|m| {
+                            !m.repo.is_empty() && crate::source::same_repository(&m.repo, repo)
+                        })
+                    });
+                return Err(match known {
+                    Some(module) => anyhow::anyhow!(
+                        "{e}. The module in that repository is {name} in the catalogue: install it by that name",
+                        name = module.name
+                    ),
+                    None => e,
+                });
+            }
+        };
         let shadows = matches!(&root, SourceSpec::Path { .. })
             && !reference.contains(['/', '\\', ':'])
             && !reference.starts_with('.');
@@ -360,20 +292,19 @@ impl Registry {
     /// reach the error says so. A name the catalogue does not have is not
     /// tried as anything else.
     pub fn add_by_name(&self, name: &str, version: Option<&str>) -> Result<InstallReport> {
-        use crate::choice::Tried;
         use crate::website::{self, Wait, WebError};
         let asked = version.unwrap_or("latest");
-        let found = match crate::choice::ask(|| website::version(name, asked, Wait::Yes)) {
-            Tried::Website(found) => found,
-            Tried::Refused(WebError::Missing { code, .. }) if code == "version_not_found" && version.is_some() => {
+        let found = match website::version(name, asked, Wait::Yes) {
+            Ok(found) => found,
+            Err(WebError::Missing { code, .. })
+                if code == "version_not_found" && version.is_some() =>
+            {
                 bail!("the catalogue has no version {asked} of {name}")
             }
-            Tried::Refused(WebError::Missing { .. }) => bail!("no such module in the catalogue: {name}"),
-            Tried::Refused(no) => return Err(no.into()),
-            Tried::GitHub { why } => {
-                bail!(
-                    "the Limen website cannot be asked ({why}): {name} was not installed; try again later"
-                )
+            Err(WebError::Missing { .. }) => bail!("no such module in the catalogue: {name}"),
+            Err(no) => {
+                return Err(anyhow::Error::from(no)
+                    .context(format!("{name} was not installed; try again later")));
             }
         };
         if let Some(why) = website::needs_newer_limen(name, &found.owner) {
@@ -656,107 +587,62 @@ impl Registry {
         Ok(existed || there)
     }
 
-    /// Which revision an install of `spec` takes when it names none. A module
-    /// of the website's catalogue: the version the catalogue lists, from the
-    /// website. Anything else — or everything, when the website cannot be
-    /// asked — by [`Registry::github_pin`].
+    /// Which version an install of `spec` takes when the caller has not
+    /// worked it out: the newest the catalogue lists, for the website's
+    /// module — a dependency, say.
     fn pin(&self, spec: &SourceSpec, catalogue: &Catalogue) -> Result<Pin> {
-        if let SourceSpec::Git { repo, version: None } = spec
-            && crate::source::github_slug(repo).is_some()
-            && let Some(listed) = catalogue.entry(repo)?
-        {
-            return Ok(Pin::Website { name: listed.name, version: listed.version });
-        }
-        self.github_pin(spec)
-    }
-
-    /// Which revision an install of `spec` takes from GitHub when it names
-    /// none: the latest release. A repository with no release is an error for the team's
-    /// — "not released yet" is the honest answer — and its default branch for
-    /// anyone else's. That GitHub could not be asked is an error too, never a
-    /// reason to take the branch: one command must not install different
-    /// things by GitHub's mood.
-    fn github_pin(&self, spec: &SourceSpec) -> Result<Pin> {
-        let SourceSpec::Git { repo, version: None } = spec else {
+        let SourceSpec::Website { name } = spec else {
             return Ok(Pin::AsGiven);
         };
-        let Some(slug) = crate::source::github_slug(repo) else {
-            return Ok(Pin::AsGiven);
+        let Some(listed) = catalogue.named(name)? else {
+            bail!("no such module in the catalogue: {name}");
         };
-        match latest_release_tag(&slug).with_context(|| format!("asking for the latest release of {slug}"))? {
-            Some(tag) => Ok(Pin::Release(tag)),
-            None if is_team(&slug) => bail!("{slug} is not released on GitHub yet"),
-            None => Ok(Pin::Branch),
+        if let Some(why) = crate::website::needs_newer_limen(name, &listed.owner) {
+            bail!("{why}");
         }
+        Ok(Pin::Website {
+            name: listed.name,
+            version: listed.version,
+        })
     }
 
     /// What an update of `entry` installs: `None` when there is nothing to.
     ///
-    /// A module from a repository moves to its latest release, and only
-    /// upwards: a release that is not newer than what is installed is left
-    /// alone, which is also what keeps an update from ever being a downgrade.
-    /// The one exception is the same version installed from somewhere other
-    /// than its release — a branch that has since been released — which is
-    /// put on the release.
-    ///
-    /// A module of the website's catalogue is asked about there: what the
-    /// catalogue lists is its newest version. GitHub, which may lag behind
-    /// the website, is asked only when the website cannot be.
-    ///
-    /// The website's own module is asked about there and nowhere else: one
-    /// the catalogue no longer lists has nothing newer.
-    fn newer(&self, entry: &LockEntry, catalogue: &Catalogue) -> Result<Option<(SourceSpec, Pin)>> {
-        let spec = SourceSpec::from_lock_latest(entry);
-        if let SourceSpec::Website { name } = &spec {
-            let Some(listed) = catalogue.named(name)? else {
-                return Ok(None);
-            };
-            if let Some(why) = crate::website::needs_newer_limen(name, &listed.owner) {
-                bail!("{why}");
-            }
-            let moves = is_newer(&listed.version, entry.version());
-            return Ok(moves.then_some((
-                spec,
-                Pin::Website {
-                    name: listed.name,
-                    version: listed.version,
-                },
-            )));
-        }
-        let SourceSpec::Git { repo, .. } = &spec else {
+    /// The website's module moves to what the catalogue lists, and only
+    /// upwards: a version that is not newer than what is installed is left
+    /// alone, which is also what keeps an update from ever being a
+    /// downgrade. One the catalogue no longer lists has nothing newer. A
+    /// local path is read again as it is.
+    fn newer(
+        &self,
+        spec: SourceSpec,
+        entry: &LockEntry,
+        catalogue: &Catalogue,
+    ) -> Result<Option<(SourceSpec, Pin)>> {
+        let SourceSpec::Website { name } = &spec else {
             return Ok(Some((spec, Pin::AsGiven)));
         };
-        let Some(slug) = crate::source::github_slug(repo) else {
-            return Ok(Some((spec, Pin::AsGiven)));
+        let Some(listed) = catalogue.named(name)? else {
+            return Ok(None);
         };
-        if let Some(listed) = catalogue.entry(repo)? {
-            let moves = is_newer(&listed.version, entry.version());
-            return Ok(moves.then_some((spec, Pin::Website { name: listed.name, version: listed.version })));
+        if let Some(why) = crate::website::needs_newer_limen(name, &listed.owner) {
+            bail!("{why}");
         }
-        let branch = entry
-            .current()
-            .map(|i| i.branch.as_str())
-            .unwrap_or_default();
-        match latest_release_tag(&slug)
-            .with_context(|| format!("asking for the latest release of {slug}"))?
-        {
-            Some(tag) => {
-                let released = tag_version(&tag);
-                // (`v1.2.0` and `1.2.0` are one release: the website's copy
-                // of a version is recorded with the `v`.)
-                let moves = is_newer(released, entry.version())
-                    || (released == entry.version() && tag_version(branch) != released);
-                Ok(moves.then_some((spec, Pin::Release(tag))))
-            }
-            // The team's, with no release: nothing to move to.
-            None if is_team(&slug) => Ok(None),
-            None => Ok(Some((spec, Pin::Branch))),
-        }
+        let moves = is_newer(&listed.version, entry.version());
+        Ok(moves.then_some((
+            spec,
+            Pin::Website {
+                name: listed.name,
+                version: listed.version,
+            },
+        )))
     }
 
     /// Bring locked modules (all, or just `name`) to their latest release, or
     /// re-read an edited local path. A module with nothing newer released is
-    /// left as it is, and said so in the report's notes.
+    /// left as it is, and said so in the report's notes — and so is one an
+    /// older Limen installed from a repository, which is not updated any
+    /// more.
     pub fn update(&self, name: Option<&str>) -> Result<InstallReport> {
         let mut lock = Lockfile::load(&self.lock_path())?;
         // Before anything is asked of anybody.
@@ -768,8 +654,7 @@ impl Registry {
         let from_team = |m: &LockEntry| m.source == GIT && crate::release::is_team_repo(&m.repo);
         if update_modules_dir().is_none()
             && lock.modules.iter().any(from_team)
-            && let Some(listed) = catalogue.answered()?
-            && !self.convert(&listed)?.is_empty()
+            && !self.convert(&catalogue.answered()?)?.is_empty()
         {
             lock = Lockfile::load(&self.lock_path())?;
         }
@@ -786,9 +671,21 @@ impl Registry {
         for entry in targets {
             // In dev mode a `--update-modules-dir` override installs from a
             // local copy instead.
-            let (spec, pin) = match update_modules_dir() {
-                Some(dir) => (SourceSpec::Path { path: dir.join(&entry.name) }, Pin::AsGiven),
-                None => match self.newer(entry, &catalogue)? {
+            let (spec, pin) = match (update_modules_dir(), SourceSpec::from_lock_latest(entry)) {
+                (Some(dir), _) => (
+                    SourceSpec::Path {
+                        path: dir.join(&entry.name),
+                    },
+                    Pin::AsGiven,
+                ),
+                (None, None) => {
+                    report.notes.push(format!(
+                        "{}: installed from {} by an older Limen; it runs, and is no longer updated",
+                        entry.name, entry.repo
+                    ));
+                    continue;
+                }
+                (None, Some(spec)) => match self.newer(spec, entry, &catalogue)? {
                     Some(found) => found,
                     None => {
                         report.notes.push(format!("{}: nothing newer released", entry.name));
@@ -883,11 +780,9 @@ impl Registry {
                 (GIT, WEBSITE) => {
                     r.owner == Some(LockOwner::Team) && crate::release::is_team_repo(&held.repo)
                 }
-                (WEBSITE, _) => {
-                    held.owner == Some(LockOwner::Team)
-                        && crate::release::is_team_repo(&r.source.reference())
-                }
-                _ => crate::source::same_repository(&held.repo, &r.source.reference()),
+                // What is installed now is a path's or the website's: the
+                // rest is unreachable, and refused.
+                _ => false,
             };
             if !same {
                 let taken = crate::signing::NameTaken {
@@ -952,11 +847,7 @@ impl Registry {
             let entry = LockEntry {
                 name: name.clone(),
                 source: r.kind().to_string(),
-                repo: if r.kind() == GIT {
-                    r.source.reference()
-                } else {
-                    String::new()
-                },
+                repo: String::new(),
                 path: if local {
                     r.source.reference()
                 } else {
@@ -972,7 +863,7 @@ impl Registry {
                     signed_by,
                     fingerprint,
                     commit: r.commit.clone(),
-                    branch: r.branch.clone(),
+                    branch: String::new(),
                 }],
             };
             lock.upsert(entry.clone());
@@ -1004,53 +895,23 @@ impl Registry {
         catalogue: &Catalogue,
         acc: &mut BTreeMap<String, Resolved>,
     ) -> Result<()> {
-        let mut pin = match pin {
+        let pin = match pin {
             Some(pin) => pin,
             None => self.pin(&spec, catalogue)?,
         };
         let tempdir = self.new_temp()?;
 
-        // The website first, for a module of its catalogue. It gives the
-        // files, and what the team's signature says of them; if it turns out
-        // not to be there to ask, GitHub is, by its own rule.
-        let mut from_website = None;
-        if let Pin::Website { name, version } = &pin {
-            match self.fetch_from_website(name, version, &tempdir)? {
-                Some(fetched) => from_website = Some(fetched),
-                None if matches!(spec, SourceSpec::Website { .. }) => {
-                    let _ = std::fs::remove_dir_all(&tempdir);
-                    bail!(
-                        "the Limen website is not answering: {name} {version} was not fetched; try again later"
-                    );
-                }
-                None => {
-                    // GitHub, then — for this same version. It may lag behind
-                    // the website, and an older release in place of the one
-                    // that was listed is not what was asked for: for an
-                    // update it would be a downgrade.
-                    let _ = std::fs::remove_dir_all(&tempdir);
-                    let on_github = self.github_pin(&spec)?;
-                    if let Pin::Release(tag) = &on_github
-                        && tag_version(tag) != version
-                    {
-                        bail!(
-                            "the website stopped answering, and GitHub does not have {name} {version} \
-                             (its latest is {tag}): try again later"
-                        );
-                    }
-                    pin = on_github;
-                }
+        // The website's module comes from the website: the files, and what
+        // the team's signature says of them. A local path is copied.
+        let from_website = match &pin {
+            Pin::Website { name, version } => {
+                Some(self.fetch_from_website(name, version, &tempdir)?)
             }
-        }
-        // A release is asked for by its tag from here on, so the source, the
-        // statement's signature and a native library all come from it.
-        let spec = match (&pin, spec) {
-            (Pin::Release(tag), SourceSpec::Git { repo, .. }) => SourceSpec::Git { repo, version: Some(tag.clone()) },
-            (_, spec) => spec,
-        };
-        let meta = match &from_website {
-            Some(fetched) => fetched.meta.clone(),
-            None => spec.fetch(&tempdir).with_context(|| format!("fetching {}", spec.describe()))?,
+            Pin::AsGiven => {
+                spec.fetch(&tempdir)
+                    .with_context(|| format!("fetching {}", spec.describe()))?;
+                None
+            }
         };
 
         let manifest = Manifest::from_dir(&tempdir)
@@ -1068,33 +929,17 @@ impl Registry {
             bail!("the website gave {name} {version} for {asked} {listed}: not installed");
         }
 
-        // A release carries its own version. One that does not — `v0.2.0`
-        // whose manifest says 0.1.9 — is not what its signature was made
-        // over, and would install as unsigned. The team's is refused, said
-        // plainly; another's is theirs to get right, and is only remarked on.
-        if let (Pin::Release(tag), SourceSpec::Git { repo, .. }) = (&pin, &spec)
-            && tag_version(tag) != version
-        {
-            let said = format!("release {tag} of {repo} says version {version} in its limen.toml");
-            if crate::source::github_slug(repo).is_some_and(|slug| is_team(&slug)) {
-                let _ = std::fs::remove_dir_all(&tempdir);
-                bail!("{said}: a broken release, not installed");
-            }
-            eprintln!("[registry] warning: {said}");
-        }
         let note = match &pin {
             Pin::Website { version, .. } => Some(format!("release {version}, from the website")),
-            Pin::Release(tag) => Some(format!("release {tag}")),
-            Pin::Branch => Some(format!("branch {}, no releases", meta.branch)),
             Pin::AsGiven => None,
         };
 
         // Relative `path` dependencies resolve against the module's *original*
-        // location (a local dir), not its temp copy. A git module's path deps —
-        // unusual — fall back to the fetched tree.
+        // location (a local dir), not its temp copy. The website's module has
+        // none: the website refuses a `path` at upload.
         let origin_dir = match &spec {
             SourceSpec::Path { path } => path.clone(),
-            SourceSpec::Git { .. } | SourceSpec::Website { .. } => tempdir.clone(),
+            SourceSpec::Website { .. } => tempdir.clone(),
         };
 
         if let Some(existing) = acc.get(&name) {
@@ -1108,29 +953,28 @@ impl Registry {
             return Ok(());
         }
 
-        // For a native module installed from GitHub, fetch the prebuilt library
-        // for this platform so the operator needs no toolchain. If there's no
-        // matching release asset, the module still installs as source (and must
-        // be built).
         // The files as fetched are what the statement was signed over: checked
-        // now, before a native module's library joins them.
+        // now, before a native module's library joins them. A local path is
+        // the developer's own: nothing is checked.
         let native = manifest.module.language == Language::Native && manifest.module.abi == Abi::Native;
-        let mut signature = match (&from_website, &spec) {
-            (Some(fetched), _) => {
+        let mut signature = match &from_website {
+            Some(fetched) => {
                 let digest = digest_dir(&tempdir)?;
                 let signed = fetched.version.statement_signature();
                 Some(crate::signing::check_statement(self.keys(), &name, &version, &digest, signed.as_deref()))
             }
-            (None, SourceSpec::Git { repo, version: pinned }) => {
-                Some(self.check_fetched(repo, pinned.as_deref(), &name, &version, &tempdir)?)
-            }
-            (None, SourceSpec::Path { .. } | SourceSpec::Website { .. }) => None,
+            None => None,
         };
 
+        // A native module's library for this machine, so that the user needs
+        // no toolchain. With none published the module still installs, as
+        // source, and must be built.
         if native && let Some(fetched) = &from_website {
             match self.native_from_website(&fetched.version, &manifest.module.entry, &tempdir) {
                 Ok((lib, verdict)) => {
                     eprintln!("[registry] {name}: downloaded prebuilt {lib}");
+                    // The library is what runs: the module is the team's
+                    // only if it is too.
                     signature = signature.map(|source| crate::signing::both(source, verdict));
                 }
                 Err(e) => eprintln!(
@@ -1140,24 +984,7 @@ impl Registry {
                     std::env::consts::ARCH
                 ),
             }
-        } else if native
-            && let SourceSpec::Git { repo, version } = &spec {
-                match fetch_native_asset(repo, &manifest.module.entry, version.as_deref(), &tempdir, self.keys())
-                {
-                    Ok((lib, verdict)) => {
-                        eprintln!("[registry] {name}: downloaded prebuilt {lib}");
-                        // The library is what runs: the module is the team's
-                        // only if it is too.
-                        signature = signature.map(|source| crate::signing::both(source, verdict));
-                    }
-                    Err(e) => eprintln!(
-                        "[registry] {name}: no prebuilt library for {}/{} ({e}); \
-                         installed as source — build it with `cargo build`",
-                        std::env::consts::OS,
-                        std::env::consts::ARCH
-                    ),
-                }
-            }
+        }
 
         // Record before recursing so a dependency cycle terminates.
         acc.insert(
@@ -1166,8 +993,10 @@ impl Registry {
                 version,
                 source: spec,
                 tempdir: tempdir.clone(),
-                branch: meta.branch,
-                commit: meta.commit,
+                commit: from_website
+                    .as_ref()
+                    .map(|fetched| fetched.version.commit.chars().take(7).collect())
+                    .unwrap_or_default(),
                 note,
                 signature,
                 owner: from_website
@@ -1193,20 +1022,14 @@ impl Registry {
 
     /// Fetch a catalogue module's `version` from the website into `dest`.
     ///
-    /// `None` when the website cannot be asked: the caller goes to GitHub. An
-    /// error is the website's own answer — no such version, too many
-    /// requests — and stands.
-    fn fetch_from_website(&self, name: &str, version: &str, dest: &Path) -> Result<Option<FromWebsite>> {
-        use crate::choice::Tried;
+    /// An error is the website's: no such version, too many requests, or it
+    /// cannot be asked. Nothing is left in `dest` then, and there is nowhere
+    /// else to fetch it from.
+    fn fetch_from_website(&self, name: &str, version: &str, dest: &Path) -> Result<FromWebsite> {
         use crate::website::{self, Wait};
-        let found = match crate::choice::ask(|| website::version(name, version, Wait::Yes)) {
-            Tried::Website(found) => found,
-            Tried::Refused(no) => return Err(anyhow::Error::from(no).context(format!("asking for {name} {version}"))),
-            Tried::GitHub { why } => {
-                eprintln!("[registry] {name}: from GitHub: {why}");
-                return Ok(None);
-            }
-        };
+        let found = website::version(name, version, Wait::Yes).map_err(|no| {
+            anyhow::Error::from(no).context(format!("asking for {name} {version}"))
+        })?;
         if let Some(why) = website::needs_newer_limen(name, &found.owner) {
             bail!("{why}");
         }
@@ -1216,26 +1039,17 @@ impl Registry {
             ".{}.download.tar.gz",
             dest.file_name().and_then(|s| s.to_str()).unwrap_or("module")
         ));
-        match crate::choice::ask(|| website::source(&found, &archive)) {
-            Tried::Website(()) => {}
-            Tried::Refused(no) => return Err(anyhow::Error::from(no).context(format!("downloading {name} {version}"))),
-            Tried::GitHub { why } => {
-                eprintln!("[registry] {name}: from GitHub: {why}");
-                return Ok(None);
-            }
-        }
-        crate::source::unpack_archive(&archive, dest).with_context(|| format!("unpacking {name} {version}"))?;
-        let meta = crate::source::GitMeta {
-            // The release, as GitHub's copy of it is recorded.
-            branch: format!("v{}", found.version),
-            commit: found.commit.chars().take(7).collect(),
-        };
-        Ok(Some(FromWebsite { version: found, meta }))
+        website::source(&found, &archive).map_err(|no| {
+            anyhow::Error::from(no).context(format!("downloading {name} {version}"))
+        })?;
+        crate::source::unpack_archive(&archive, dest)
+            .with_context(|| format!("unpacking {name} {version}"))?;
+        Ok(FromWebsite { version: found })
     }
 
     /// Download the library of a native module's `version` for this machine
     /// from the website into the module's `dir`, checked against the
-    /// signature beside it — as [`fetch_native_asset`] does from GitHub.
+    /// signature beside it.
     fn native_from_website(
         &self,
         version: &crate::website::Version,
@@ -1291,25 +1105,6 @@ fn place(from: &Path, to: &Path) -> Result<()> {
     copied
 }
 
-// --------------------------------------------------------------------------- //
-// Prebuilt native-library download.
-// --------------------------------------------------------------------------- //
-
-/// Whether `repo`'s release `tag` (its latest, with none given) carries a prebuilt library **and** a matching
-/// checksum for the running OS/arch/bitness — i.e. a native module that can be
-/// installed and verified here. Used to hide incompatible native modules from
-/// the manager. Any error (no release, network) → `false`: don't advertise what
-/// we can't confirm will run.
-pub(crate) fn native_release_ready(repo: &str, tag: Option<&str>) -> bool {
-    let slug = github_slug(repo);
-    match release_assets(slug, tag) {
-        Ok(assets) => assets
-            .iter()
-            .any(|(n, _)| is_platform_lib(n) && has_checksum(n, &assets)),
-        Err(_) => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1325,9 +1120,6 @@ mod tests {
 
     #[test]
     fn local_module_update_reads_manifest_version() {
-        assert_eq!(module_name_from_repo("owner/limen-devices"), "devices");
-        assert_eq!(module_name_from_repo("devices"), "devices");
-
         let root = tmp("modupd");
         let mod_dir = root.join("devices");
         std::fs::create_dir_all(&mod_dir).unwrap();
@@ -1338,104 +1130,23 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            local_module_version(&root, "CRC-BARRACUDA/limen-devices").as_deref(),
+            local_module_version(&root, "devices").as_deref(),
             Some("9.9.9")
         );
         // Missing module folder → None.
-        assert!(local_module_version(&root, "owner/limen-nope").is_none());
+        assert!(local_module_version(&root, "nope").is_none());
+        // Not a module's name → not looked for anywhere.
+        assert!(local_module_version(&root.join("devices"), "..").is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn slug_and_asset_matching() {
-        assert_eq!(github_slug("owner/repo"), "owner/repo");
-        assert_eq!(github_slug("https://github.com/owner/repo.git"), "owner/repo");
-
+    fn the_library_is_named_as_the_host_looks_for_it() {
         let lib = native_lib_filename("local_devices");
         assert!(lib.contains("local_devices"));
         assert!(lib.ends_with(std::env::consts::DLL_SUFFIX));
-
-        // Among a realistic asset set, pick the one for this platform's extension.
-        let assets = vec![
-            ("local_devices-linux-x86_64.so".to_string(), "u1".to_string()),
-            ("local_devices-windows-x86_64.dll".to_string(), "u2".to_string()),
-            ("local_devices-macos-aarch64.dylib".to_string(), "u3".to_string()),
-            ("README.txt".to_string(), "u4".to_string()),
-        ];
-        let picked = match_platform_asset(&assets).unwrap();
-        assert!(picked.0.ends_with(std::env::consts::DLL_SUFFIX));
-
-        // With no raw lib, an archive is chosen as the fallback.
-        let only_archives = vec![
-            ("local_devices-linux-x86_64.tar.gz".to_string(), "a1".to_string()),
-            ("README.txt".to_string(), "a2".to_string()),
-        ];
-        let picked = match_platform_asset(&only_archives).unwrap();
-        assert!(is_archive(&picked.0));
-
-        // A raw lib is preferred over an archive when both are present.
-        let mixed = vec![
-            (format!("m{}", std::env::consts::DLL_SUFFIX), "lib".to_string()),
-            ("m-linux-x86_64.tar.gz".to_string(), "arc".to_string()),
-        ];
-        assert_eq!(match_platform_asset(&mixed).unwrap().1, "lib");
-    }
-
-    #[test]
-    fn platform_lib_respects_os_arch_and_bitness() {
-        let ext = std::env::consts::DLL_SUFFIX;
-        let arch = std::env::consts::ARCH;
-        let os = std::env::consts::OS;
-
-        // A lib named for THIS os (via extension) and arch is accepted.
-        assert!(is_platform_lib(&format!("mod-{os}-{arch}{ext}")));
-
-        // A different OS is rejected purely by the extension mismatch.
-        let foreign_ext = if ext == ".so" { ".dll" } else { ".so" };
-        assert!(!is_platform_lib(&format!("mod-{os}-{arch}{foreign_ext}")));
-
-        // A clearly different architecture / bitness is rejected even with the
-        // right extension. Pick an arch token that isn't an alias of ours.
-        let foreign_arch = if running_arch_aliases().contains(&"x86_64") {
-            "aarch64"
-        } else {
-            "x86_64"
-        };
-        assert!(!is_platform_lib(&format!("mod-linux-{foreign_arch}{ext}")));
-
-        // 32-bit must never satisfy a 64-bit host (x86 ⊄ x86_64) and vice versa.
-        if arch == "x86_64" {
-            assert!(!is_platform_lib(&format!("mod-linux-i686{ext}")));
-            assert!(!is_platform_lib(&format!("mod-linux-x86{ext}")));
-        }
-
-        // No arch token at all → undecidable, so not rejected on that basis.
-        assert!(is_platform_lib(&format!("mod{ext}")));
-    }
-
-    #[test]
-    fn checksum_sibling_required() {
-        let ext = std::env::consts::DLL_SUFFIX;
-        let lib = format!("mod-linux-{}{ext}", std::env::consts::ARCH);
-        let with_sha = vec![
-            (lib.clone(), "u1".to_string()),
-            (format!("{lib}.sha256"), "u2".to_string()),
-        ];
-        assert!(has_checksum(&lib, &with_sha));
-
-        // Binary present but no checksum → not verifiable.
-        let no_sha = vec![(lib.clone(), "u1".to_string())];
-        assert!(!has_checksum(&lib, &no_sha));
-
-        // The extension-stripped form (`mod-….sha256`) is also accepted.
-        let stem_sha = vec![
-            (lib.clone(), "u1".to_string()),
-            (
-                format!("mod-linux-{}.sha256", std::env::consts::ARCH),
-                "u2".to_string(),
-            ),
-        ];
-        assert!(has_checksum(&lib, &stem_sha));
+        assert!(is_lib(&lib) && !is_archive(&lib));
+        assert!(is_archive("local_devices-linux-x86_64.tar.gz") && !is_lib("README.txt"));
     }
 
     #[test]

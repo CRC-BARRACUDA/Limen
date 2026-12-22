@@ -1,13 +1,14 @@
-//! Installing through the choice of source: the website first, GitHub when
-//! the website cannot be asked — and the same checks whichever answered.
+//! Installing from the website, the one place a module comes from — and
+//! the checks made on what it gives.
 //!
 //! A website that is broken, or is not ours any more, must not be able to
-//! get anything installed.
+//! get anything installed; and with the website out of reach nothing is
+//! asked anywhere else.
 
 mod support;
 
 use limen_registry::*;
-use support::{fixture, module, site, test_keys, tmp, Fake, Reply};
+use support::{Fake, Reply, copy, fixture, module, site, test_keys, tmp};
 
 const P: &str = "/site/api/v1";
 
@@ -19,9 +20,55 @@ fn signature() -> Vec<u8> {
     std::fs::read(fixture("limen-module.asc")).unwrap()
 }
 
-/// What was asked of GitHub about `slug`.
-fn github_asked(web: &Fake, slug: &str) -> Vec<String> {
-    web.asked(&format!("/api/repos/{slug}"))
+/// What was asked that is not the website's API: there is nothing else to
+/// ask, so nothing.
+fn asked_elsewhere(web: &Fake) -> Vec<String> {
+    web.asked("")
+        .into_iter()
+        .filter(|path| !path.starts_with(P))
+        .collect()
+}
+
+/// A module as an older Limen installed it from `repo`: the files of `tree`
+/// in a directory of its version, and a `git` entry on record.
+fn installed_from_repository(
+    reg: &Registry,
+    repo: &str,
+    tree: &std::path::Path,
+    signed_by: &str,
+) -> LockEntry {
+    let manifest = std::fs::read_to_string(tree.join("limen.toml")).unwrap();
+    let field = |key: &str| {
+        let line = manifest
+            .lines()
+            .find(|l| l.starts_with(&format!("{key} = ")))
+            .unwrap();
+        line.split('"').nth(1).unwrap().to_string()
+    };
+    let (name, version) = (field("name"), field("version"));
+    let dir = reg.modules_dir().join(&name).join(&version);
+    copy(tree, &dir);
+    let entry = LockEntry {
+        name,
+        source: "git".into(),
+        repo: repo.into(),
+        path: String::new(),
+        active: Some(version.clone()),
+        owner: None,
+        active_in: Default::default(),
+        installed: vec![Installed {
+            version: version.clone(),
+            digest: digest_dir(&dir).unwrap(),
+            signed_by: signed_by.into(),
+            fingerprint: String::new(),
+            commit: "abc1234".into(),
+            branch: format!("v{version}"),
+        }],
+    };
+    let mut lock = Lockfile::load(&reg.lock_path()).unwrap();
+    lock.upsert(entry.clone());
+    lock.save(&reg.lock_path()).unwrap();
+    entry
 }
 
 #[test]
@@ -32,7 +79,7 @@ fn a_catalogue_module_comes_from_the_website_signed() {
     web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), Some(&signature()), &[]);
 
     let reg = registry();
-    let report = reg.add(slug).unwrap();
+    let report = reg.add("signed-demo").unwrap();
     let entry = &report.installed[0];
     assert_eq!(
         (entry.name.as_str(), entry.version()),
@@ -59,7 +106,9 @@ fn a_catalogue_module_comes_from_the_website_signed() {
             .unwrap()
             .trim()
     );
-    assert_eq!((entry.branch(), entry.commit()), ("v1.2.3", "0123456"));
+    // The commit its sources were published from; no branch or tag: it
+    // was not taken from a repository.
+    assert_eq!((entry.branch(), entry.commit()), ("", "0123456"));
     // In a directory of its version.
     assert!(
         reg.modules_dir()
@@ -74,54 +123,96 @@ fn a_catalogue_module_comes_from_the_website_signed() {
         report.notes,
         ["signed-demo: release 1.2.3, from the website"]
     );
-    assert!(
-        github_asked(web, slug).is_empty(),
-        "GitHub was not asked: {:?}",
-        github_asked(web, slug)
-    );
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
     assert_eq!(reg.verify().unwrap()[0].status, VerifyStatus::Ok);
-    assert_eq!(choice::source(), RegistrySource::Website);
 }
 
 #[test]
-fn with_the_website_down_the_same_module_comes_from_github() {
+fn with_the_website_down_nothing_is_installed_and_nobody_else_is_asked() {
     let (_held, web) = site();
     let slug = "CRC-BARRACUDA/limen-web-down";
-    web.say(&format!("{P}/modules"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
-    web.latest(slug, "v1.2.3");
-    web.release(slug, "v1.2.3", &fixture("signed-module"), &[("limen-module.asc", signature())]);
+    web.catalogue(&[("signed-demo", slug, "1.2.3")]);
+    web.publish(
+        "signed-demo",
+        slug,
+        "1.2.3",
+        &fixture("signed-module"),
+        Some(&signature()),
+        &[],
+    );
+    let before = web.asked("").len();
 
-    let reg = registry();
-    let report = reg.add(slug).unwrap();
-    assert_eq!(report.installed[0].signed_by(), "test team");
-    assert_eq!(report.notes, ["signed-demo: release v1.2.3"]);
-    assert!(matches!(choice::source(), RegistrySource::GitHub { .. }));
+    // Each way the website can fail to be the registry.
+    let down = [
+        Reply::new(503, r#"{"error":"registry_unavailable"}"#),
+        Reply::new(500, ""),
+        Reply::new(404, r#"{"error":"not_found"}"#),
+        Reply::new(200, "<html>Sign in to the hotel's network</html>"),
+    ];
+    for reply in down {
+        web.say(
+            &format!("{P}/modules/signed-demo/versions/latest"),
+            vec![reply.clone()],
+        );
+        let reg = registry();
+        let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
+        assert!(
+            err.contains("signed-demo was not installed; try again later")
+                && err.contains("the website is unavailable"),
+            "HTTP {}: {err}",
+            reply.status
+        );
+        assert!(reg.list().unwrap().is_empty() && !reg.modules_dir().join("signed-demo").exists());
+    }
+    // Nobody listening at all.
+    limen_registry::set_website(Some("http://127.0.0.1:9/api/v1".into()));
+    let err = format!("{:#}", registry().add("signed-demo").unwrap_err());
+    assert!(err.contains("the website is unavailable"), "{err}");
 
-    // And for the time after, the website is not asked again: an outage
-    // costs one failed request, not one for every module.
-    let asked = web.asked(P).len();
-    reg.add(slug).unwrap();
-    assert_eq!(web.asked(P).len(), asked);
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
+    // And it is asked afresh each time: there is no "down for now" to wait
+    // out once it is back.
+    assert_eq!(web.asked("").len(), before + 4);
+    limen_registry::set_website(Some(web.site_api()));
+    web.publish(
+        "signed-demo",
+        slug,
+        "1.2.3",
+        &fixture("signed-module"),
+        Some(&signature()),
+        &[],
+    );
+    assert_eq!(
+        registry().add("signed-demo").unwrap().installed[0].version(),
+        "1.2.3"
+    );
 }
 
 #[test]
-fn the_website_going_down_between_two_answers_is_still_github() {
+fn the_website_going_down_between_two_answers_installs_nothing() {
     let (_held, web) = site();
     let slug = "CRC-BARRACUDA/limen-web-halfway";
     // Listed, described — and then the file is not there to download.
     web.catalogue(&[("signed-demo", slug, "1.2.3")]);
     web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), Some(&signature()), &[]);
     web.say(&format!("{P}/modules/signed-demo/versions/1.2.3/source"), vec![Reply::new(502, "<html>Bad Gateway</html>")]);
-    web.latest(slug, "v1.2.3");
-    web.release(slug, "v1.2.3", &fixture("signed-module"), &[("limen-module.asc", signature())]);
 
-    let report = registry().add(slug).unwrap();
-    assert_eq!(report.installed[0].signed_by(), "test team");
-    assert_eq!(report.notes, ["signed-demo: release v1.2.3"]);
+    let reg = registry();
+    let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
+    assert!(
+        err.contains("downloading signed-demo 1.2.3") && err.contains("the website is unavailable"),
+        "{err}"
+    );
+    assert!(reg.list().unwrap().is_empty() && !reg.modules_dir().join("signed-demo").exists());
+    assert!(
+        !reg.modules_dir().parent().unwrap().join(".tmp").exists(),
+        "nothing half-fetched is left"
+    );
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
 #[test]
-fn what_the_website_gives_is_checked_as_what_github_gives_is() {
+fn what_the_website_gives_is_checked_here_and_not_taken_on_its_word() {
     let (_held, web) = site();
     let slug = "CRC-BARRACUDA/limen-web-checked";
     web.catalogue(&[("signed-demo", slug, "1.2.3")]);
@@ -135,7 +226,7 @@ fn what_the_website_gives_is_checked_as_what_github_gives_is() {
     web.publish("signed-demo", slug, "1.2.3", &changed, Some(&signature()), &[]);
     for accept in [false, true] {
         let reg = registry().accept_unsigned(accept);
-        let err = format!("{:#}", reg.add(slug).unwrap_err());
+        let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
         assert!(err.contains("refused"), "{err}");
         assert!(reg.list().unwrap().is_empty(), "a wrong signature is not a question");
     }
@@ -143,7 +234,7 @@ fn what_the_website_gives_is_checked_as_what_github_gives_is() {
     // No signature: held back, to be asked about — not installed on its own.
     web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), None, &[]);
     let reg = registry();
-    let held = reg.add(slug).unwrap_err();
+    let held = reg.add("signed-demo").unwrap_err();
     assert!(held.downcast_ref::<UnsignedModules>().is_some(), "{held:#}");
     assert!(reg.list().unwrap().is_empty());
 
@@ -151,7 +242,7 @@ fn what_the_website_gives_is_checked_as_what_github_gives_is() {
     // (To Limen's own keys, the test key is a stranger.)
     web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), Some(&signature()), &[]);
     let reg = Registry::new(tmp("home"));
-    let held = reg.add(slug).unwrap_err();
+    let held = reg.add("signed-demo").unwrap_err();
     let unsigned = held.downcast_ref::<UnsignedModules>().expect("held back");
     assert!(unsigned.modules[0].unknown_key.is_some());
 
@@ -163,21 +254,25 @@ fn what_the_website_gives_is_checked_as_what_github_gives_is() {
     web.catalogue(&[("signed-demo", slug, "1.2.4")]);
     web.publish("signed-demo", slug, "1.2.4", &replayed, Some(&signature()), &[]);
     let reg = registry().accept_unsigned(true);
-    assert!(format!("{:#}", reg.add(slug).unwrap_err()).contains("refused"));
+    assert!(format!("{:#}", reg.add("signed-demo").unwrap_err()).contains("refused"));
 
     // The module asked for, answered with another one's files.
     web.catalogue(&[("wanted", slug, "1.2.3")]);
     web.publish("wanted", slug, "1.2.3", &fixture("signed-module"), Some(&signature()), &[]);
-    let err = format!("{:#}", reg.add(slug).unwrap_err());
+    let err = format!("{:#}", reg.add("wanted").unwrap_err());
     assert!(err.contains("the website gave signed-demo 1.2.3 for wanted 1.2.3"), "{err}");
     // And a version other than the one the catalogue listed.
     web.catalogue(&[("signed-demo", slug, "1.2.9")]);
     web.publish("signed-demo", slug, "1.2.9", &fixture("signed-module"), Some(&signature()), &[]);
-    let err = format!("{:#}", reg.add(slug).unwrap_err());
+    let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
     assert!(err.contains("the website gave signed-demo 1.2.3 for signed-demo 1.2.9"), "{err}");
 
     assert!(reg.list().unwrap().is_empty(), "none of it was installed");
-    assert!(github_asked(web, slug).is_empty(), "and none of it sent Limen to GitHub");
+    assert_eq!(
+        asked_elsewhere(web),
+        Vec::<String>::new(),
+        "and none of it sent Limen elsewhere"
+    );
 }
 
 #[test]
@@ -187,7 +282,7 @@ fn an_update_asks_the_website_and_never_goes_down() {
     web.catalogue(&[("mover", slug, "0.1.0")]);
     web.publish("mover", slug, "0.1.0", &module("mover", "0.1.0"), None, &[]);
     let reg = registry().accept_unsigned(true);
-    assert_eq!(reg.add(slug).unwrap().installed[0].version(), "0.1.0");
+    assert_eq!(reg.add("mover").unwrap().installed[0].version(), "0.1.0");
 
     // Nothing newer in the catalogue: one question, nothing downloaded.
     let report = reg.update(Some("mover")).unwrap();
@@ -216,78 +311,95 @@ fn an_update_asks_the_website_and_never_goes_down() {
     };
     assert_eq!(versions(&reg), ["0.2.0"]);
 
-    // The website down: said, and nothing else is asked in its place — the
-    // website's module comes from the website. GitHub has a release of it,
-    // newer than what is installed; it is not looked at.
+    // The website down: said, and nothing else is asked in its place.
     web.say(&format!("{P}/modules"), vec![Reply::new(500, "")]);
-    web.latest(slug, "v0.3.0");
-    web.release(slug, "v0.3.0", &module("mover", "0.3.0"), &[]);
     let err = format!("{:#}", reg.update(Some("mover")).unwrap_err());
-    assert!(
-        err.contains("the Limen website cannot be asked") && err.contains("mover"),
-        "{err}"
-    );
+    assert!(err.contains("the website is unavailable"), "{err}");
     assert_eq!(reg.list().unwrap()[0].version(), "0.2.0");
     assert_eq!(versions(&reg), ["0.2.0"]);
 
-    assert!(
-        github_asked(web, slug).is_empty(),
-        "GitHub was not asked: {:?}",
-        github_asked(web, slug)
-    );
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
+/// Nothing is fetched from a repository — a dependency neither. A module
+/// that names one is not installed, and it is said which.
 #[test]
-fn a_dependency_goes_through_the_same_choice() {
+fn a_dependency_on_a_repository_is_refused() {
     let (_held, web) = site();
-    let (needs, base) = ("someone/limen-web-needs", "someone/limen-web-base");
-    let consumer = module("needs", "1.0.0");
-    let manifest = std::fs::read_to_string(consumer.join("limen.toml")).unwrap();
-    std::fs::write(consumer.join("limen.toml"), format!("{manifest}\n[dependencies]\nbase = \"{base}\"\n")).unwrap();
-    web.catalogue(&[("needs", needs, "1.0.0"), ("base", base, "2.0.0")]);
-    web.publish("needs", needs, "1.0.0", &consumer, None, &[]);
-    web.publish("base", base, "2.0.0", &module("base", "2.0.0"), None, &[]);
-
-    let listings = |web: &Fake| web.asked(&format!("{P}/modules")).iter().filter(|p| p.ends_with("/modules")).count();
-    let before = listings(web);
-    let report = registry().accept_unsigned(true).add(needs).unwrap();
-    let mut notes = report.notes.clone();
-    notes.sort();
-    assert_eq!(notes, ["base: release 2.0.0, from the website", "needs: release 1.0.0, from the website"]);
-    assert!(github_asked(web, needs).is_empty() && github_asked(web, base).is_empty());
-    // The catalogue was asked once for the two of them.
-    assert_eq!(listings(web), before + 1);
-}
-
-#[test]
-fn a_repository_the_catalogue_does_not_list_goes_to_github_as_before() {
-    let (_held, web) = site();
-    let slug = "someone/limen-web-outside";
-    web.catalogue(&[("other", "CRC-BARRACUDA/limen-other", "1.0.0")]);
-    web.latest(slug, "v0.3.0");
-    web.release(slug, "v0.3.0", &module("outside", "0.3.0"), &[]);
-    let report = registry().accept_unsigned(true).add(slug).unwrap();
-    assert_eq!(report.notes, ["outside: release v0.3.0"]);
-
-    // A ref asked for by name is GitHub's to give, catalogue module or not.
-    let listed = "someone/limen-web-pinned";
-    web.catalogue(&[("pinned", listed, "2.0.0")]);
-    web.source(listed, "dev", &module("pinned", "2.1.0-dev"));
-    let report = registry()
-        .accept_unsigned(true)
-        .add(&format!("{listed}@dev"))
+    let base = "someone/limen-web-base";
+    for dependency in [
+        format!("base = \"{base}\""),
+        format!("base = {{ repo = \"{base}\" }}"),
+    ] {
+        let consumer = module("needs", "1.0.0");
+        let manifest = std::fs::read_to_string(consumer.join("limen.toml")).unwrap();
+        std::fs::write(
+            consumer.join("limen.toml"),
+            format!("{manifest}\n[dependencies]\n{dependency}\n"),
+        )
         .unwrap();
-    assert_eq!(
-        (report.installed[0].version(), report.installed[0].branch()),
-        ("2.1.0-dev", "dev")
-    );
+        web.catalogue(&[("needs", "", "1.0.0")]);
+        web.publish("needs", "", "1.0.0", &consumer, None, &[]);
 
-    // "Too many requests" is the website's answer: GitHub is not asked.
-    web.say(&format!("{P}/modules"), vec![Reply::new(429, "{}")]);
-    let busy = "someone/limen-web-busy";
-    let err = format!("{:#}", registry().add(busy).unwrap_err());
-    assert!(err.contains("too many requests"), "{err}");
-    assert!(github_asked(web, busy).is_empty());
+        let reg = registry().accept_unsigned(true);
+        let err = format!("{:#}", reg.add("needs").unwrap_err());
+        assert!(
+            err.contains("dependency base of needs")
+                && err.contains(base)
+                && err.contains("names a repository"),
+            "{err}"
+        );
+        assert!(
+            reg.list().unwrap().is_empty(),
+            "the module that asked for it is not installed either"
+        );
+        assert!(!reg.modules_dir().parent().unwrap().join(".tmp").exists());
+    }
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
+}
+
+/// `owner/repo` and a URL are no longer a way to install: refused, with the
+/// catalogue's name for the module when the website knows the repository.
+#[test]
+fn a_repository_is_refused_and_the_name_is_suggested() {
+    let (_held, web) = site();
+    web.catalogue(&[("other", "CRC-BARRACUDA/limen-other", "1.0.0")]);
+    let reg = registry().accept_unsigned(true);
+    for reference in [
+        "someone/limen-web-outside",
+        "someone/limen-web-outside@v0.3.0",
+        "https://github.com/someone/limen-web-outside",
+        "git@github.com:someone/limen-web-outside.git",
+        "https://gitlab.com/someone/outside.git",
+    ] {
+        let err = format!("{:#}", reg.add(reference).unwrap_err());
+        assert!(
+            err.contains("installing from a repository is no longer supported")
+                && err.contains(reference),
+            "{err}"
+        );
+        assert!(!err.contains("in the catalogue"), "{err}");
+    }
+    // One the catalogue has, however the repository is spelled.
+    for reference in [
+        "CRC-BARRACUDA/limen-other",
+        "crc-barracuda/limen-other@v1.0.0",
+        "https://github.com/CRC-BARRACUDA/limen-other.git",
+    ] {
+        let err = format!("{:#}", reg.add(reference).unwrap_err());
+        assert!(
+            err.contains("no longer supported")
+                && err.contains("The module in that repository is other in the catalogue"),
+            "{err}"
+        );
+    }
+    // The website not answering does not change the refusal.
+    web.say(&format!("{P}/modules"), vec![Reply::new(503, "")]);
+    let err = format!("{:#}", reg.add("CRC-BARRACUDA/limen-other").unwrap_err());
+    assert!(err.contains("no longer supported"), "{err}");
+
+    assert!(reg.list().unwrap().is_empty());
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
 #[test]
@@ -309,7 +421,7 @@ fn a_native_modules_library_comes_from_the_website_and_is_checked() {
     // The source has no signature here, so it is asked about; said yes, the
     // library is in place under the name the host looks for.
     let reg = registry().accept_unsigned(true);
-    reg.add(slug).unwrap();
+    reg.add("nat").unwrap();
     let placed = reg.modules_dir().join("nat/1.0.0").join(format!(
         "{}nat{}",
         std::env::consts::DLL_PREFIX,
@@ -328,55 +440,51 @@ fn a_native_modules_library_comes_from_the_website_and_is_checked() {
     other[0] ^= 1;
     web.publish("nat", slug, "1.0.0", &dir, None, &[(&filename, other, Some(signed))]);
     let reg = registry().accept_unsigned(true);
-    let err = format!("{:#}", reg.add(slug).unwrap_err());
+    let err = format!("{:#}", reg.add("nat").unwrap_err());
     assert!(err.contains("refused"), "{err}");
     assert!(reg.list().unwrap().is_empty());
 }
 
 #[test]
-fn the_background_check_reads_the_catalogue_and_skips_a_busy_round() {
+fn the_background_check_reads_the_catalogue_and_skips_a_round_it_cannot_ask() {
     let (_held, web) = site();
     let installed = |pairs: &[(&str, &str, &str)]| -> Vec<(String, String, String)> {
         pairs.iter().map(|(n, r, v)| (n.to_string(), r.to_string(), v.to_string())).collect()
     };
     let mine = installed(&[
-        ("old", "CRC-BARRACUDA/limen-chk-old", "1.0.0"),
+        // The website's own, by name; and an older Limen's installs.
+        ("old", "", "1.0.0"),
         ("current", "https://github.com/crc-barracuda/limen-chk-current.git", "2.0.0"),
         ("ahead", "CRC-BARRACUDA/limen-chk-ahead", "3.1.0"),
         ("outside", "someone/limen-chk-outside", "0.1.0"),
-        ("unreleased", "someone/limen-chk-unreleased", "0.1.0"),
     ]);
     web.catalogue(&[
         ("old", "CRC-BARRACUDA/limen-chk-old", "1.1.0"),
         ("current", "CRC-BARRACUDA/limen-chk-current", "2.0.0"),
         ("ahead", "CRC-BARRACUDA/limen-chk-ahead", "3.0.0"),
     ]);
-    web.latest("someone/limen-chk-outside", "v0.2.0");
 
+    let before = web.asked("").len();
     let found = available_updates(&mine).unwrap();
-    let mut names: Vec<(&str, &str)> = found.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
-    names.sort();
-    assert_eq!(names, [("old", "1.1.0"), ("outside", "0.2.0")]);
-    // The catalogue's modules cost no request to GitHub.
-    for listed in ["limen-chk-old", "limen-chk-current", "limen-chk-ahead"] {
-        assert!(web.asked(&format!("/api/repos/CRC-BARRACUDA/{listed}")).is_empty(), "{listed}");
-    }
+    let names: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect();
+    // What the catalogue does not list has nothing newer: nowhere to ask.
+    assert_eq!(names, [("old", "1.1.0")]);
+    // One request for all of them.
+    assert_eq!(web.asked("").len(), before + 1);
 
-    // Too many requests: no answer this round — and no waiting, no GitHub.
+    // Too many requests: no answer this round — and no waiting.
     web.say(&format!("{P}/modules"), vec![Reply::new(429, "{}").header("Retry-After", "1"), Reply::new(200, r#"{"modules":[]}"#)]);
-    let asked_github = web.asked("/api/repos/").len();
     let started = std::time::Instant::now();
     assert_eq!(available_updates(&mine), None);
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
-    assert_eq!(web.asked("/api/repos/").len(), asked_github);
 
-    // The website down: GitHub is asked about every one of them.
+    // The website down: no answer this round either, and nobody else asked.
     web.say(&format!("{P}/modules"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
-    web.latest("CRC-BARRACUDA/limen-chk-old", "v1.0.5");
-    let found = available_updates(&mine).unwrap();
-    assert_eq!(found.get("old").map(String::as_str), Some("1.0.5"), "what GitHub has, though it lags");
-    assert_eq!(found.get("outside").map(String::as_str), Some("0.2.0"));
-    assert_eq!(found.len(), 2);
+    assert_eq!(available_updates(&mine), None);
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
 #[test]
@@ -412,23 +520,22 @@ fn a_module_is_added_by_its_name_in_the_catalogue() {
     web.say(&format!("{P}/modules/nosuch/versions/latest"), vec![Reply::new(404, r#"{"error":"module_not_found"}"#)]);
     let err = format!("{:#}", registry().add("nosuch").unwrap_err());
     assert!(err.contains("no such module in the catalogue: nosuch"), "{err}");
-    assert!(web.asked("/api/repos/nosuch").is_empty() && web.asked("nosuch/tarball").is_empty());
 
     // The website's module comes from the website: when it cannot be
     // asked, that is said, and nothing else is tried.
     web.say(&format!("{P}/modules/signed-demo/versions/latest"), vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)]);
     let err = format!("{:#}", registry().add("signed-demo").unwrap_err());
     assert!(
-        err.contains("the Limen website cannot be asked") && err.contains("registry_unavailable"),
+        err.contains("the website is unavailable") && err.contains("registry_unavailable"),
         "{err}"
     );
     limen_registry::set_website(None);
     let err = format!("{:#}", registry().add("signed-demo").unwrap_err());
     assert!(
-        err.contains("turned off") && err.contains("was not installed"),
+        err.contains("its address is not set") && err.contains("was not installed"),
         "{err}"
     );
-    assert!(github_asked(web, slug).is_empty());
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
 #[test]
@@ -455,24 +562,21 @@ fn a_directory_of_the_name_comes_before_the_catalogue_and_says_so() {
 }
 
 #[test]
-fn github_lagging_behind_is_not_taken_for_the_version_the_website_listed() {
+fn a_version_the_website_listed_and_then_cannot_give_is_not_installed() {
     let (_held, web) = site();
     let slug = "someone/limen-web-lag";
     web.catalogue(&[("lag", slug, "0.1.0")]);
     web.publish("lag", slug, "0.1.0", &module("lag", "0.1.0"), None, &[]);
     let reg = registry().accept_unsigned(true);
-    reg.add(slug).unwrap();
+    reg.add("lag").unwrap();
 
-    // 0.2.0 is listed, then the website stops answering; GitHub still has
-    // only 0.1.0. Not installed in its place — on an update least of all:
-    // the website's module is not asked of GitHub at all.
+    // 0.2.0 is listed, then the website stops answering: the update is an
+    // error, and what is installed stays as it is.
     web.catalogue(&[("lag", slug, "0.2.0")]);
     web.say(&format!("{P}/modules/lag/versions/0.2.0"), vec![Reply::new(502, "")]);
-    web.latest(slug, "v0.1.0");
-    web.release(slug, "v0.1.0", &module("lag", "0.1.0"), &[]);
     let err = format!("{:#}", reg.update(Some("lag")).unwrap_err());
     assert!(
-        err.contains("the Limen website is not answering") && err.contains("lag 0.2.0"),
+        err.contains("asking for lag 0.2.0") && err.contains("the website is unavailable"),
         "{err}"
     );
     assert_eq!(reg.list().unwrap()[0].version(), "0.1.0");
@@ -484,7 +588,7 @@ fn github_lagging_behind_is_not_taken_for_the_version_the_website_listed() {
         !reg.modules_dir().parent().unwrap().join(".tmp").exists(),
         "nothing half-fetched is left"
     );
-    assert!(github_asked(web, slug).is_empty());
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
 #[test]
@@ -501,7 +605,7 @@ fn official_is_the_teams_signature_on_the_teams_module_unchanged() {
     web.catalogue(&[("signed-demo", slug, "1.2.3")]);
     web.publish("signed-demo", slug, "1.2.3", &signed, Some(&signature()), &[]);
     let reg = registry();
-    reg.add(slug).unwrap();
+    reg.add("signed-demo").unwrap();
     assert_eq!(standing(&reg, "signed-demo"), Standing::Official);
     // A file changed after install: "modified", until it is reinstalled.
     let installed = reg.modules_dir().join("signed-demo/1.2.3");
@@ -510,48 +614,35 @@ fn official_is_the_teams_signature_on_the_teams_module_unchanged() {
     std::fs::remove_file(installed.join("added.txt")).unwrap();
     assert_eq!(standing(&reg, "signed-demo"), Standing::Official);
 
-    // The same, from GitHub with the website down.
-    let slug = "CRC-BARRACUDA/limen-mark-github";
-    web.say(&format!("{P}/modules"), vec![Reply::new(503, "")]);
-    web.latest(slug, "v1.2.3");
-    web.release(slug, "v1.2.3", &signed, &[("limen-module.asc", signature())]);
+    // An older Limen's install from one of the team's repositories, signed
+    // — and the website has never answered here (another website, with no
+    // catalogue kept): whether it is the website's module of this name is
+    // the website's to say, and it has not been asked.
+    limen_registry::set_website(Some(format!("{}/never-asked", web.base)));
     let reg = registry();
-    reg.add(slug).unwrap();
-    // From one of the team's repositories, as an older Limen installed
-    // them: whether it is the website's module of this name is the
-    // website's to say, and it has not been asked.
+    installed_from_repository(
+        &reg,
+        "CRC-BARRACUDA/limen-mark-github",
+        &signed,
+        "test team",
+    );
     assert_eq!(standing(&reg, "signed-demo"), Standing::Unchecked);
     let from_github = reg;
 
-    // The same signed files, republished in another repository: genuine, and
+    // The same signed files, from somebody else's repository: genuine, and
     // another module.
-    let slug = "someone/limen-mark-copy";
-    web.latest(slug, "v1.2.3");
-    web.release(slug, "v1.2.3", &signed, &[("limen-module.asc", signature())]);
     let reg = registry();
-    let report = reg.add(slug).unwrap();
-    assert_eq!(
-        report.installed[0].signed_by(),
-        "test team",
-        "the signature does verify"
-    );
+    installed_from_repository(&reg, "someone/limen-mark-copy", &signed, "test team");
     assert_eq!(standing(&reg, "signed-demo"), Standing::FromGitHub);
     let copy = reg;
 
-    // The team's repository, not signed: held back, naming the repository —
-    // and when the user says to install it all the same, not marked.
-    let slug = "CRC-BARRACUDA/limen-mark-unsigned";
-    web.latest(slug, "v1.2.3");
-    web.release(slug, "v1.2.3", &signed, &[]);
+    // The team's repository, not signed.
     let reg = registry();
-    let held = reg.add(slug).unwrap_err();
-    let held = held.downcast_ref::<UnsignedModules>().expect("to be asked about");
-    assert_eq!(held.modules[0].repo, slug);
-    let reg = reg.accept_unsigned(true);
-    reg.add(slug).unwrap();
+    installed_from_repository(&reg, "CRC-BARRACUDA/limen-mark-unsigned", &signed, "");
     assert_eq!(standing(&reg, "signed-demo"), Standing::Unchecked);
+    limen_registry::set_website(Some(web.site_api()));
 
-    // The website answers again, and lists the name as the team's: the
+    // The website answers, and lists the name as the team's: the
     // installs from the team's repositories are its module. The signed one
     // is official; the one that was not signed is no more so than before;
     // the copy in somebody else's repository stays what it was.
@@ -650,7 +741,6 @@ fn an_organizations_module_is_not_installed_by_this_limen() {
 fn a_catalogue_module_is_told_by_its_name_not_by_a_repository_of_that_name() {
     let (_held, web) = site();
     web.catalogue(&[("probe", "CRC-BARRACUDA/limen-probe", "2.0.0")]);
-    web.put("/api/repos/someone/limen-probe/releases/latest", 404, "{}");
     let installed = |repo: &str| vec![("probe".to_string(), repo.to_string(), "1.0.0".to_string())];
     // The module of that name from that repository: the catalogue's version.
     let found = available_updates(&installed(
@@ -744,7 +834,7 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
 
     assert!(reg.remove("norepo").unwrap());
     assert!(!reg.modules_dir().join("norepo").exists() && reg.list().unwrap().is_empty());
-    assert!(github_asked(web, "norepo").is_empty());
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
 /// A download that breaks leaves nothing where a module is looked for: what
@@ -797,11 +887,8 @@ fn a_broken_download_leaves_what_was_installed() {
 fn a_fork_under_a_team_modules_name_is_not_replaced_by_the_teams() {
     let (_held, web) = site();
     let fork = "someone/limen-forked";
-    web.put(&format!("{P}/modules"), 503, "");
-    web.latest(fork, "v1.0.0");
-    web.release(fork, "v1.0.0", &module("forked", "1.0.0"), &[]);
     let reg = registry().accept_unsigned(true);
-    reg.add(fork).unwrap();
+    installed_from_repository(&reg, fork, &module("forked", "1.0.0"), "");
     let files = digest_dir(&reg.modules_dir().join("forked/1.0.0")).unwrap();
 
     // The website lists `forked` as the team's, newer.
@@ -826,11 +913,16 @@ fn a_fork_under_a_team_modules_name_is_not_replaced_by_the_teams() {
         "{updates:?} {converted:?}"
     );
 
-    // An update leaves it where it is: its own repository has nothing newer.
+    // An update leaves it where it is, and says why.
     let report = reg.update(None).unwrap();
     assert!(report.installed.is_empty(), "{:?}", report.notes);
+    assert_eq!(
+        report.notes,
+        [format!(
+            "forked: installed from {fork} by an older Limen; it runs, and is no longer updated"
+        )]
+    );
     // Asked for by name, the team's is refused while this one holds it.
-    limen_registry::choice::forget();
     let taken = reg.add_by_name("forked", None).unwrap_err();
     let taken = taken
         .downcast_ref::<NameTaken>()
@@ -850,6 +942,7 @@ fn a_fork_under_a_team_modules_name_is_not_replaced_by_the_teams() {
     );
     assert_eq!(reg.standing(&entry), Standing::FromGitHub);
     assert!(!reg.modules_dir().join("forked/9.0.0").exists());
+    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
 /// A local copy is the one directory `modules/<name>/`, as it always was;

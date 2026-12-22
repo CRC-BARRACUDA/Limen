@@ -1,55 +1,31 @@
 //! Whether a module being installed was signed by the team.
 //!
-//! **What is signed.** A module is installed from its repository, as files —
-//! there is no one archive to sign. So the team signs a *statement*: one line
-//! naming the module, its version, and the digest of its files, the same
-//! digest the lockfile keeps ([`statement`]). The detached signature of that
-//! line is published with the module's release, as `limen-module.sig` (or
-//! `.asc`). Limen works the statement out again from what it fetched, and
-//! checks the signature against that: files changed since they were signed
-//! make another statement, and the signature does not fit it.
+//! **What is signed.** A module is its files, and the team signs a
+//! *statement* of them: one line naming the module, its version, and the
+//! digest of its files, the same digest the lockfile keeps ([`statement`]).
+//! The detached signature of that line is published with the version, and
+//! the website hands it out beside the files. Limen works the statement out
+//! again from what it fetched, and checks the signature against that: files
+//! changed since they were signed make another statement, and the signature
+//! does not fit it. That the website gave it proves nothing.
 //!
-//! Signing again — a new key, say — is uploading a new signature file to the
-//! same release: the module itself is not touched.
-//!
-//! **A native module's library** is not in the repository: it is a file of the
-//! release, downloaded for this platform. It has a signature of its own beside
-//! it, as Limen's own build has — the library's name with `.sig` or `.asc`.
-//! A native module is the team's only if both are.
+//! **A native module's library** is not among the sources: it is a file of
+//! the version, downloaded for this platform. It has a signature of its own
+//! beside it, as Limen's own build has. A native module is the team's only
+//! if both are.
 //!
 //! **A module from a local path** is the developer's own: nothing is checked.
 
 use limen_sign::{Keyring, Verdict};
 
-/// The names a module's statement signature may have among a release's files.
+/// The names a module's statement signature has among a release's files
+/// (`scripts/sign-module`).
 pub const SIGNATURE_ASSETS: [&str; 2] = ["limen-module.sig", "limen-module.asc"];
 
 /// The line the team signs for a module: which module, which version, and the
 /// digest of its files (`sha256:…`, as [`crate::digest_dir`] gives it).
 pub fn statement(name: &str, version: &str, digest: &str) -> String {
     format!("limen-module {name} {version} {digest}\n")
-}
-
-/// From a release's `(name, url)` files, the statement's signature.
-pub(crate) fn statement_signature(assets: &[(String, String)]) -> Option<&str> {
-    SIGNATURE_ASSETS
-        .iter()
-        .find_map(|want| assets.iter().find(|(n, _)| n.eq_ignore_ascii_case(want)))
-        .map(|(_, url)| url.as_str())
-}
-
-/// From a release's files, the signature of the file named `asset`.
-pub(crate) fn asset_signature<'a>(assets: &'a [(String, String)], asset: &str) -> Option<&'a str> {
-    [".sig", ".asc"]
-        .iter()
-        .find_map(|ext| assets.iter().find(|(n, _)| n.strip_suffix(ext).is_some_and(|base| base.eq_ignore_ascii_case(asset))))
-        .map(|(_, url)| url.as_str())
-}
-
-/// A small file from the network: a signature.
-pub(crate) fn fetch(url: &str) -> Option<Vec<u8>> {
-    let out = crate::http::get(&["-fsSL", "--max-filesize", "1000000"], None, url).ok()?;
-    out.status.success().then_some(out.stdout)
 }
 
 /// Check a module's files — already digested — against its statement's
@@ -204,19 +180,6 @@ mod tests {
             check_statement(Keyring::team(), "signed-demo", "1.2.3", &digest, Some(&sig)),
             Verdict::UnknownSigner { .. }
         ));
-    }
-
-    #[test]
-    fn the_signatures_are_found_among_a_releases_files() {
-        let a = |n: &str| (n.to_string(), format!("https://x/{n}"));
-        let assets = vec![a("demo-linux-x86_64.so"), a("demo-linux-x86_64.so.sha256"), a("demo-linux-x86_64.so.sig"), a("limen-module.asc")];
-        assert_eq!(statement_signature(&assets), Some("https://x/limen-module.asc"));
-        assert_eq!(asset_signature(&assets, "demo-linux-x86_64.so"), Some("https://x/demo-linux-x86_64.so.sig"));
-        assert_eq!(asset_signature(&assets, "demo-windows-x86_64.dll"), None);
-        assert_eq!(statement_signature(&assets[..3]), None);
-        // `.sig` is taken before `.asc` when both are there.
-        let two = vec![a("limen-module.asc"), a("limen-module.sig")];
-        assert_eq!(statement_signature(&two), Some("https://x/limen-module.sig"));
     }
 
     #[test]
