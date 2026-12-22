@@ -27,11 +27,12 @@ fn module(name: &str, version: &str) -> ModuleSpec {
 
 fn owner() -> ModuleSpec {
     let mut m = module("sysinfo", "1.0.0");
-    m.optional_deps.insert("report".into(), OptionalDep::Short("team/limen-report".into()));
+    m.optional_deps
+        .insert("report".into(), OptionalDep::Short(">=0.1".into()));
     m.optional_deps.insert(
         "virustotal".into(),
         OptionalDep::Detailed(DetailedOptionalDep {
-            repo: Some("team/limen-virustotal".into()),
+            version: Some(">=1.0".into()),
             provides: vec!["vt.lookup".into()],
             ..Default::default()
         }),
@@ -50,7 +51,7 @@ fn only_the_module_for_the_missing_capability_is_offered() {
     assert!(unknown.is_empty());
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].name, "report");
-    assert_eq!(items[0].source, "team/limen-report");
+    assert_eq!(items[0].source, ">=0.1", "the versions that will do");
     assert_eq!(items[0].installed, None, "an install");
 
     let (items, _) = offer_items(&owner(), &needs(&["vt.lookup"]), &[]);

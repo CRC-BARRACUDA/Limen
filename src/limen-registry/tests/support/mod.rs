@@ -208,6 +208,32 @@ impl Fake {
         );
     }
 
+    /// The website's page of module `name`: these versions of it, oldest
+    /// first, each with the Limen it asks for, if it asks.
+    pub fn offers(&self, name: &str, versions: &[(&str, Option<&str>)]) {
+        let listed: Vec<String> = versions
+            .iter()
+            .map(|(version, limen)| {
+                let limen = limen
+                    .map(|l| format!(r#","limen":"{l}""#))
+                    .unwrap_or_default();
+                format!(r#"{{"version":"{version}","platforms":[]{limen}}}"#)
+            })
+            .collect();
+        let latest = versions
+            .last()
+            .map(|(v, _)| format!(r#""{v}""#))
+            .unwrap_or("null".into());
+        self.put(
+            &format!("/site/api/v1/modules/barracuda/{name}"),
+            200,
+            format!(
+                r#"{{"name":"{name}","owner":{TEAM},"repo":"","latest":{latest},"versions":[{}]}}"#,
+                listed.join(",")
+            ),
+        );
+    }
+
     /// The website's API root on this server: one corner of it a test, so
     /// that tests do not answer each other's questions. The registry asks
     /// one website at a time, so [`site`] is held while a test uses it.

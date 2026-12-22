@@ -23,6 +23,16 @@ pub enum SourceSpec {
     Website { name: String },
 }
 
+/// A dependency, read: where the module comes from, and — the website's —
+/// which versions of it will do ([`SourceSpec::from_dep`]).
+#[derive(Debug, Clone)]
+pub struct Wanted {
+    pub source: SourceSpec,
+    /// A version requirement, as `semver` reads one. `None` for a local
+    /// path, which is taken as it is.
+    pub requirement: Option<String>,
+}
+
 /// What a reference that names a repository is answered with.
 pub(crate) fn no_repositories(reference: &str) -> String {
     format!(
@@ -63,31 +73,38 @@ impl SourceSpec {
         }
     }
 
-    /// Interpret a manifest `[dependencies]` entry, resolving any relative
-    /// `path` against the depending module's directory (`base_dir`).
+    /// Read the entry `key = dep` of a manifest's `table` — `dependencies`
+    /// or `optional.dependencies` — as where the module comes from and
+    /// which versions of it will do. A relative `path` is resolved against
+    /// the depending module's directory (`base_dir`).
     ///
-    /// A dependency on a repository is refused: nothing is fetched from one.
-    pub fn from_dep(dep: &DepSpec, base_dir: &Path) -> Result<Self> {
-        let repository = |repo: &str| {
-            anyhow::anyhow!(
-                "it names a repository ({repo}), and nothing is installed from a repository any more: \
-                 a module comes from the Limen website, by its name, or from a local `path`"
-            )
-        };
-        match dep {
-            DepSpec::Short(s) if s.starts_with("file:") || looks_like_path(s) => Self::parse_ref(s),
-            DepSpec::Short(s) => Err(repository(s)),
-            DepSpec::Detailed(d) => {
-                if let Some(path) = &d.path {
-                    let p = PathBuf::from(path);
-                    let resolved = if p.is_absolute() { p } else { base_dir.join(p) };
-                    Ok(SourceSpec::Path { path: resolved })
-                } else if let Some(repo) = &d.repo {
-                    Err(repository(repo))
-                } else {
-                    bail!("dependency must set `path`")
-                }
+    /// A dependency is a module of the website's, by its name, or a local
+    /// `path`. One written as a repository is refused, with the line to
+    /// change ([`limen_proto::dependency`]); so is another publisher's
+    /// module, which this Limen does not install.
+    pub fn from_dep(table: &str, key: &str, dep: &DepSpec, base_dir: &Path) -> Result<Wanted> {
+        match limen_proto::dependency(table, key, dep).map_err(anyhow::Error::msg)? {
+            limen_proto::Dependency::Path { path } => {
+                let p = PathBuf::from(path);
+                let path = if p.is_absolute() { p } else { base_dir.join(p) };
+                Ok(Wanted {
+                    source: SourceSpec::Path { path },
+                    requirement: None,
+                })
             }
+            limen_proto::Dependency::Module {
+                owner: Some(owner),
+                name,
+                ..
+            } => bail!("{}", no_other_publishers(&owner, &name)),
+            limen_proto::Dependency::Module {
+                owner: None,
+                name,
+                requirement,
+            } => Ok(Wanted {
+                source: SourceSpec::Website { name },
+                requirement: Some(requirement),
+            }),
         }
     }
 

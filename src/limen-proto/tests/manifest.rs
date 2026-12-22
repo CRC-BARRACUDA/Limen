@@ -164,8 +164,8 @@ fn optional_dependencies_say_where_an_optional_capability_comes_from() {
         "vt.lookup" = ">=1.0"
 
         [optional.dependencies]
-        report = "CRC-BARRACUDA/limen-report"
-        virustotal = { repo = "CRC-BARRACUDA/limen-virustotal", version = "v1.2.0", provides = ["vt.lookup"] }
+        report = ">=0.1"
+        virustotal = { version = ">=1.2.0", provides = ["vt.lookup"] }
         "#,
     )
     .unwrap();
@@ -179,17 +179,25 @@ fn optional_dependencies_say_where_an_optional_capability_comes_from() {
     let vt = optional_deps_for(&m.optional.dependencies, "vt.lookup");
     assert_eq!(vt.len(), 1);
     assert_eq!(vt[0].0, "virustotal");
-    assert_eq!(vt[0].1.source(), "CRC-BARRACUDA/limen-virustotal");
+    assert_eq!(vt[0].1.source(), ">=1.2.0");
     match vt[0].1.dep() {
-        DepSpec::Detailed(d) => assert_eq!(d.version.as_deref(), Some("v1.2.0")),
+        DepSpec::Detailed(d) => assert_eq!(d.version.as_deref(), Some(">=1.2.0")),
         other => panic!("expected the table form, got {other:?}"),
     }
+    assert_eq!(
+        vt[0].1.read("virustotal"),
+        Ok(Dependency::Module {
+            owner: None,
+            name: "virustotal".into(),
+            requirement: ">=1.2.0".into()
+        })
+    );
 
     // A capability nobody names goes to the entries that name nothing.
     let report = optional_deps_for(&m.optional.dependencies, "report.build");
     assert_eq!(report.len(), 1);
     assert_eq!(report[0].0, "report");
-    assert!(matches!(report[0].1.dep(), DepSpec::Short(s) if s == "CRC-BARRACUDA/limen-report"));
+    assert!(matches!(report[0].1.dep(), DepSpec::Short(s) if s == ">=0.1"));
 }
 
 /// Every manifest written before the table existed has none, and must parse.
@@ -284,4 +292,141 @@ fn a_module_says_which_limen_it_needs() {
     assert!(unreadable.contains("cannot read"), "{unreadable}");
     limen_proto::set_limen_version(None);
     assert_eq!(limen_proto::limen_version(), env!("CARGO_PKG_VERSION"));
+}
+/// A dependency is a module's name — the team's, or `owner/name` — and the
+/// versions of it that will do; or a path, for a module being written.
+#[test]
+fn a_dependency_is_a_name_and_a_version_requirement() {
+    let m = Manifest::from_toml_str(
+        r#"
+        [module]
+        name = "panel"
+        version = "1.0.0"
+        language = "python"
+        entry = "main.py"
+
+        [dependencies]
+        crowdstrike = ">=0.2"
+        "barracuda/sysinfo" = "^1"
+        "org1/scan" = { version = ">=1.0, <2" }
+        mine = { path = "../mine" }
+        beside = "./beside"
+
+        [optional.dependencies]
+        report = ">=0.1"
+        "#,
+    )
+    .unwrap();
+    let module = |owner: Option<&str>, name: &str, requirement: &str| Dependency::Module {
+        owner: owner.map(str::to_string),
+        name: name.into(),
+        requirement: requirement.into(),
+    };
+    let read = m.dependencies_read().unwrap();
+    let of = |key: &str| {
+        let (_, dep, optional) = read.iter().find(|(k, ..)| k == key).unwrap();
+        (dep.clone(), *optional)
+    };
+    assert_eq!(
+        of("crowdstrike"),
+        (module(None, "crowdstrike", ">=0.2"), false)
+    );
+    // The team's short name written out is the team's module all the same.
+    assert_eq!(
+        of("barracuda/sysinfo"),
+        (module(None, "sysinfo", "^1"), false)
+    );
+    assert_eq!(
+        of("org1/scan"),
+        (module(Some("org1"), "scan", ">=1.0, <2"), false)
+    );
+    assert_eq!(
+        of("mine"),
+        (
+            Dependency::Path {
+                path: "../mine".into()
+            },
+            false
+        )
+    );
+    assert_eq!(
+        of("beside"),
+        (
+            Dependency::Path {
+                path: "./beside".into()
+            },
+            false
+        )
+    );
+    assert_eq!(of("report"), (module(None, "report", ">=0.1"), true));
+
+    // What a version is read as, to be compared.
+    for (requirement, version, will_do) in [
+        (">=0.2", "0.2.0", true),
+        (">=0.2", "0.1.9", false),
+        (">=0.2", "v0.3.1", true),
+        (">=0.2", "1", true),
+        ("^1", "1.4", true),
+        ("^1", "2.0.0", false),
+        ("*", "0.0.1", true),
+        (">=0.2, <0.4", "0.4.0", false),
+    ] {
+        assert_eq!(
+            limen_proto::version_satisfies(requirement, version),
+            Ok(will_do),
+            "{requirement} and {version}"
+        );
+    }
+    assert!(limen_proto::version_satisfies(">=0.2", "the newest").is_err());
+    assert!(limen_proto::version_satisfies("CRC-BARRACUDA/limen-x", "1.0.0").is_err());
+}
+
+/// A manifest written before modules came from the website names
+/// repositories. It still parses — a module installed by an older Limen has
+/// one, and loads — and each such line is refused when it is read as a
+/// dependency, with what to write instead.
+#[test]
+fn a_repository_is_read_and_refused_with_the_line_to_change() {
+    let m = Manifest::from_toml_str(
+        r#"
+        [module]
+        name = "panel"
+        version = "1.0.0"
+        language = "python"
+        entry = "main.py"
+
+        [dependencies]
+        crowdstrike = "CRC-BARRACUDA/limen-crowdstrike@v0.3.0"
+
+        [optional.dependencies]
+        report = { repo = "CRC-BARRACUDA/limen-report", provides = ["report.build"] }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        dependency(
+            "dependencies",
+            "crowdstrike",
+            &m.dependencies["crowdstrike"]
+        )
+        .unwrap_err(),
+        "[dependencies] crowdstrike = \"CRC-BARRACUDA/limen-crowdstrike@v0.3.0\" names a repository \
+         (CRC-BARRACUDA/limen-crowdstrike). A dependency is a module's name and the versions of it \
+         that will do. Change the line to: crowdstrike = \">=0.3.0\""
+    );
+    assert_eq!(
+        m.optional.dependencies["report"]
+            .read("report")
+            .unwrap_err(),
+        "[optional.dependencies] report = { repo = \"CRC-BARRACUDA/limen-report\", provides = \
+         [\"report.build\"] } names a repository (CRC-BARRACUDA/limen-report). A dependency is a \
+         module's name and the versions of it that will do. Change the line to: report = { version \
+         = \"*\", provides = [\"report.build\"] }"
+    );
+    // The first line to change is what reading them all says.
+    assert!(
+        m.dependencies_read()
+            .unwrap_err()
+            .contains("crowdstrike = ")
+    );
 }

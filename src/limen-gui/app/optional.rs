@@ -14,7 +14,8 @@ use super::*;
 #[derive(Debug, Clone)]
 pub struct OfferItem {
     pub name: String,
-    /// Where it comes from, as the manifest wrote it.
+    /// What the manifest asks for: the versions of it that will do, or the
+    /// path of the user's own.
     pub source: String,
     /// The version installed now, when one is: this is then an update.
     pub installed: Option<String>,

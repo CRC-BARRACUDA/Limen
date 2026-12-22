@@ -13,6 +13,7 @@ use crate::lockfile::{
     GIT, Installed, LOCAL_DIR, LockEntry, LockOwner, Lockfile, PATH, TEAM_DIR, WEBSITE, hold,
 };
 use crate::migrate::{module_home, not_to_move, plain_name, version_dir};
+use crate::signing::DependencyConflict;
 use crate::source::SourceSpec;
 use crate::util::{copy_tree, digest_dir};
 
@@ -167,6 +168,75 @@ struct Resolved {
     /// The website gave it, as this owner's: recorded as the website's
     /// module. `None`: from a path.
     owner: Option<LockOwner>,
+    /// What its `[dependencies]` ask of other modules.
+    needs: Vec<Need>,
+    /// The module it is fetched for, when it is as a dependency.
+    wanted_by: Option<Need>,
+}
+
+/// One module's requirement of another: `by` needs `on`, at a version
+/// `requirement` allows.
+#[derive(Debug, Clone)]
+struct Need {
+    by: String,
+    by_version: String,
+    on: String,
+    requirement: String,
+}
+
+impl Need {
+    /// "panel 1.0.0 needs crowdstrike >=0.2".
+    fn said(&self) -> String {
+        format!(
+            "{} {} needs {} {}",
+            self.by, self.by_version, self.on, self.requirement
+        )
+    }
+
+    /// Whether `version` is one it allows. A version that cannot be read is
+    /// not: nothing is taken for fitting on a guess.
+    fn allows(&self, version: &str) -> bool {
+        limen_proto::version_satisfies(&self.requirement, version).unwrap_or(false)
+    }
+}
+
+/// What is installed, as an install finds it: what runs under each name,
+/// and what those modules need of each other.
+struct Here {
+    lock: Lockfile,
+    needs: Vec<Need>,
+}
+
+impl Here {
+    /// The version of `name` that runs, if one does.
+    fn running(&self, name: &str) -> Option<&LockEntry> {
+        self.lock.entry(name).filter(|e| e.active.is_some())
+    }
+}
+
+/// The module `[dependencies]` of a manifest, as needs of the module
+/// `by`: the team's by name. A line that cannot be read is no need — it is
+/// for whoever installs that module to refuse.
+fn needs_of(manifest: &Manifest) -> Vec<Need> {
+    manifest
+        .dependencies
+        .iter()
+        .filter_map(|(key, spec)| {
+            match limen_proto::dependency("dependencies", key, spec).ok()? {
+                limen_proto::Dependency::Module {
+                    owner: None,
+                    name,
+                    requirement,
+                } => Some(Need {
+                    by: manifest.module.name.clone(),
+                    by_version: manifest.module.version.clone(),
+                    on: name,
+                    requirement,
+                }),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 impl Resolved {
@@ -205,6 +275,10 @@ enum Newer {
     Nothing,
     /// A newer version is, and it needs another Limen than this one: why.
     NotForThisLimen(String),
+}
+
+fn conflict(message: String) -> anyhow::Error {
+    DependencyConflict { message }.into()
 }
 
 /// An error for a module that needs another Limen than this one: it is not
@@ -785,6 +859,7 @@ impl Registry {
         }
 
         let mut report = InstallReport::default();
+        let mut held: Vec<(String, SourceSpec, Pin)> = Vec::new();
         for entry in targets {
             // In dev mode a `--update-modules-dir` override installs from a
             // local copy instead.
@@ -825,9 +900,37 @@ impl Registry {
                     }
                 },
             };
-            let sub = self.install_from(spec, Some(pin), &catalogue)?;
-            report.installed.extend(sub.installed);
-            report.notes.extend(sub.notes);
+            // Brought up to date already, as what another module needs.
+            if report.installed.iter().any(|done| done.name == entry.name) {
+                continue;
+            }
+            match self.install_from(spec.clone(), Some(pin.clone()), &catalogue) {
+                Ok(sub) => {
+                    report.installed.extend(sub.installed);
+                    report.notes.extend(sub.notes);
+                }
+                // It does not go with another module as that one is now:
+                // again below, when the others have been updated.
+                Err(e) if e.is::<DependencyConflict>() => {
+                    held.push((entry.name.clone(), spec, pin));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        for (name, spec, pin) in held {
+            if report.installed.iter().any(|done| done.name == name) {
+                continue;
+            }
+            match self.install_from(spec, Some(pin), &catalogue) {
+                Ok(sub) => {
+                    report.installed.extend(sub.installed);
+                    report.notes.extend(sub.notes);
+                }
+                Err(e) if e.is::<DependencyConflict>() => {
+                    report.notes.push(format!("{name}: not updated: {e:#}"));
+                }
+                Err(e) => return Err(e),
+            }
         }
         Ok(report)
     }
@@ -838,8 +941,42 @@ impl Registry {
     /// `pin` is the revision of `root` when the caller has already worked it
     /// out (an update has: it asked what is newest to know whether to move).
     fn install_from(&self, root: SourceSpec, pin: Option<Pin>, catalogue: &Catalogue) -> Result<InstallReport> {
+        self.install(|here, resolved| self.resolve(root, pin, None, here, catalogue, resolved))
+    }
+
+    /// What is installed now, for an install to go by. Read without the
+    /// lock: it is what to fetch that is decided by it, and the lockfile is
+    /// read again, with the lock held, before anything is put in place.
+    fn here(&self) -> Result<Here> {
+        let lock = Lockfile::load(&self.lock_path())?;
+        let mut needs = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        for listed in &lock.modules {
+            if seen.contains(&listed.name.as_str()) {
+                continue;
+            }
+            seen.push(&listed.name);
+            // The one that runs under the name.
+            let Some(entry) = lock.entry(&listed.name) else {
+                continue;
+            };
+            if let Some(dir) = self.dir_of(entry)
+                && let Ok(manifest) = Manifest::from_dir(&dir)
+            {
+                needs.extend(needs_of(&manifest));
+            }
+        }
+        Ok(Here { lock, needs })
+    }
+
+    /// [`Registry::install_from`], with what is fetched left to `fetch`: it
+    /// fills the set of modules to install, each in a temp dir.
+    fn install(
+        &self,
+        fetch: impl FnOnce(&Here, &mut BTreeMap<String, Resolved>) -> Result<()>,
+    ) -> Result<InstallReport> {
         let mut resolved: BTreeMap<String, Resolved> = BTreeMap::new();
-        let result = self.resolve(root, pin, catalogue, &mut resolved);
+        let result = self.here().and_then(|here| fetch(&here, &mut resolved));
 
         // Whatever happens, don't leave temp dirs behind.
         let cleanup = |resolved: &BTreeMap<String, Resolved>| {
@@ -851,6 +988,11 @@ impl Registry {
         if let Err(e) = result {
             cleanup(&resolved);
             return Err(e);
+        }
+        // What was asked for is here already, as it is wanted.
+        if resolved.is_empty() {
+            cleanup(&resolved);
+            return Ok(InstallReport::default());
         }
         // Everything is fetched: from here on the disk and the lockfile
         // change, one Limen at a time. The lockfile is read now, with the
@@ -1066,10 +1208,13 @@ impl Registry {
     }
 
     /// Recursively fetch `spec` and its dependencies into temp dirs.
+    /// `wanted_by`: the module it is fetched for, as a dependency.
     fn resolve(
         &self,
         spec: SourceSpec,
         pin: Option<Pin>,
+        wanted_by: Option<Need>,
+        here: &Here,
         catalogue: &Catalogue,
         acc: &mut BTreeMap<String, Resolved>,
     ) -> Result<()> {
@@ -1135,6 +1280,51 @@ impl Registry {
             return Ok(());
         }
 
+        // Its dependencies, read before anything of it is kept: a line
+        // written as a repository — as manifests were before modules came
+        // from the website — is one to change, and the module is not
+        // installed with it. Nor with a module of another publisher's to
+        // install, which this Limen does not do.
+        let refused = |why: String| {
+            let _ = std::fs::remove_dir_all(&tempdir);
+            anyhow::anyhow!("{name} {version} was not installed: {why}")
+        };
+        let dependencies = manifest.dependencies_read().map_err(&refused)?;
+        for (_, dependency, optional) in &dependencies {
+            if let limen_proto::Dependency::Module {
+                owner: Some(owner),
+                name: other,
+                ..
+            } = dependency
+                && !optional
+            {
+                return Err(refused(format!(
+                    "it needs {}",
+                    crate::source::no_other_publishers(owner, other)
+                )));
+            }
+        }
+        // And the modules here that need this one: a version that takes
+        // from one of them what it has is not installed.
+        if from_website.is_some()
+            && let Some(broken) = here.needs.iter().find(|need| {
+                need.on == name
+                    && need.by != name
+                    && !acc.contains_key(&need.by)
+                    && here
+                        .running(&name)
+                        .is_some_and(|now| need.allows(now.version()))
+                    && !need.allows(&version)
+            })
+        {
+            let _ = std::fs::remove_dir_all(&tempdir);
+            return Err(conflict(format!(
+                "{name} {version} does not go with {} {}, which needs {name} {}: not installed. \
+                 Update {} first, if a version of it allows {name} {version}",
+                broken.by, broken.by_version, broken.requirement, broken.by
+            )));
+        }
+
         // The files as fetched are what the statement was signed over: checked
         // now, before a native module's library joins them. A local path is
         // the developer's own: nothing is checked.
@@ -1191,15 +1381,225 @@ impl Registry {
                         // Nobody else's is fetched: see `fetch_from_website`.
                         _ => LockOwner::Team,
                     }),
+                needs: needs_of(&manifest),
+                wanted_by,
             },
         );
 
-        for (dep_name, dep_spec) in &manifest.dependencies {
-            let sub = SourceSpec::from_dep(dep_spec, &origin_dir)
-                .with_context(|| format!("dependency {dep_name} of {name}"))?;
-            self.resolve(sub, None, catalogue, acc)?;
+        for (key, dependency, optional) in dependencies {
+            // What it can use and does not need is installed when asked for.
+            if optional {
+                continue;
+            }
+            match dependency {
+                limen_proto::Dependency::Path { path } => {
+                    let path = PathBuf::from(path);
+                    let path = if path.is_absolute() {
+                        path
+                    } else {
+                        origin_dir.join(path)
+                    };
+                    self.resolve(SourceSpec::Path { path }, None, None, here, catalogue, acc)
+                        .with_context(|| format!("dependency {key} of {name}"))?;
+                }
+                limen_proto::Dependency::Module {
+                    name: on,
+                    requirement,
+                    ..
+                } => {
+                    let need = Need {
+                        by: name.clone(),
+                        by_version: manifest.module.version.clone(),
+                        on,
+                        requirement,
+                    };
+                    self.resolve_need(need, here, catalogue, acc)?;
+                }
+            }
         }
         Ok(())
+    }
+
+    /// See to it that what `need` asks for is there: the module that runs
+    /// under that name, if its version will do; else the newest version on
+    /// the website that will — for this module, and for every other that
+    /// needs the same one.
+    ///
+    /// An error names both modules when two do not go together, and what
+    /// the website offers when nothing it has will do.
+    fn resolve_need(
+        &self,
+        need: Need,
+        here: &Here,
+        catalogue: &Catalogue,
+        acc: &mut BTreeMap<String, Resolved>,
+    ) -> Result<()> {
+        use crate::website::{self, Wait, WebError};
+        let on = need.on.clone();
+        // Being installed with it: the one version there will be.
+        if let Some(coming) = acc.get(&on) {
+            if need.allows(&coming.version) {
+                return Ok(());
+            }
+            return Err(conflict(match &coming.wanted_by {
+                Some(other) => format!(
+                    "{}, and {on} {} is being installed because {}: no version of {on} is both",
+                    need.said(),
+                    coming.version,
+                    other.said()
+                ),
+                None => format!(
+                    "{}, and {on} {} is the version being installed",
+                    need.said(),
+                    coming.version
+                ),
+            }));
+        }
+        // What runs here under that name.
+        if let Some(runs) = here.running(&on) {
+            if need.allows(runs.version()) {
+                return Ok(());
+            }
+            // The user's own copy is what would go on running, whatever
+            // was installed beside it.
+            if runs.source == PATH {
+                bail!(
+                    "{}, and your own copy {} ({}) runs in place of it. Remove that copy \
+                     (limen-cli remove {}) or bring it to a version that will do",
+                    need.said(),
+                    runs.full_name(),
+                    runs.version(),
+                    runs.full_name()
+                );
+            }
+        }
+        // Every other module's word on it: those that stay as they are, and
+        // those being installed now.
+        let others: Vec<&Need> = here
+            .needs
+            .iter()
+            .filter(|n| !acc.contains_key(&n.by))
+            .chain(acc.values().flat_map(|r| r.needs.iter()))
+            .filter(|n| n.on == on && n.by != need.by)
+            .collect();
+
+        let offered = match website::module(website::TEAM_SLUG, &on, Wait::Yes) {
+            Ok(offered) => offered,
+            Err(WebError::Missing { .. }) => {
+                bail!("{}, and the catalogue has no module {on}", need.said())
+            }
+            Err(no) => {
+                return Err(anyhow::Error::from(no).context(format!(
+                    "{on}, which {} needs, was not installed; try again later",
+                    need.by
+                )));
+            }
+        };
+        if let Some(why) = website::needs_newer_limen(&on, &offered.owner) {
+            bail!("{why}");
+        }
+        // Newest first; those for another Limen than this are not offered.
+        let mut versions: Vec<(semver::Version, &str)> = offered
+            .versions
+            .iter()
+            .filter(|v| limen_proto::needs_another_limen(v.limen.as_deref()).is_none())
+            .filter_map(|v| {
+                Some((
+                    limen_proto::read_version(&v.version).ok()?,
+                    v.version.as_str(),
+                ))
+            })
+            .collect();
+        versions.sort_by(|a, b| b.0.cmp(&a.0));
+        let has = || {
+            if offered.versions.is_empty() {
+                "it has no version of it".to_string()
+            } else {
+                let listed: Vec<&str> = offered
+                    .versions
+                    .iter()
+                    .map(|v| v.version.as_str())
+                    .collect();
+                let other_limen = offered.versions.len() - versions.len();
+                format!(
+                    "it has {}{}",
+                    listed.join(", "),
+                    if other_limen > 0 {
+                        format!(", {other_limen} of them not for this Limen")
+                    } else {
+                        String::new()
+                    }
+                )
+            }
+        };
+        let mine: Vec<&str> = versions
+            .iter()
+            .map(|(_, v)| *v)
+            .filter(|v| need.allows(v))
+            .collect();
+        if mine.is_empty() {
+            bail!(
+                "{}, and the website has no such version of {on} ({})",
+                need.said(),
+                has()
+            );
+        }
+        let Some(version) = mine.iter().find(|v| others.iter().all(|o| o.allows(v))) else {
+            // The first module that none of them goes with.
+            let other = others
+                .iter()
+                .find(|o| !mine.iter().any(|v| o.allows(v)))
+                .or(others.first())
+                .expect("a version was refused by somebody");
+            return Err(conflict(format!(
+                "{} and {}: the website has no version of {on} that is both ({})",
+                need.said(),
+                other.said(),
+                has()
+            )));
+        };
+        let spec = SourceSpec::Website { name: on.clone() };
+        let pin = Pin::Website {
+            name: on,
+            version: version.to_string(),
+        };
+        self.resolve(spec, Some(pin), Some(need), here, catalogue, acc)
+    }
+
+    /// Install what the entry `key = dep` of `[optional.dependencies]` asks
+    /// for — the manifest's being the one in `module_dir`, against which a
+    /// relative `path` is read. For a function that needs a module the user
+    /// does not have, when they say to install it.
+    ///
+    /// The website's module is installed at the newest version the entry
+    /// allows, with what it needs itself; one that is here already at such
+    /// a version is left as it is, and the report is empty.
+    pub fn add_dependency(
+        &self,
+        key: &str,
+        dep: &limen_proto::DepSpec,
+        module_dir: &Path,
+    ) -> Result<InstallReport> {
+        let table = "optional.dependencies";
+        let (by, by_version) = match Manifest::from_dir(module_dir) {
+            Ok(manifest) => (manifest.module.name, manifest.module.version),
+            Err(_) => ("a module".to_string(), String::new()),
+        };
+        let wanted = SourceSpec::from_dep(table, key, dep, module_dir)
+            .map_err(|why| anyhow::anyhow!("{by} {by_version}: {why:#}"))?;
+        let catalogue = Catalogue::default();
+        match (wanted.source, wanted.requirement) {
+            (SourceSpec::Website { name }, Some(requirement)) => {
+                let need = Need {
+                    by,
+                    by_version,
+                    on: name,
+                    requirement,
+                };
+                self.install(|here, resolved| self.resolve_need(need, here, &catalogue, resolved))
+            }
+            (source, _) => self.install_from(source, None, &catalogue),
+        }
     }
 
     /// Fetch a catalogue module's `version` from the website into `dest`.

@@ -48,10 +48,11 @@ lets them interact with one another.
   `host.call(capability, method, params)` and the core routes it to whichever
   module provides that capability. The core builds a semver dependency DAG,
   topo-sorts it, and rejects cycles.
-- **GitHub package manager.** `limen-cli add owner/repo@version` reads the manifest
-  from a tagged release, resolves the cross-repo dependency graph, downloads,
-  verifies a sha256 digest against a lockfile, and installs. Native modules pull
-  a prebuilt platform binary from the release assets.
+- **Package manager.** `limen-cli add sysinfo` takes a module from the Limen
+  website by its name, with the modules it depends on — each at a version
+  its requirement allows — checks the team's signature and the sha256 digest,
+  records it in a lockfile, and installs. Native modules get a prebuilt
+  library for the platform from the same place.
 - **Permissions & consent.** Manifests declare sensitive permissions (admin,
   network, subprocess, filesystem, elevated methods). Elevated methods prompt
   for consent at invocation time; granted trust is digest-pinned in `trust.json`.
@@ -166,7 +167,7 @@ lean.
 limen-cli modules              list installed modules and their capabilities
 limen-cli describe <cap>       show a capability provider's self-description
 limen-cli run <cap> <method>   invoke a capability method (--params JSON, --target ID)
-limen-cli add <ref>            install a module + deps (owner/repo[@ver], or a local path)
+limen-cli add <ref>            install a module + deps (its name[@ver], or a local path)
 limen-cli list                 list installed modules from the lockfile
 limen-cli source               show where modules come from: the website, or GitHub and why
 limen-cli update [name]        re-fetch and reinstall modules (all, or one by name)
@@ -216,6 +217,54 @@ title = "Локальні пристрої"
 description = "Перелічує локально під'єднані пристрої."
 ```
 
+### Dependencies
+
+A module that cannot work without another names it in `[dependencies]`: the
+module's **name** and the **versions** of it that will do, written as a
+[semver requirement](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html).
+Installing the module installs those too; one that is installed already at a
+version that will do is left as it is.
+
+```toml
+[dependencies]
+crowdstrike = ">=0.2"               # a module of the team's, by its name
+"org1/scan" = "^1"                  # another publisher's, with its owner
+helper = { path = "../helper" }     # a directory on this machine, while you write it
+
+# Not installed with the module: offered when the user presses a button that
+# needs the capability, and installed if they say yes.
+[optional.capabilities]
+"report.build" = ">=0.1"
+
+[optional.dependencies]
+report = ">=0.1"
+virustotal = { version = ">=1.0", provides = ["vt.lookup"] }
+```
+
+- A name alone is a module of the team's; `"owner/name"` is that publisher's.
+  This version of Limen installs the team's only. `limen`, `local` and
+  `github` are nobody's, and a module is named once in a table.
+- **A repository is not a dependency.** `crowdstrike = "CRC-BARRACUDA/limen-crowdstrike"`
+  and `{ repo = "…" }` are what manifests had before modules came from the
+  website: a module with such a line is not installed, and the error gives
+  the line to write instead. The website refuses it at upload as well, and
+  `path` with it.
+- When two modules need versions of a third that no one version is, nothing
+  is installed and the error names both.
+- `[requires.capabilities]` is a different thing: what the module calls at
+  run time, whoever provides it. `[dependencies]` is what to install so that
+  somebody does.
+
+A module that needs a newer Limen says so in `[module]`:
+
+```toml
+[module]
+limen = ">=1.0.0"
+```
+
+A Limen that is older does not install it, does not offer it as an update and
+does not load it, and says which Limen it needs.
+
 Modules get an SDK injected at spawn time (Python / JS / Lua) or link the Rust
 SDK. All expose the same surface — `host.call` / `emit` / `subscribe` / `about`
 / `log` — plus a UI builder (`Window` / `Label` / `Text` / `Select` / `Button`
@@ -223,8 +272,8 @@ SDK. All expose the same surface — `host.call` / `emit` / `subscribe` / `about
 module drawing its own UI returns that spec from a `ui` method; actions that
 return a new view spec re-render in place.
 
-Modules are distributed as their own GitHub repos (`CRC-BARRACUDA/limen-<name>`)
-and are **not** part of this workspace.
+Modules are developed in their own repositories (`CRC-BARRACUDA/limen-<name>`),
+are **not** part of this workspace, and are installed from the Limen website.
 
 ## License
 

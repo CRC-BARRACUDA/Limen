@@ -22,6 +22,22 @@ use limen_sign::{Keyring, Verdict};
 /// (`scripts/sign-module`).
 pub const SIGNATURE_ASSETS: [&str; 2] = ["limen-module.sig", "limen-module.asc"];
 
+/// Two modules that do not go together: one needs versions of a module
+/// that another's requirement, or what the website offers, does not allow.
+/// The message names both. Nothing was installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyConflict {
+    pub message: String,
+}
+
+impl std::fmt::Display for DependencyConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DependencyConflict {}
+
 /// The line the team signs for a module: which module, which version, and the
 /// digest of its files (`sha256:…`, as [`crate::digest_dir`] gives it).
 pub fn statement(name: &str, version: &str, digest: &str) -> String {

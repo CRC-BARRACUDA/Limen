@@ -544,10 +544,9 @@ fn install_optional(
         .unwrap_or_default();
     let mut changed: Vec<String> = Vec::new();
     for (name, dep) in deps {
-        let report = limen_registry::SourceSpec::from_dep(dep, owner_dir)
-            .and_then(|source| {
-                Registry::new(home.clone()).accept_unsigned(accept_unsigned).add_source(source)
-            })
+        let report = Registry::new(home.clone())
+            .accept_unsigned(accept_unsigned)
+            .add_dependency(name, dep, owner_dir)
             .map_err(|e| e.context(format!("installing {name}")));
         match report {
             Ok(report) => {

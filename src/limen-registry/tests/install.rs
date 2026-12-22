@@ -327,43 +327,6 @@ fn an_update_asks_the_website_and_never_goes_down() {
     assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
-/// Nothing is fetched from a repository — a dependency neither. A module
-/// that names one is not installed, and it is said which.
-#[test]
-fn a_dependency_on_a_repository_is_refused() {
-    let (_held, web) = site();
-    let base = "someone/limen-web-base";
-    for dependency in [
-        format!("base = \"{base}\""),
-        format!("base = {{ repo = \"{base}\" }}"),
-    ] {
-        let consumer = module("needs", "1.0.0");
-        let manifest = std::fs::read_to_string(consumer.join("limen.toml")).unwrap();
-        std::fs::write(
-            consumer.join("limen.toml"),
-            format!("{manifest}\n[dependencies]\n{dependency}\n"),
-        )
-        .unwrap();
-        web.catalogue(&[("needs", "", "1.0.0")]);
-        web.publish("needs", "", "1.0.0", &consumer, None, &[]);
-
-        let reg = registry().accept_unsigned(true);
-        let err = format!("{:#}", reg.add("needs").unwrap_err());
-        assert!(
-            err.contains("dependency base of needs")
-                && err.contains(base)
-                && err.contains("names a repository"),
-            "{err}"
-        );
-        assert!(
-            reg.list().unwrap().is_empty(),
-            "the module that asked for it is not installed either"
-        );
-        assert!(!reg.modules_dir().parent().unwrap().join(".tmp").exists());
-    }
-    assert_eq!(asked_elsewhere(web), Vec::<String>::new());
-}
-
 /// `owner/repo` and a URL are no longer a way to install: refused, with the
 /// catalogue's name for the module when the website knows the repository.
 #[test]
