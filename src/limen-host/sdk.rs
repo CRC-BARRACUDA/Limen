@@ -50,10 +50,36 @@ pub(crate) fn install_sdks() -> Result<SdkPaths> {
     for dir in [&python, &js, &lua] {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::write(python.join("limen_sdk.py"), PY_SDK).context("writing python SDK")?;
-    std::fs::write(js.join("limen.js"), JS_SDK).context("writing js SDK")?;
-    std::fs::write(lua.join("limen.lua"), LUA_SDK).context("writing lua SDK")?;
+    put(&python.join("limen_sdk.py"), PY_SDK).context("writing python SDK")?;
+    put(&js.join("limen.js"), JS_SDK).context("writing js SDK")?;
+    put(&lua.join("limen.lua"), LUA_SDK).context("writing lua SDK")?;
     Ok(SdkPaths { python, js, lua })
+}
+
+/// Make `path` hold `text`, without it ever being found half-written.
+///
+/// This runs at every start and every refresh, of every Limen that shares
+/// the home — and a module of any of them may be importing the file at that
+/// moment. Written in place it is empty for an instant, and the module that
+/// read it then dies on its first line and is reported as failed to start.
+/// So: left alone when it already holds this, and otherwise written beside
+/// and renamed over. Where the rename is refused — Windows, while a module
+/// has the old file open — it is written in place, as it always was.
+fn put(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|there| there == text.as_bytes()) {
+        return Ok(());
+    }
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let beside = path.with_extension(format!(
+        "{}-{}.tmp",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::write(&beside, text)?;
+    std::fs::rename(&beside, path).or_else(|_| {
+        let _ = std::fs::remove_file(&beside);
+        std::fs::write(path, text)
+    })
 }
 
 /// The Limen base dir: `$LIMEN_HOME`, else the executable's directory (portable).

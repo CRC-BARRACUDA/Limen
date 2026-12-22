@@ -1444,7 +1444,7 @@ impl LimenApp {
                             .collect()
                     };
                     let (lines, retry) = match &outcome {
-                        Ok(Migration::Elevated) => (vec![i18n::t("migration.elevated")], false),
+                        Ok(Migration::NotOwner) => (vec![i18n::t("migration.not_owner")], false),
                         Ok(Migration::Incomplete(moved)) => {
                             let mut lines = each(&moved.failed, "migration.failed");
                             lines.extend(each(&moved.left, "migration.left"));

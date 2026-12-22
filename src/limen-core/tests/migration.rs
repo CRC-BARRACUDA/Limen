@@ -696,10 +696,10 @@ fn a_move_cut_short_after_any_step_is_finished_by_the_next_start() {
             "{when}"
         );
         // What a start in this state finds — one that cannot finish the
-        // move, an administrator's.
+        // move, another user's.
         assert_eq!(
             migrate_as(&old.home, true, None).unwrap(),
-            Migration::Elevated,
+            Migration::NotOwner,
             "{when}"
         );
         old.nothing_lost(&when);
@@ -774,20 +774,21 @@ fn with_the_website_unreachable_the_modules_are_moved_and_load() {
     old.nothing_lost("offline, after the check");
 }
 
-/// An elevated process never makes the move — the files would become the
-/// administrator's. It says so, changes nothing, and the modules load from
-/// where they are.
+/// A Limen run by another user than the home's owner — root over a user's
+/// home, by `sudo` — never makes the move: the files would change hands. It
+/// says so, changes nothing, and the modules load from where they are.
 #[test]
-fn an_elevated_limen_says_so_and_changes_nothing() {
+fn a_limen_run_by_another_user_says_so_and_changes_nothing() {
     let (_held, web) = site();
     let asked = web.requests("").len();
-    let old = Old::new("elevated");
+    let old = Old::new("another");
     let before = tree(&old.home);
     let outcome = migrate_as(&old.home, true, None).unwrap();
-    assert_eq!(outcome, Migration::Elevated);
+    assert_eq!(outcome, Migration::NotOwner);
     let said = outcome.lines().join("\n");
     assert!(
-        said.contains("not as an administrator") && said.contains("Nothing was changed"),
+        said.contains("only by the user Limen's folder belongs to")
+            && said.contains("Nothing was changed"),
         "{said}"
     );
     assert_eq!(
@@ -798,8 +799,8 @@ fn an_elevated_limen_says_so_and_changes_nothing() {
     assert!(
         !old.home.join("limen.lock.v1").exists() && !limen_registry::busy_path(&old.home).exists()
     );
-    old.nothing_lost("elevated");
-    old.secrets_kept("elevated");
+    old.nothing_lost("another user");
+    old.secrets_kept("another user");
 
     // Installing, updating and removing wait for the move.
     let reg = Registry::new(&old.home);
@@ -822,11 +823,11 @@ fn an_elevated_limen_says_so_and_changes_nothing() {
     );
     reg.tidy().unwrap();
     assert!(reg.convert(&[]).unwrap().is_empty());
-    // Not even the file the lock is taken on: it would be the
-    // administrator's, in the user's home.
+    // Not even the file the lock is taken on: it would be that other
+    // user's, in the owner's home.
     assert_eq!(changed(&before, &tree(&old.home)), Vec::<String>::new());
 
-    // The user's own Limen, next: moved.
+    // The owner's own Limen, next: moved.
     done(migrate_as(&old.home, false, None).unwrap());
     old.moved();
 }

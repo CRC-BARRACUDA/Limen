@@ -53,40 +53,43 @@ pub enum Migration {
     /// Some module could not be moved (`failed`). Nothing is lost and all of
     /// them still load; try again.
     Incomplete(Moved),
-    /// There is a move to make, and this process is elevated: it would leave
-    /// the files to the administrator. Nothing was changed.
-    Elevated,
+    /// There is a move to make, and Limen's home belongs to another user
+    /// than the one running this: the files would change hands. Nothing
+    /// was changed.
+    NotOwner,
 }
 
-/// Whether this process runs as the administrator — root, or elevated on
-/// Windows. What it writes then is the administrator's, and the user's own
-/// Limen cannot change it afterwards.
-pub fn is_elevated() -> bool {
+/// Whether Limen's `home` belongs to another user than the one this process
+/// runs as — root over a user's home, say, by `sudo`. What it would write
+/// there is then not the owner's, whose own Limen could not change it
+/// afterwards. A home that is root's own, run by root, is not that.
+///
+/// Unix only. On Windows a renamed file keeps its access list and a new one
+/// takes its directory's, so an elevated Limen leaves nothing the user
+/// cannot change — and refusing there would never let the move happen where
+/// Limen always runs elevated (UAC off, the built-in Administrator).
+pub fn run_by_another(home: &Path) -> bool {
     #[cfg(unix)]
     {
+        use std::os::unix::fs::MetadataExt;
         unsafe extern "C" {
             fn geteuid() -> u32;
         }
         // SAFETY: takes nothing, cannot fail.
-        unsafe { geteuid() == 0 }
+        let me = unsafe { geteuid() };
+        std::fs::metadata(home).is_ok_and(|home| home.uid() != me)
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
-        #[link(name = "shell32")]
-        unsafe extern "system" {
-            fn IsUserAnAdmin() -> i32;
-        }
-        // SAFETY: takes nothing; false when it cannot tell.
-        unsafe { IsUserAnAdmin() != 0 }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
+        let _ = home;
         false
     }
 }
 
 /// Whether `name` can be a directory's name as it is: a module's name or a
-/// version, and nothing that leads elsewhere.
+/// version, and nothing that leads elsewhere. Every name that Limen makes,
+/// renames or deletes a directory by passes this first — whether the user
+/// typed it, a manifest declared it or the lockfile holds it.
 pub fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 100
@@ -107,6 +110,10 @@ pub fn version_dir(modules: &Path, entry: &LockEntry, version: &str) -> PathBuf 
     if entry.source == PATH || flat.join("limen.toml").is_file() {
         return flat;
     }
+    if !plain_name(version) {
+        // Not a directory's name: such a module was left in `flat`.
+        return flat;
+    }
     let versioned = flat.join(version);
     let staging = modules.join(format!("{STAGING}{}", entry.name));
     if !versioned.exists() && staging.join("limen.toml").is_file() {
@@ -121,25 +128,25 @@ pub fn pending(home: &Path) -> bool {
 }
 
 /// Move what 0.36.0 left in `home` to this Limen's layout, if it is there to
-/// move. Never from an elevated process.
+/// move. Never by another user than the home's owner ([`run_by_another`]).
 ///
 /// An error is the lockfile's (unreadable, or a newer Limen's) or another
 /// Limen at work here; nothing was changed.
 pub fn migrate(home: &Path) -> Result<Migration> {
-    migrate_as(home, is_elevated(), None)
+    migrate_as(home, run_by_another(home), None)
 }
 
-/// [`migrate`], saying whether the process is elevated and — to see that a
+/// [`migrate`], saying whether the home is another user's and — to see that a
 /// move cut short is taken up again — stopping dead after so many changes
 /// to the disk.
 #[doc(hidden)]
-pub fn migrate_as(home: &Path, elevated: bool, stop_after: Option<usize>) -> Result<Migration> {
+pub fn migrate_as(home: &Path, another: bool, stop_after: Option<usize>) -> Result<Migration> {
     let lock_path = home.join("limen.lock");
     if !Lockfile::load(&lock_path)?.unmigrated {
         return Ok(Migration::NotNeeded);
     }
-    if elevated {
-        return Ok(Migration::Elevated);
+    if another {
+        return Ok(Migration::NotOwner);
     }
     let _held = hold(home)?;
     // Again, now that nobody else is writing: another Limen may have just
@@ -285,10 +292,10 @@ impl Migration {
         };
         match self {
             Migration::NotNeeded => Vec::new(),
-            Migration::Elevated => vec![
+            Migration::NotOwner => vec![
                 "the installed modules are laid out as an older Limen kept them, and are moved the first \
-                 time Limen starts — but not as an administrator, whose files they would become. Nothing \
-                 was changed; start Limen once as yourself."
+                 time Limen starts — but only by the user Limen's folder belongs to, and that is not \
+                 who runs it now. Nothing was changed; start Limen once as that user, without sudo."
                     .to_string(),
             ],
             Migration::Done(moved) => {

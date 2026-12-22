@@ -307,19 +307,31 @@ impl Lockfile {
                     .any(|k| e.contains_key(*k))
             })
         };
-        if raw
+        let lock = if raw
             .get("module")
             .and_then(toml::Value::as_array)
             .is_some_and(|all| all.iter().any(before))
         {
             let old: LockfileBefore = toml::from_str(text)?;
-            return Ok(Lockfile {
+            Lockfile {
                 version: 1,
                 modules: old.module.into_iter().map(LockEntry::from).collect(),
                 unmigrated: true,
-            });
+            }
+        } else {
+            toml::from_str(text)?
+        };
+        // A module's name is a directory's name under `modules/`. One that
+        // leads elsewhere is not read at all, so that no code after this
+        // has a path to follow out of there.
+        if let Some(odd) = lock.modules.iter().find(|m| !one_component(&m.name)) {
+            bail!(
+                "it has a module called {:?}, which is not a module's name; take that entry out by hand. \
+                 Nothing was changed",
+                odd.name
+            );
         }
-        Ok(toml::from_str(text)?)
+        Ok(lock)
     }
 
     /// Write the file whole: to a temporary file beside it, then renamed
@@ -378,6 +390,15 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&temporary);
     }
     written.with_context(|| format!("writing {}", path.display()))
+}
+
+/// Whether `name` is one name in a directory and nothing more: not empty,
+/// not `.` or `..`, with no separator and no drive in it — on any system, so
+/// that a lockfile reads the same everywhere. Looser than
+/// [`crate::migrate::plain_name`]: an older Limen installed whatever name a
+/// manifest gave, and such a module still has to be found where it is.
+pub(crate) fn one_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':', '\0'])
 }
 
 /// How long [`hold`] waits for another Limen to finish, in milliseconds.

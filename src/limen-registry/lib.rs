@@ -48,8 +48,8 @@ pub use lockfile::{
     same_owner, set_lock_wait,
 };
 pub use migrate::{
-    Migration, Moved, STAGING, is_elevated, migrate, migrate_as, pending as migration_pending,
-    prepare, version_dir,
+    Migration, Moved, STAGING, migrate, migrate_as, pending as migration_pending, plain_name,
+    prepare, run_by_another, version_dir,
 };
 pub use registry::Standing;
 pub use release::{available_updates, is_team_repo, latest_release_version, TEAM_ORG};

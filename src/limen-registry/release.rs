@@ -336,6 +336,10 @@ pub(crate) fn place_native(
     signature: Option<&[u8]>,
     keys: &limen_sign::Keyring,
 ) -> Result<(String, limen_sign::Verdict)> {
+    // The manifest's `entry` names the file written here.
+    if !crate::migrate::plain_name(entry) {
+        bail!("{entry:?} is not a library's name: the manifest's `entry` leads out of the module");
+    }
     let filename = native_lib_filename(entry);
     let dest = dest_dir.join(&filename);
     let bytes = std::fs::read(staged).with_context(|| format!("reading {}", staged.display()))?;

@@ -141,3 +141,45 @@ fn any_other_command_moves_the_modules_first() {
     assert!(!home.join("modules/greeter").exists());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// `remove` deletes a directory by the name it is given. `..` was Limen's
+/// whole folder — the vault with it.
+#[test]
+fn remove_deletes_nothing_by_a_name_that_is_a_path() {
+    let (home, _) = old_home("remove");
+    assert!(limen(&home, &["list"]).status.success());
+    std::fs::write(home.join("vault.json"), "{}").unwrap();
+    let outside = home.with_extension("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for name in [
+        "..",
+        ".",
+        "",
+        "a/b",
+        "..\\x",
+        "greeter/..",
+        outside.to_str().unwrap(),
+    ] {
+        let out = limen(&home, &["remove", name]);
+        assert!(
+            !out.status.success(),
+            "remove {name:?}: {}",
+            text(&out.stdout)
+        );
+        assert!(
+            text(&out.stderr).contains("is not a module's name: nothing was removed"),
+            "{}",
+            text(&out.stderr)
+        );
+        assert!(
+            home.join("vault.json").is_file() && home.join("limen.lock").is_file(),
+            "after remove {name:?}"
+        );
+        assert!(
+            home.join("modules/greeter/0.4.0/main.py").is_file() && outside.is_dir(),
+            "after remove {name:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&outside);
+}

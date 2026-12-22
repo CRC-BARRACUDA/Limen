@@ -417,8 +417,8 @@ impl Registry {
     /// left them — the move comes first.
     fn lock_to_change(&self) -> Result<(crate::lockfile::Held, Lockfile)> {
         // Looked at before the lock is taken, too: what is refused leaves
-        // nothing behind — not even the lock's file, which an elevated
-        // Limen would leave as the administrator's.
+        // nothing behind — not even the lock's file, which a Limen run by
+        // another user would leave as that user's.
         Self::moved(&Lockfile::load(&self.lock_path())?)?;
         let held = hold(&self.home)?;
         let lock = Lockfile::load(&self.lock_path())?;
@@ -432,7 +432,7 @@ impl Registry {
         if lock.unmigrated {
             bail!(
                 "the installed modules are still laid out as an older Limen kept them, and have to be \
-                 moved first: start Limen, not as an administrator. Nothing was changed"
+                 moved first: start Limen as the user its folder belongs to. Nothing was changed"
             );
         }
         Ok(())
@@ -459,7 +459,10 @@ impl Registry {
         };
         // A look first, without the lock: there is seldom anything to do.
         let now = Lockfile::load(&self.lock_path())?;
-        if now.unmigrated || !now.modules.iter().any(teams) || crate::migrate::is_elevated() {
+        if now.unmigrated
+            || !now.modules.iter().any(teams)
+            || crate::migrate::run_by_another(&self.home)
+        {
             return Ok(Vec::new());
         }
         let (_held, mut lock) = self.lock_to_change()?;
@@ -499,9 +502,10 @@ impl Registry {
     /// Delete what an update left behind: the directories of versions the
     /// lockfile no longer has. An update deletes the old version itself,
     /// last; this is for the one it could not — held open by a running
-    /// module — at the next start. Never from an elevated process.
+    /// module — at the next start. Never by another user than the home's
+    /// owner.
     pub fn tidy(&self) -> Result<()> {
-        if crate::migrate::is_elevated() {
+        if crate::migrate::run_by_another(&self.home) {
             return Ok(());
         }
         let stale = |lock: &Lockfile| -> Vec<PathBuf> {
@@ -524,9 +528,21 @@ impl Registry {
     /// The directories under `modules/<name>/` that hold a version of
     /// `entry` the lockfile does not have. Nothing else in there is named:
     /// only what is a module's directory by its `limen.toml`.
+    ///
+    /// None at all unless the version that runs is there, whole. A lockfile
+    /// that names a version the disk does not have — an old one put back by
+    /// hand, without its directories — is no ground to delete by: what is
+    /// there may be the only copy of the module.
     fn other_versions(&self, entry: &LockEntry) -> Vec<PathBuf> {
+        if !plain_name(&entry.name) {
+            return Vec::new();
+        }
         let home = self.modules_dir().join(&entry.name);
         if entry.source == PATH || home.join("limen.toml").is_file() {
+            return Vec::new();
+        }
+        let runs = entry.active.as_deref().filter(|v| plain_name(v));
+        if !runs.is_some_and(|v| home.join(v).join("limen.toml").is_file()) {
             return Vec::new();
         }
         let Ok(found) = std::fs::read_dir(&home) else {
@@ -612,17 +628,32 @@ impl Registry {
     /// Remove an installed module: delete its files — every version — and
     /// drop it from the lock.
     pub fn remove(&self, name: &str) -> Result<bool> {
+        // The name becomes a directory to delete, whole. Only a module's
+        // name does: `..` here was Limen's whole folder, an empty name all
+        // the modules, a path any directory at all.
+        if !plain_name(name) {
+            bail!(
+                "{name:?} is not a module's name: nothing was removed{}",
+                if crate::lockfile::one_component(name) {
+                    " (a module of that name, if there is one, is removed by deleting its directory by hand)"
+                } else {
+                    ""
+                }
+            );
+        }
         let (_held, mut lock) = self.lock_to_change()?;
         let existed = lock.remove(name);
+        // One put into the folder by hand has no entry, and goes too.
         let dir = self.modules_dir().join(name);
-        if dir.exists() {
+        let there = dir.symlink_metadata().is_ok();
+        if there {
             std::fs::remove_dir_all(&dir)
                 .with_context(|| format!("removing {}", dir.display()))?;
         }
         if existed {
             lock.save(&self.lock_path())?;
         }
-        Ok(existed)
+        Ok(existed || there)
     }
 
     /// Which revision an install of `spec` takes when it names none. A module
@@ -809,6 +840,15 @@ impl Registry {
         // said what it took the place of.
         let mut replaced = Vec::new();
         for (name, r) in &resolved {
+            // The name is a directory's name, made and deleted by it — the
+            // manifest's own word, so checked: `..` would be Limen's folder.
+            if !plain_name(name) {
+                cleanup(&resolved);
+                bail!(
+                    "a module that calls itself {name:?} cannot be installed: that is not a name a \
+                     directory can have here (letters, digits, '.', '-', '_', '+')"
+                );
+            }
             // The version is a directory's name from here on.
             if r.kind() != PATH && !plain_name(&r.version) {
                 cleanup(&resolved);

@@ -159,6 +159,8 @@ pub fn collect_module_dirs_in(
                 .as_ref()
                 .and_then(|lock| lock.entry(&name))
                 .and_then(|module| module.active_version(None))
+                // A directory's name in there, and nothing that leads out.
+                && limen_registry::plain_name(version)
                 && path.join(version).join("limen.toml").is_file()
             {
                 here.push((name, path.join(version)));

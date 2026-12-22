@@ -411,7 +411,7 @@ refresh = "Refresh"
 
 [migration]
 title = "Moving the installed modules"
-elevated = "The installed modules are laid out as an older Limen kept them. They are moved the first time Limen starts, but not while it runs as an administrator: the files would become the administrator's. Nothing was changed. Start Limen once without administrator rights."
+not_owner = "The installed modules are laid out as an older Limen kept them. They are moved the first time Limen starts, but only by the user Limen's folder belongs to: moved by anyone else, the files would change hands. Nothing was changed. Start Limen once as that user."
 failed = "could not be moved"
 left = "left where it was"
 nothing_lost = "Nothing is lost and every module still runs. Installing, updating and removing wait until the move is done."

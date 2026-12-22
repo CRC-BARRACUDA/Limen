@@ -196,7 +196,7 @@ pub enum Event {
     ModuleUpdates(HashMap<String, String>),
     /// The move of an older Limen's modules has something to say: a module
     /// that could not be moved, one left in place, that it was not tried
-    /// because Limen runs as an administrator — or why it could not start.
+    /// because another user than its owner runs Limen — or why it could not start.
     Migration(Result<limen_registry::Migration, String>),
     /// The website answered, and these modules — installed by an older
     /// Limen from the team's repositories — are on record as the website's
@@ -511,7 +511,7 @@ fn org() -> String {
 /// Move what an older Limen installed to this Limen's layout, and clear what
 /// an update left behind. Said to the user only when there is something to
 /// say: a module that could not be moved or was left where it is, that Limen
-/// runs as an administrator, or that the move could not start.
+/// is run by another user than its owner, or that the move could not start.
 fn prepare_modules(evt_tx: &Sender<Event>) {
     use limen_registry::Migration;
     match limen_registry::prepare(&paths::home()) {

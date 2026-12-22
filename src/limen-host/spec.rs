@@ -144,6 +144,22 @@ pub fn optional_met(
 /// everything else (scripted languages, and compiled binaries with `abi = rpc`)
 /// runs as a subprocess.
 pub(crate) fn build_launch(dir: &Path, manifest: &Manifest) -> Result<Launch> {
+    // What is started is a file of the module: the files the user approved,
+    // by their digest. An `entry` that leads out of the module's directory
+    // would start something else under the module's name.
+    let entry = Path::new(&manifest.module.entry);
+    let inside = entry.components().next().is_some()
+        && entry
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        && !manifest.module.entry.contains(['\\', ':']);
+    if !inside {
+        bail!(
+            "{}: its entry, {:?}, is not a file inside the module",
+            manifest.module.name,
+            manifest.module.entry
+        );
+    }
     match (manifest.module.language, manifest.module.abi) {
         (Language::Native, Abi::Native) => {
             Ok(Launch::Native(resolve_native_lib(dir, &manifest.module.entry)?))
