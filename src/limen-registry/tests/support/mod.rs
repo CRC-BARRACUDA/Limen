@@ -131,11 +131,21 @@ impl Fake {
 
     /// The website's catalogue lists these: name, repository, newest version.
     pub fn catalogue(&self, modules: &[(&str, &str, &str)]) {
+        let modules: Vec<_> = modules.iter().map(|(n, r, v)| (*n, *r, *v, None)).collect();
+        self.catalogue_for(&modules);
+    }
+
+    /// [`Fake::catalogue`], each module with the Limen its manifest asks
+    /// for, if it asks.
+    pub fn catalogue_for(&self, modules: &[(&str, &str, &str, Option<&str>)]) {
         let entries: Vec<String> = modules
             .iter()
-            .map(|(name, repo, version)| {
+            .map(|(name, repo, version, limen)| {
+                let limen = limen
+                    .map(|l| format!(r#""limen":"{l}","#))
+                    .unwrap_or_default();
                 format!(
-                    r#"{{"name":"{name}","owner":{TEAM},"repo":"{repo}","version":"{version}",
+                    r#"{{"name":"{name}","owner":{TEAM},"repo":"{repo}","version":"{version}",{limen}
                         "visibility":"public","language":"python"}}"#
                 )
             })
@@ -172,8 +182,16 @@ impl Fake {
                 )
             })
             .collect();
+        // As the website does: `limen` of the manifest, as written.
+        let limen = std::fs::read_to_string(dir.join("limen.toml"))
+            .ok()
+            .and_then(|manifest| {
+                let line = manifest.lines().find(|l| l.starts_with("limen = "))?;
+                Some(format!(r#""limen":"{}","#, line.split('"').nth(1)?))
+            })
+            .unwrap_or_default();
         let document = format!(
-            r#"{{"name":"{name}","owner":{TEAM},"repo":"{repo}","version":"{version}",
+            r#"{{"name":"{name}","owner":{TEAM},"repo":"{repo}","version":"{version}",{limen}
                 "visibility":"public","commit":"0123456789abcdef",
                 "signature":{},"source":{{"size":{},"sha256":"{}"}},"assets":[{}]}}"#,
             signed(signature),

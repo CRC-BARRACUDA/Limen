@@ -97,9 +97,78 @@ pub struct ModuleMeta {
     /// user reads as "nothing is licensed" rather than "wrong machine".
     #[serde(default)]
     pub os: Vec<String>,
+    /// Which Limen the module needs: a version requirement, as Rust's
+    /// `semver` reads one — `limen = ">=1.0.0"`. None, the default, means
+    /// any.
+    ///
+    /// A module that needs another Limen than the one that reads this is
+    /// not installed, not offered as an update and not loaded, and it is
+    /// said which Limen it needs ([`ModuleMeta::needs_another_limen`]).
+    #[serde(default)]
+    pub limen: Option<String>,
+}
+
+/// The version of this Limen.
+pub fn limen_version() -> String {
+    LIMEN_VERSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+static LIMEN_VERSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Say that this Limen is of another version than the one it was built as
+/// (`None`: as built). For tests: nothing else calls it.
+#[doc(hidden)]
+pub fn set_limen_version(version: Option<&str>) {
+    *LIMEN_VERSION.lock().unwrap_or_else(|e| e.into_inner()) = version.map(str::to_string);
+}
+
+/// Whether a Limen of version `limen` is one that `requirement` — a
+/// module's `limen` — asks for.
+///
+/// A pre-release of Limen counts as its release: 1.0.0-rc.1 is 1.0.0 here,
+/// so that a module made for 1.0.0 runs on the builds that lead up to it.
+/// An error is a requirement, or a version, that cannot be read.
+pub fn limen_satisfies(requirement: &str, limen: &str) -> Result<bool, String> {
+    let wanted = semver::VersionReq::parse(requirement.trim())
+        .map_err(|e| format!("{requirement:?} is not a version requirement ({e})"))?;
+    let mut version = semver::Version::parse(limen.trim())
+        .map_err(|e| format!("{limen:?} is not a version ({e})"))?;
+    version.pre = semver::Prerelease::EMPTY;
+    version.build = semver::BuildMetadata::EMPTY;
+    Ok(wanted.matches(&version))
+}
+
+/// What there is to say when a module that asks for the Limen `requirement`
+/// meets this one, and this is not it: "needs Limen >=1.2.0; this is Limen
+/// 1.0.0". `None` when this Limen will do — or nothing was asked for.
+pub fn needs_another_limen(requirement: Option<&str>) -> Option<String> {
+    let requirement = requirement?;
+    let limen = limen_version();
+    match limen_satisfies(requirement, &limen) {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "needs Limen {}; this is Limen {limen}",
+            requirement.trim()
+        )),
+        // What cannot be read cannot be met: not run on a guess.
+        Err(why) => Some(format!(
+            "says which Limen it needs in a way this Limen ({limen}) cannot read: {why}"
+        )),
+    }
 }
 
 impl ModuleMeta {
+    /// Why this Limen is not one the module runs on, if it is not:
+    /// "sysinfo 2.0.0 needs Limen >=1.2.0; this is Limen 1.0.0".
+    pub fn needs_another_limen(&self) -> Option<String> {
+        needs_another_limen(self.limen.as_deref())
+            .map(|why| format!("{} {} {why}", self.name, self.version))
+    }
+
     /// Whether this module runs on `os` — a [`std::env::consts::OS`] value.
     /// A module that named no platforms runs everywhere.
     pub fn runs_on(&self, os: &str) -> bool {

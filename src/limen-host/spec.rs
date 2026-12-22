@@ -72,8 +72,15 @@ impl ModuleSpec {
         // would abort the whole load — one un-built folder among ten and the
         // app has no modules at all — so the reason is carried on the spec and
         // surfaced when the user opens it.
-        let launch =
-            build_launch(dir, &manifest).unwrap_or_else(|e| Launch::Unavailable(format!("{e:#}")));
+        // And so is one that needs another Limen than this: it is listed,
+        // never started, and says which Limen it needs.
+        let launch = match manifest.module.needs_another_limen() {
+            Some(why) => {
+                Launch::Unavailable(format!("{why}. It was not loaded; update Limen to use it"))
+            }
+            None => build_launch(dir, &manifest)
+                .unwrap_or_else(|e| Launch::Unavailable(format!("{e:#}"))),
+        };
         Ok(Self {
             name: manifest.module.name,
             display_name: manifest.module.display_name,

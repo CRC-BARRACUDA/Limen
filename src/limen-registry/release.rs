@@ -72,8 +72,11 @@ pub(crate) fn updates_and(
                     || m.repo.is_empty()
                     || crate::source::same_repository(&m.repo, repo))
         };
+        // One that needs another Limen than this is not an update to
+        // offer: it would not be installed.
         if let Some(listed) = listed.iter().find(ours)
             && is_newer(&listed.version, version)
+            && limen_proto::needs_another_limen(listed.limen.as_deref()).is_none()
         {
             updates.insert(name.clone(), listed.version.clone());
         }

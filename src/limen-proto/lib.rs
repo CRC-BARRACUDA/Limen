@@ -25,4 +25,5 @@ pub use manifest::{
     os_matches, optional_deps_for, Abi, DepSpec, DetailedDep, DetailedOptionalDep, Language, Manifest,
     ModuleMeta, Optional, OptionalDep, Permissions, Provides, Requires,
 };
+pub use manifest::{limen_satisfies, limen_version, needs_another_limen, set_limen_version};
 pub use rpc::{Message, Request, Response, RpcError};

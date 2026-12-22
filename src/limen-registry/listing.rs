@@ -24,6 +24,9 @@ pub struct RemoteModule {
     pub capabilities: Vec<String>,
     /// Free-form tags from the manifest, for grouping/filtering in the manager.
     pub tags: Vec<String>,
+    /// Why it cannot be installed here, if it cannot: it needs another
+    /// Limen than this one — "needs Limen >=1.2.0; this is Limen 1.0.0".
+    pub needs_limen: Option<String>,
 }
 
 /// The modules there are to install on this machine, by name.
@@ -79,6 +82,7 @@ fn shown(listed: Vec<website::CatalogueEntry>) -> Vec<RemoteModule> {
                 } else {
                     format!("https://github.com/{}", m.repo)
                 },
+                needs_limen: limen_proto::needs_another_limen(m.limen.as_deref()),
                 version: Some(m.version),
                 name: m.name,
                 repo: m.repo,

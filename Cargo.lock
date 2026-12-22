@@ -2992,6 +2992,7 @@ name = "limen-proto"
 version = "0.36.0"
 dependencies = [
  "anyhow",
+ "semver",
  "serde",
  "serde_json",
  "toml 0.8.23",

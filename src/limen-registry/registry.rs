@@ -197,6 +197,25 @@ impl Resolved {
     }
 }
 
+/// What an update of an installed module would be.
+enum Newer {
+    /// This, at this revision.
+    To(SourceSpec, Pin),
+    /// Nothing newer is published.
+    Nothing,
+    /// A newer version is, and it needs another Limen than this one: why.
+    NotForThisLimen(String),
+}
+
+/// An error for a module that needs another Limen than this one: it is not
+/// installed, and it is said which Limen it needs.
+fn not_for_this_limen(name: &str, version: &str, limen: Option<&str>) -> Result<()> {
+    match limen_proto::needs_another_limen(limen) {
+        Some(why) => bail!("{name} {version} {why}. It was not installed; update Limen first"),
+        None => Ok(()),
+    }
+}
+
 /// A module as the website gave it: unpacked, with what the website says of
 /// the version — its signatures and its libraries.
 struct FromWebsite {
@@ -341,6 +360,7 @@ impl Registry {
         if let Some(why) = website::needs_newer_limen(name, &found.owner) {
             bail!("{why}");
         }
+        not_for_this_limen(&found.name, &found.version, found.limen.as_deref())?;
         // The module is its name: whether it has a repository, and which,
         // is for a link to its sources and nothing else.
         let spec = SourceSpec::Website {
@@ -706,29 +726,33 @@ impl Registry {
     /// alone, which is also what keeps an update from ever being a
     /// downgrade. One the catalogue no longer lists has nothing newer. A
     /// local path is read again as it is.
-    fn newer(
-        &self,
-        spec: SourceSpec,
-        entry: &LockEntry,
-        catalogue: &Catalogue,
-    ) -> Result<Option<(SourceSpec, Pin)>> {
+    fn newer(&self, spec: SourceSpec, entry: &LockEntry, catalogue: &Catalogue) -> Result<Newer> {
         let SourceSpec::Website { name } = &spec else {
-            return Ok(Some((spec, Pin::AsGiven)));
+            return Ok(Newer::To(spec, Pin::AsGiven));
         };
         let Some(listed) = catalogue.named(name)? else {
-            return Ok(None);
+            return Ok(Newer::Nothing);
         };
         if let Some(why) = crate::website::needs_newer_limen(name, &listed.owner) {
             bail!("{why}");
         }
-        let moves = is_newer(&listed.version, entry.version());
-        Ok(moves.then_some((
+        if !is_newer(&listed.version, entry.version()) {
+            return Ok(Newer::Nothing);
+        }
+        // Newer, and for another Limen than this: not an update to make.
+        if let Some(why) = limen_proto::needs_another_limen(listed.limen.as_deref()) {
+            return Ok(Newer::NotForThisLimen(format!(
+                "{} {} {why}",
+                listed.name, listed.version
+            )));
+        }
+        Ok(Newer::To(
             spec,
             Pin::Website {
                 name: listed.name,
                 version: listed.version,
             },
-        )))
+        ))
     }
 
     /// Bring locked modules (all, or just `name` — a name or a full name) to
@@ -787,9 +811,16 @@ impl Registry {
                     continue;
                 }
                 (None, Some(spec)) => match self.newer(spec, entry, &catalogue)? {
-                    Some(found) => found,
-                    None => {
+                    Newer::To(spec, pin) => (spec, pin),
+                    Newer::Nothing => {
                         report.notes.push(format!("{}: nothing newer released", entry.name));
+                        continue;
+                    }
+                    Newer::NotForThisLimen(why) => {
+                        report.notes.push(format!(
+                            "{}: not updated: {why}. Update Limen first",
+                            entry.name
+                        ));
                         continue;
                     }
                 },
@@ -1065,6 +1096,10 @@ impl Registry {
             .with_context(|| format!("reading manifest of {}", spec.describe()))?;
         let name = manifest.module.name.clone();
         let version = manifest.module.version.clone();
+        // The manifest's own word, whatever the website said of it — and a
+        // local copy's, and a dependency's: one that would not be loaded is
+        // not installed.
+        not_for_this_limen(&name, &version, manifest.module.limen.as_deref())?;
 
         // What the website gave is the module and the version that were
         // asked for, or it is not installed: a signature is over a name and
@@ -1181,6 +1216,8 @@ impl Registry {
         if let Some(why) = website::needs_newer_limen(name, &found.owner) {
             bail!("{why}");
         }
+        // Before a byte of it is downloaded.
+        not_for_this_limen(&found.name, &found.version, found.limen.as_deref())?;
         let parent = dest.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         let archive = parent.join(format!(

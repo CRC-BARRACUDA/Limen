@@ -1267,3 +1267,154 @@ fn an_update_takes_away_what_an_older_limen_left_in_its_place() {
     assert_eq!(limen_registry::loadable(&home).dirs, [placed]);
     assert_eq!(migrate(&home).unwrap(), Migration::NotNeeded);
 }
+
+/// A module as [`module`] makes one, that says which Limen it needs.
+fn module_for(name: &str, version: &str, limen: &str) -> std::path::PathBuf {
+    let dir = module(name, version);
+    let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+    std::fs::write(
+        dir.join("limen.toml"),
+        format!("{manifest}limen = \"{limen}\"\n"),
+    )
+    .unwrap();
+    dir
+}
+
+/// A module that needs a newer Limen than this one is not installed and not
+/// offered as an update, and it is said which Limen it needs. A pre-release
+/// of the Limen it asks for will do.
+#[test]
+fn a_module_for_a_newer_limen_is_not_installed_or_offered() {
+    let (_held, web) = site();
+    limen_proto::set_limen_version(Some("1.0.0"));
+    let at = format!("{P}/modules/barracuda/needy/versions");
+    let reg = registry().accept_unsigned(true);
+    let placed = |version: &str| {
+        reg.modules_dir()
+            .join("barracuda/needy")
+            .join(version)
+            .join("limen.toml")
+            .is_file()
+    };
+
+    // 1.0.0 asks for this Limen, by name: installed.
+    web.catalogue_for(&[("needy", "", "1.0.0", Some(">=1.0.0"))]);
+    web.publish(
+        "needy",
+        "",
+        "1.0.0",
+        &module_for("needy", "1.0.0", ">=1.0.0"),
+        None,
+        &[],
+    );
+    reg.add_by_name("needy", None).unwrap();
+    assert!(placed("1.0.0"));
+
+    // 2.0.0 asks for a newer one.
+    web.catalogue_for(&[("needy", "", "2.0.0", Some(">=1.2.0"))]);
+    web.publish(
+        "needy",
+        "",
+        "2.0.0",
+        &module_for("needy", "2.0.0", ">=1.2.0"),
+        None,
+        &[],
+    );
+    let needs = "needy 2.0.0 needs Limen >=1.2.0; this is Limen 1.0.0";
+    // Not offered as an update, by the check in the background…
+    let mine = vec![("needy".to_string(), String::new(), "1.0.0".to_string())];
+    assert!(available_updates(&mine).unwrap().is_empty());
+    // …not made by `update`, which says why and goes on…
+    let report = reg.update(None).unwrap();
+    assert!(report.installed.is_empty());
+    assert_eq!(
+        report.notes,
+        [format!("needy: not updated: {needs}. Update Limen first")]
+    );
+    // …not installed when asked for, at its newest or by its version…
+    for version in [None, Some("2.0.0")] {
+        let err = format!("{:#}", reg.add_by_name("needy", version).unwrap_err());
+        assert!(
+            err.contains(needs) && err.contains("It was not installed; update Limen first"),
+            "{err}"
+        );
+    }
+    // …and shown in the list as what it is, with no word of the website's
+    // being needed for it.
+    let listed = list_modules(Wait::Yes).unwrap();
+    assert_eq!(
+        listed[0].needs_limen.as_deref(),
+        Some("needs Limen >=1.2.0; this is Limen 1.0.0")
+    );
+    assert!(
+        web.asked(&format!("{at}/2.0.0/source")).is_empty(),
+        "refused before it was downloaded"
+    );
+    assert!(placed("1.0.0") && !placed("2.0.0"));
+    assert_eq!(reg.list().unwrap()[0].version(), "1.0.0");
+
+    // The website saying nothing of it, the manifest still does: what was
+    // downloaded is not installed.
+    let silent = |version: &str| {
+        let dir = module_for("needy", version, ">=1.2.0");
+        web.publish("needy", "", version, &module("needy", version), None, &[]);
+        // The document of a module that asks for nothing, the files of one
+        // that does: only the files and their checksum are swapped in.
+        let source = support::archive(&format!("needy-{version}"), &dir);
+        let document = format!(
+            r#"{{"name":"needy","owner":{},"repo":"","version":"{version}","visibility":"public",
+                "signature":null,"source":{{"size":{},"sha256":"{}"}},"assets":[]}}"#,
+            support::TEAM,
+            source.len(),
+            support::sha256(&source)
+        );
+        web.put(&format!("{at}/{version}/source"), 200, source);
+        web.put(&format!("{at}/{version}"), 200, document.clone());
+        web.put(&format!("{at}/latest"), 200, document);
+    };
+    silent("3.0.0");
+    let err = format!("{:#}", reg.add_by_name("needy", None).unwrap_err());
+    assert!(
+        err.contains("needy 3.0.0 needs Limen >=1.2.0; this is Limen 1.0.0"),
+        "{err}"
+    );
+    assert!(!web.asked(&format!("{at}/3.0.0/source")).is_empty());
+    assert!(placed("1.0.0") && !placed("3.0.0"));
+    assert!(!reg.modules_dir().parent().unwrap().join(".tmp").exists());
+
+    // Nor is a local copy, or what cannot be read as a requirement at all.
+    let err = format!(
+        "{:#}",
+        reg.add(module_for("mine", "0.1.0", ">=2").to_str().unwrap())
+            .unwrap_err()
+    );
+    assert!(
+        err.contains("mine 0.1.0 needs Limen >=2; this is Limen 1.0.0"),
+        "{err}"
+    );
+    let err = format!(
+        "{:#}",
+        reg.add(module_for("mine", "0.1.0", "the newest").to_str().unwrap())
+            .unwrap_err()
+    );
+    assert!(err.contains("cannot read"), "{err}");
+    assert!(!reg.modules_dir().join("local").exists());
+
+    // A pre-release of the Limen it needs is that Limen.
+    limen_proto::set_limen_version(Some("1.2.0-rc.1"));
+    web.catalogue_for(&[("needy", "", "2.0.0", Some(">=1.2.0"))]);
+    web.publish(
+        "needy",
+        "",
+        "2.0.0",
+        &module_for("needy", "2.0.0", ">=1.2.0"),
+        None,
+        &[],
+    );
+    assert_eq!(available_updates(&mine).unwrap()["needy"], "2.0.0");
+    assert!(list_modules(Wait::Yes).unwrap()[0].needs_limen.is_none());
+    let report = reg.update(Some("needy")).unwrap();
+    assert_eq!(report.installed[0].version(), "2.0.0");
+    assert!(placed("2.0.0"));
+    limen_proto::set_limen_version(None);
+}

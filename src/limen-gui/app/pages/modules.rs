@@ -654,6 +654,17 @@ pub(crate) fn available_card(
                                 badge(ui, &i18n::t("modules.mark_old"));
                             }
                         });
+                        // For another Limen than this one: said, and there
+                        // is no button to install it by.
+                        if let Some(why) = &r.needs_limen {
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    i18n::t("modules.needs_limen").replace("{why}", why),
+                                )
+                                .color(ui::color::WARNING),
+                            );
+                        }
                         if let Some(desc) = &r.description {
                             ui.add_space(6.0);
                             ui.label(desc);
@@ -683,9 +694,10 @@ pub(crate) fn available_card(
                     egui::vec2(right_w, 0.0),
                     egui::Layout::top_down(egui::Align::Max),
                     |ui| {
-                        if old {
+                        if old || r.needs_limen.is_some() {
                             // As the website last listed it: there is no
                             // saying it is still there, or at this version.
+                            // Or it is for another Limen than this.
                         } else if this_installing {
                             // This module is downloading — spinner + label.
                             ui.allocate_ui_with_layout(
@@ -909,6 +921,7 @@ mod no_answer {
             version: Some("1.0.0".into()),
             capabilities: vec![],
             tags: vec![],
+            needs_limen: None,
         }
     }
 

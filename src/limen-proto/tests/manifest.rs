@@ -211,3 +211,77 @@ fn a_manifest_without_optional_dependencies_has_none() {
     assert!(m.optional.dependencies.is_empty());
     assert!(optional_deps_for(&m.optional.dependencies, "report.build").is_empty());
 }
+
+/// `limen` in `[module]`: which Limen the module needs. A pre-release of
+/// Limen counts as its release.
+#[test]
+fn a_module_says_which_limen_it_needs() {
+    let manifest = |limen: &str| {
+        Manifest::from_toml_str(&format!(
+            "[module]\nname = \"m\"\nversion = \"2.0.0\"\nlanguage = \"python\"\nentry = \"m.py\"\n{limen}"
+        ))
+        .unwrap()
+    };
+    assert_eq!(manifest("").module.limen, None);
+    assert_eq!(
+        manifest("limen = \">=1.0.0\"\n").module.limen.as_deref(),
+        Some(">=1.0.0")
+    );
+
+    for (requirement, limen, met) in [
+        (">=1.0.0", "1.0.0", true),
+        (">=1.0.0", "1.4.2", true),
+        (">=1.0.0", "2.0.0", true),
+        (">=1.0.0", "0.36.0", false),
+        // A pre-release of 1.0.0 is 1.0.0 here; one of 0.99 is not.
+        (">=1.0.0", "1.0.0-rc.1", true),
+        (">=1.0.0", "1.0.0-alpha", true),
+        (">=1.0.0", "0.99.0-rc.1", false),
+        (">=1.2", "1.1.9", false),
+        (">=1.2", "1.2.0-rc.3", true),
+        (">=1.2.0, <2.0.0", "1.9.0", true),
+        (">=1.2.0, <2.0.0", "2.0.0", false),
+        ("^1", "1.7.0", true),
+        ("^1", "2.0.0", false),
+        (" >=1.0.0 ", "1.0.0", true),
+    ] {
+        assert_eq!(
+            limen_proto::limen_satisfies(requirement, limen),
+            Ok(met),
+            "{requirement} on {limen}"
+        );
+    }
+    for unreadable in ["", "newest", "1.0.0 or later", ">=one"] {
+        assert!(
+            limen_proto::limen_satisfies(unreadable, "1.0.0").is_err(),
+            "{unreadable:?}"
+        );
+    }
+    assert!(limen_proto::limen_satisfies(">=1.0.0", "the latest").is_err());
+
+    // What is said of a module that this Limen is not for — and of one
+    // whose requirement cannot be read, which is not run on a guess.
+    limen_proto::set_limen_version(Some("1.0.0"));
+    assert_eq!(limen_proto::limen_version(), "1.0.0");
+    assert_eq!(manifest("").module.needs_another_limen(), None);
+    assert_eq!(
+        manifest("limen = \">=1.0.0\"\n")
+            .module
+            .needs_another_limen(),
+        None
+    );
+    assert_eq!(
+        manifest("limen = \">=1.2.0\"\n")
+            .module
+            .needs_another_limen()
+            .as_deref(),
+        Some("m 2.0.0 needs Limen >=1.2.0; this is Limen 1.0.0")
+    );
+    let unreadable = manifest("limen = \"newest\"\n")
+        .module
+        .needs_another_limen()
+        .unwrap();
+    assert!(unreadable.contains("cannot read"), "{unreadable}");
+    limen_proto::set_limen_version(None);
+    assert_eq!(limen_proto::limen_version(), env!("CARGO_PKG_VERSION"));
+}

@@ -18,6 +18,7 @@ fn spec() -> RemoteModule {
             .iter()
             .map(|s| s.to_string())
             .collect(),
+        needs_limen: None,
     }
 }
 

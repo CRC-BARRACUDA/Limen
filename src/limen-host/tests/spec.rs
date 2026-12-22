@@ -113,3 +113,64 @@ fn one_broken_module_does_not_take_the_others_with_it() {
         .expect("the un-built module is still listed");
     assert!(matches!(spec.launch, Launch::Unavailable(_)));
 }
+
+/// A module that asks for a newer Limen than this one is listed, never
+/// started, and says which Limen it needs.
+#[test]
+fn a_module_for_another_limen_is_not_loaded_and_says_which_it_needs() {
+    limen_proto::set_limen_version(Some("1.0.0"));
+    let of = |test: &str, limen: &str| {
+        let dir = manifest_only(
+            test,
+            &format!(
+                "[module]\nname = \"{test}\"\nversion = \"3.1.0\"\nlanguage = \"python\"\nentry = \"main.py\"\n{limen}"
+            ),
+        );
+        std::fs::write(dir.join("main.py"), "").unwrap();
+        dir
+    };
+    let newer = of("limen-newer", "limen = \">=1.2.0\"\n");
+    let this = of("limen-this", "limen = \">=1.0.0\"\n");
+    let any = of("limen-any", "");
+
+    let spec = ModuleSpec::from_manifest_dir(&newer).unwrap();
+    let Launch::Unavailable(why) = &spec.launch else {
+        panic!("it would be started: {:?}", spec.launch)
+    };
+    assert_eq!(
+        why,
+        "limen-newer 3.1.0 needs Limen >=1.2.0; this is Limen 1.0.0. It was not loaded; update Limen to use it"
+    );
+    for dir in [&this, &any] {
+        let spec = ModuleSpec::from_manifest_dir(dir).unwrap();
+        assert!(
+            matches!(spec.launch, Launch::Script { .. }),
+            "{:?}",
+            spec.launch
+        );
+    }
+
+    // Through the host: it is there to be seen, with the reason, and is
+    // not running.
+    let mut host = Host::load(std::slice::from_ref(&newer)).unwrap();
+    host.set_logger(std::sync::Arc::new(|_: &str| {}));
+    host.start().unwrap();
+    assert_eq!(host.module_specs().len(), 1);
+    assert!(
+        host.failed_modules()["limen-newer"].contains("needs Limen >=1.2.0; this is Limen 1.0.0"),
+        "{:?}",
+        host.failed_modules()
+    );
+    assert!(host.capabilities().is_empty());
+    host.shutdown();
+
+    // The Limen it asks for, or a pre-release of it: started as any other.
+    limen_proto::set_limen_version(Some("1.2.0-beta.2"));
+    let spec = ModuleSpec::from_manifest_dir(&newer).unwrap();
+    assert!(
+        matches!(spec.launch, Launch::Script { .. }),
+        "{:?}",
+        spec.launch
+    );
+    limen_proto::set_limen_version(None);
+}

@@ -82,6 +82,7 @@ mod tests {
             version: Some("1.0.0".into()),
             capabilities: vec![],
             tags: vec![],
+            needs_limen: None,
         }
     }
 
