@@ -912,6 +912,7 @@ impl Registry {
                         name: name.clone(),
                         installed: held.origin(),
                         wanted: r.origin(),
+                        full_name: held.full_name(),
                     };
                     cleanup(&resolved);
                     return Err(taken.into());

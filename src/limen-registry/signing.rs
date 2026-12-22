@@ -93,14 +93,18 @@ pub struct NameTaken {
     pub installed: String,
     /// The repository the refused one would have come from.
     pub wanted: String,
+    /// The installed module by its full name, `github/sysinfo`: what to
+    /// remove it by.
+    pub full_name: String,
 }
 
 impl std::fmt::Display for NameTaken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} is already installed from {}. Remove it first to install the one from {}.",
-            self.name, self.installed, self.wanted
+            "{} is already installed from {}, as {}, and this version of Limen keeps one installed \
+             module a name. To install the one from {}, remove that one first: limen-cli remove {}",
+            self.name, self.installed, self.full_name, self.wanted, self.full_name
         )
     }
 }

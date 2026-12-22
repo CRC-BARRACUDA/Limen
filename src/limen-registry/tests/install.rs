@@ -1030,6 +1030,16 @@ fn a_fork_under_a_team_modules_name_is_not_replaced_by_the_teams() {
         (taken.installed.as_str(), taken.wanted.as_str()),
         (fork, "the Limen website")
     );
+    // What to do is said as the command to type, by the full name.
+    let said = taken.to_string();
+    assert!(
+        said.ends_with("remove that one first: limen-cli remove github/forked"),
+        "{said}"
+    );
+    assert!(
+        !reg.remove("barracuda/forked").unwrap(),
+        "and no other name removes it"
+    );
     let entry = reg.list().unwrap().remove(0);
     assert_eq!(
         (entry.source.as_str(), entry.repo.as_str(), entry.version()),
