@@ -580,3 +580,159 @@ fn updates_between_checks_are_read_from_the_catalogue_as_last_read() {
         "no request was made for it"
     );
 }
+/// What is asked for is asked of the website. An answer that sends the
+/// request on to another site is not followed — to GitHub or anywhere —
+/// and one that sends it on within the website is.
+#[test]
+fn a_redirect_is_followed_within_the_website_and_nowhere_else() {
+    let (_held, web) = site();
+    assert!(web.base.contains("127.0.0.1"), "{}", web.base);
+    let ok =
+        format!(r#"{{"name":"rd-there","owner":{TEAM},"repo":"","latest":"1.0.0","versions":[]}}"#);
+    web.put(&format!("{P}/modules/barracuda/rd-there"), 200, ok.clone());
+
+    // To another address of its own: followed, and answered from there.
+    let to = |location: String| vec![Reply::new(302, "").header("Location", &location)];
+    web.say(
+        &format!("{P}/modules/barracuda/rd-moved"),
+        to(format!("{}{P}/modules/barracuda/rd-there", web.base)),
+    );
+    // (The module that answers is not the one asked for: said, not taken.)
+    let err = website::module(B, "rd-moved", Wait::Yes).unwrap_err();
+    assert!(
+        matches!(&err, WebError::Unavailable(why) if why.contains("answered with")),
+        "{err:?}"
+    );
+    assert_eq!(
+        web.asked(&format!("{P}/modules/barracuda/rd-there")).len(),
+        1
+    );
+
+    // To another host — this same server under another name, so that a
+    // request that was made would be seen: none is.
+    let elsewhere = web.base.replace("127.0.0.1", "localhost");
+    web.put("/elsewhere/rd-catch", 200, ok.clone());
+    for (name, location) in [
+        ("rd-out", format!("{elsewhere}/elsewhere/rd-catch")),
+        (
+            "rd-github",
+            "https://github.com/CRC-BARRACUDA/limen-sysinfo/archive/refs/tags/v1.0.0.tar.gz"
+                .to_string(),
+        ),
+        (
+            "rd-api",
+            "https://api.github.com/repos/CRC-BARRACUDA/limen-sysinfo/releases/latest".to_string(),
+        ),
+        (
+            "rd-raw",
+            "https://raw.githubusercontent.com/CRC-BARRACUDA/limen-sysinfo/main/limen.toml"
+                .to_string(),
+        ),
+    ] {
+        web.say(
+            &format!("{P}/modules/barracuda/{name}"),
+            to(location.clone()),
+        );
+        let err = website::module(B, name, Wait::Yes).unwrap_err();
+        let host = location
+            .split('/')
+            .nth(2)
+            .unwrap()
+            .split(':')
+            .next()
+            .unwrap();
+        assert!(
+            matches!(&err, WebError::Unavailable(why)
+                if why.contains("sends the request on to another site")
+                    && why.contains(host)
+                    && why.contains("not followed")),
+            "{name}: {err:?}"
+        );
+    }
+    assert!(
+        web.asked("/elsewhere/").is_empty(),
+        "{:?}",
+        web.asked("/elsewhere/")
+    );
+
+    // A download is no different: nothing is fetched from where it leads.
+    let dir = tmp("rd-download");
+    let version: website::Version =
+        serde_json::from_str(&version_of("rd-pack", "1.0.0", "00")).unwrap();
+    web.say(
+        &format!("{P}/modules/barracuda/rd-pack/versions/1.0.0/source"),
+        to(format!("{elsewhere}/elsewhere/rd-pack.tar.gz")),
+    );
+    web.put(
+        "/elsewhere/rd-pack.tar.gz",
+        200,
+        "an archive from somewhere else",
+    );
+    let err = website::source(&version, &dir.join("source.tar.gz")).unwrap_err();
+    assert!(
+        matches!(&err, WebError::Unavailable(why) if why.contains("not followed")),
+        "{err:?}"
+    );
+    assert!(!dir.join("source.tar.gz").exists());
+    assert!(web.asked("/elsewhere/").is_empty());
+
+    // Round and round within the website: given up, not followed for ever.
+    web.say(
+        &format!("{P}/modules/barracuda/rd-loop"),
+        to(format!("{}{P}/modules/barracuda/rd-loop", web.base)),
+    );
+    let err = website::module(B, "rd-loop", Wait::Yes).unwrap_err();
+    assert!(
+        matches!(&err, WebError::Unavailable(why) if why.contains("given up")),
+        "{err:?}"
+    );
+    assert_eq!(
+        web.asked(&format!("{P}/modules/barracuda/rd-loop")).len(),
+        6
+    );
+}
+
+/// A website that cannot be spoken to securely, and one that takes the
+/// request and says nothing, are a website that is not there: an error,
+/// soon, and nobody else is asked.
+#[test]
+fn a_tls_error_and_a_timeout_are_the_website_being_away() {
+    let (_held, web) = site();
+    // This server speaks no TLS: asked over https, the handshake fails.
+    limen_registry::set_website(Some(format!(
+        "{}/site/api/v1",
+        web.base.replace("http://", "https://")
+    )));
+    limen_registry::set_patience(Some(2));
+    let err = website::catalogue(Wait::Yes).unwrap_err();
+    limen_registry::set_patience(None);
+    assert!(
+        matches!(&err, WebError::Unavailable(why) if why.contains("no answer")),
+        "{err:?}"
+    );
+
+    // One that accepts the connection and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let held = std::thread::spawn(move || {
+        // Kept open until the client gives up.
+        let taken = silent.accept();
+        std::thread::sleep(Duration::from_secs(2));
+        drop(taken);
+    });
+    limen_registry::set_website(Some(format!("http://127.0.0.1:{port}/api/v1")));
+    limen_registry::set_patience(Some(1));
+    let started = Instant::now();
+    let err = website::catalogue(Wait::Yes).unwrap_err();
+    limen_registry::set_patience(None);
+    assert!(
+        matches!(&err, WebError::Unavailable(why) if why.contains("no answer")),
+        "{err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    let _ = held.join();
+}

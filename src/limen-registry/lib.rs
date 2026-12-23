@@ -26,6 +26,8 @@
 
 mod cache;
 mod http;
+#[doc(hidden)]
+pub use http::set_patience;
 mod listing;
 mod lockfile;
 mod migrate;
