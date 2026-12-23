@@ -37,13 +37,24 @@ pub(crate) fn is_team(slug: &str) -> bool {
 /// check nobody is waiting for does not wait: it skips this round, and what
 /// was found the last time stands until the next.
 pub fn available_updates(installed: &[(String, String, String)]) -> Option<std::collections::HashMap<String, String>> {
-    updates_and(installed, |_| {})
+    updates_and(installed, true, |_| {})
+}
+
+/// [`available_updates`], from the catalogue as it was last read: no
+/// request. For what changes here between two checks — a module installed,
+/// updated or removed — which the website has nothing new to say about.
+/// `None`: no catalogue was ever read.
+pub fn known_updates(
+    installed: &[(String, String, String)],
+) -> Option<std::collections::HashMap<String, String>> {
+    updates_and(installed, false, |_| {})
 }
 
 /// [`available_updates`], handing what the website lists — when it
 /// answered — to `seen` before anything is compared.
 pub(crate) fn updates_and(
     installed: &[(String, String, String)],
+    ask: bool,
     seen: impl FnOnce(&[crate::website::CatalogueEntry]),
 ) -> Option<std::collections::HashMap<String, String>> {
     if let Some(dir) = update_modules_dir() {
@@ -58,8 +69,17 @@ pub(crate) fn updates_and(
                 .collect(),
         );
     }
-    let listed = crate::website::team_modules(crate::website::Wait::No).ok()?;
-    seen(&listed);
+    let listed = if ask {
+        let listed = crate::website::team_modules(crate::website::Wait::No).ok()?;
+        seen(&listed);
+        listed
+    } else {
+        let kept = crate::website::remembered_team_modules();
+        if kept.is_empty() {
+            return None;
+        }
+        kept
+    };
     let mut updates = std::collections::HashMap::new();
     for (name, repo, version) in installed {
         // The catalogue's module is the one of this name. An older Limen's

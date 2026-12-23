@@ -50,7 +50,7 @@ pub use migrate::{
 };
 pub use registry::Standing;
 pub use registry::{InstallReport, Registry, VerifyItem, VerifyStatus, set_update_modules_dir};
-pub use release::{TEAM_ORG, available_updates, is_team_repo};
+pub use release::{TEAM_ORG, available_updates, is_team_repo, known_updates};
 pub use signing::{
     DependencyConflict, NameTaken, SIGNATURE_ASSETS, UnsignedModule, UnsignedModules, statement,
     statement_of,

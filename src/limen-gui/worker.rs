@@ -138,6 +138,9 @@ pub enum Command {
     ApplyUpdate { info: UpdateInfo, accept_unsigned: bool },
     /// Re-run the app-update check (e.g. after dev mode changed the source).
     CheckUpdate,
+    /// Internal: the hourly check of the website — ask it which installed
+    /// modules have a newer version.
+    CheckModules,
     /// Try again to move the modules an older Limen installed to this one's
     /// layout: the modules are stopped first, so that nothing holds their
     /// files, and started again after.
@@ -241,11 +244,14 @@ impl Worker {
     pub fn spawn(dirs: Vec<PathBuf>) -> Self {
         let (cmd_tx, cmd_rx) = channel::<Command>();
         let (evt_tx, evt_rx) = channel::<Event>();
-        // Background update check: at startup, then every 10 minutes (own thread
-        // so it never blocks module loading). A newly-seen version fires a native
-        // OS notification once and surfaces the in-app pill.
+        // The check of the website: at startup, then once an hour while
+        // Limen is open — for a newer Limen here, and for newer modules by
+        // the worker, told from here (own thread so it never blocks module
+        // loading). A newly-seen version fires a native OS notification
+        // once and surfaces the in-app pill.
         {
             let evt_tx = evt_tx.clone();
+            let cmd_tx = cmd_tx.clone();
             thread::spawn(move || {
                 // Give the OS the app's identity first, so its notifications are
                 // labelled with Limen's own icon rather than a bare name. Does a
@@ -267,7 +273,15 @@ impl Worker {
                         );
                         let _ = evt_tx.send(Event::UpdateAvailable(info));
                     }
-                    thread::sleep(std::time::Duration::from_secs(600));
+                    // An hour, give or take: Limens started together do
+                    // not ask together.
+                    use limen_registry::website::{next_check, random};
+                    thread::sleep(next_check(random()));
+                    // The modules, in the same round. The worker gone:
+                    // Limen is closing.
+                    if cmd_tx.send(Command::CheckModules).is_err() {
+                        return;
+                    }
                 }
             });
         }
@@ -448,9 +462,14 @@ fn update_check_refs(snap: &ModuleSnapshot) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// In the background, check each git module's latest release vs its installed
-/// version and report which have an update available.
-fn spawn_update_check(refs: Vec<(String, String, String)>, evt_tx: Sender<Event>) {
+/// In the background, report which installed modules have a newer version
+/// in the website's catalogue.
+///
+/// `ask`: ask the website for the catalogue — at start, once an hour, and
+/// when the user asks. Otherwise the catalogue as it was last read is gone
+/// by, with no request: what changed is what is installed here, which the
+/// website has nothing new to say about.
+fn spawn_update_check(refs: Vec<(String, String, String)>, ask: bool, evt_tx: Sender<Event>) {
     if refs.is_empty() {
         // Nothing left to check is an answer too: without it the last list
         // stays, and a module no longer installed from git keeps its update.
@@ -464,6 +483,12 @@ fn spawn_update_check(refs: Vec<(String, String, String)>, evt_tx: Sender<Event>
         //
         // The same answer says which of an older Limen's installs are the
         // website's modules: their entries are put right from it.
+        if !ask {
+            if let Some(updates) = limen_registry::known_updates(&refs) {
+                let _ = evt_tx.send(Event::ModuleUpdates(updates));
+            }
+            return;
+        }
         if let Some((updates, converted)) = Registry::new(paths::home()).check_updates(&refs) {
             if !converted.is_empty() {
                 let _ = evt_tx.send(Event::Converted(converted));
@@ -633,7 +658,7 @@ fn reload(engine: &mut Engine, dirs: &[PathBuf], evt_tx: &Sender<Event>) -> bool
     }
     *engine = e;
     let snap = snapshot(engine);
-    spawn_update_check(update_check_refs(&snap), evt_tx.clone());
+    spawn_update_check(update_check_refs(&snap), false, evt_tx.clone());
     let _ = evt_tx.send(Event::Modules(snap));
     true
 }
@@ -656,7 +681,7 @@ fn run(
         }
     };
     let snap = snapshot(&engine);
-    spawn_update_check(update_check_refs(&snap), evt_tx.clone());
+    spawn_update_check(update_check_refs(&snap), true, evt_tx.clone());
     let _ = evt_tx.send(Event::Ready(snap));
     // Bundle a portable interpreter for any already-installed scripted module
     // that's running on a system one, so the app becomes self-contained.
@@ -672,7 +697,7 @@ fn run(
         match cmd {
             Command::Refresh => {
                 let snap = snapshot(&engine);
-                spawn_update_check(update_check_refs(&snap), evt_tx.clone());
+                spawn_update_check(update_check_refs(&snap), false, evt_tx.clone());
                 let _ = evt_tx.send(Event::Modules(snap));
             }
             Command::Reload => {
@@ -817,7 +842,7 @@ fn run(
                     error.get_or_insert(format!("{e:#}"));
                 }
                 let snap = snapshot(&engine);
-                spawn_update_check(update_check_refs(&snap), evt_tx.clone());
+                spawn_update_check(update_check_refs(&snap), false, evt_tx.clone());
                 let _ = evt_tx.send(Event::Modules(snap));
                 // A module that could not start for want of an interpreter is
                 // not there yet. Get the interpreter, start it, and only then
@@ -890,6 +915,10 @@ fn run(
                         let _ = evt_tx.send(Event::Status(format!("update failed: {e}")));
                     }
                 }
+            }
+            Command::CheckModules => {
+                let snap = snapshot(&engine);
+                spawn_update_check(update_check_refs(&snap), true, evt_tx.clone());
             }
             Command::CheckUpdate => {
                 let evt_tx = evt_tx.clone();

@@ -453,3 +453,130 @@ fn a_module_is_asked_for_by_owner_and_name_and_answered_as_that() {
         (Some(">=1.2.0"), None)
     );
 }
+/// An open Limen asks once an hour, give or take a few minutes — so that
+/// those started together do not ask together.
+#[test]
+fn the_next_check_is_an_hour_away_give_or_take() {
+    let (least, most) = (Duration::from_secs(55 * 60), Duration::from_secs(65 * 60));
+    assert_eq!(website::CHECK_EVERY, Duration::from_secs(3600));
+    assert_eq!(website::next_check(0), least);
+    assert_eq!(website::next_check(600), most);
+    assert_eq!(website::next_check(601), least, "and round again");
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..200 {
+        let wait = website::next_check(website::random());
+        assert!(wait >= least && wait <= most, "{wait:?}");
+        seen.insert(wait);
+    }
+    assert!(
+        seen.len() > 20,
+        "not the same wait every time: {}",
+        seen.len()
+    );
+}
+
+/// The hourly check costs the website nothing when nothing changed: Limen's
+/// newest release is asked for with the `ETag` of the last answer, as the
+/// catalogue is, and "unchanged" is read from what was kept.
+#[test]
+fn limens_newest_release_is_asked_with_its_etag() {
+    let (_held, web) = site();
+    limen_registry::set_registry_cache_dir(tmp("cache-release"));
+    let latest = format!("{P}/limen/releases/latest");
+    let release =
+        |version: &str| format!(r#"{{"version":"{version}","notes":"New.","assets":[]}}"#);
+    web.say(
+        &latest,
+        vec![Reply::new(200, release("9.1.0")).header("ETag", "\"r1\"")],
+    );
+    let first = website::limen_release("latest", Wait::No).unwrap();
+    assert_eq!(first.version, "9.1.0");
+    assert!(
+        !web.requests(&latest)
+            .last()
+            .unwrap()
+            .contains("If-None-Match"),
+        "nothing was held the first time"
+    );
+
+    // Again: told what is held, answered "unchanged", read from what was kept.
+    let again = website::limen_release("latest", Wait::No).unwrap();
+    assert_eq!(again, first);
+    assert!(
+        web.requests(&latest)
+            .last()
+            .unwrap()
+            .contains("If-None-Match: \"r1\"")
+    );
+
+    // A new release: a new answer, kept in its turn.
+    web.say(
+        &latest,
+        vec![Reply::new(200, release("9.2.0")).header("ETag", "\"r2\"")],
+    );
+    assert_eq!(
+        website::limen_release("latest", Wait::No).unwrap().version,
+        "9.2.0"
+    );
+    assert_eq!(
+        website::limen_release("latest", Wait::No).unwrap().version,
+        "9.2.0"
+    );
+    assert!(
+        web.requests(&latest)
+            .last()
+            .unwrap()
+            .contains("If-None-Match: \"r2\"")
+    );
+
+    // A release asked for by its version is that one, asked plainly.
+    let one = format!("{P}/limen/releases/9.1.0");
+    web.put(&one, 200, release("9.1.0"));
+    website::limen_release("9.1.0", Wait::No).unwrap();
+    assert!(!web.requests(&one).last().unwrap().contains("If-None-Match"));
+}
+
+/// Between two checks, what is installed here may change — and which
+/// modules have an update is then worked out from the catalogue as it was
+/// last read, with no request.
+#[test]
+fn updates_between_checks_are_read_from_the_catalogue_as_last_read() {
+    let (_held, web) = site();
+    limen_registry::set_registry_cache_dir(tmp("cache-known"));
+    let mine = |version: &str| vec![("kn-probe".to_string(), String::new(), version.to_string())];
+    // Never read: nothing to go by, which is not "no updates".
+    assert_eq!(limen_registry::known_updates(&mine("1.0.0")), None);
+
+    web.put(
+        &format!("{P}/modules"),
+        200,
+        r#"{"modules":[{"name":"kn-probe","owner":{"kind":"team"},"version":"1.2.0","language":"python"}]}"#,
+    );
+    // The check: asked, and kept.
+    let asked = limen_registry::available_updates(&mine("1.0.0")).unwrap();
+    assert_eq!(asked["kn-probe"], "1.2.0");
+    let requests = web.asked(&format!("{P}/modules")).len();
+
+    // The website's catalogue moves on, and is not asked: what was read
+    // last is what is known.
+    web.put(
+        &format!("{P}/modules"),
+        200,
+        r#"{"modules":[{"name":"kn-probe","owner":{"kind":"team"},"version":"2.0.0","language":"python"}]}"#,
+    );
+    assert_eq!(
+        limen_registry::known_updates(&mine("1.0.0")).unwrap()["kn-probe"],
+        "1.2.0"
+    );
+    // The module updated here: no update left to offer.
+    assert!(
+        limen_registry::known_updates(&mine("1.2.0"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        web.asked(&format!("{P}/modules")).len(),
+        requests,
+        "no request was made for it"
+    );
+}

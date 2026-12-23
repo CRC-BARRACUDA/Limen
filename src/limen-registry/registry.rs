@@ -546,7 +546,7 @@ impl Registry {
     ) -> Option<(std::collections::HashMap<String, String>, Vec<String>)> {
         let mut converted = Vec::new();
         let updates =
-            crate::release::updates_and(installed, |listed| match self.convert(listed) {
+            crate::release::updates_and(installed, true, |listed| match self.convert(listed) {
                 Ok(names) => converted = names,
                 Err(e) => eprintln!(
                     "[registry] the entries of the team's modules were not updated: {e:#}"

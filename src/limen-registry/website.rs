@@ -516,7 +516,12 @@ pub struct LimenRelease {
 /// one. (Under `/limen/releases`: the site's `/releases` is another thing.)
 pub fn limen_release(version: &str, wait: Wait) -> R<LimenRelease> {
     plain("release", version)?;
-    let found: LimenRelease = get(&format!("/limen/releases/{version}"), wait)?;
+    let found: LimenRelease = if version == "latest" {
+        // What the hourly check asks: with the `ETag` of the last answer.
+        get_kept(&format!("{}/limen/releases/latest", base()?), wait)?
+    } else {
+        get(&format!("/limen/releases/{version}"), wait)?
+    };
     if version != "latest" && found.version != version {
         return Err(WebError::Unavailable(format!("asked for Limen {version}, answered with {}", found.version)));
     }
@@ -534,34 +539,63 @@ pub fn limen_asset(version: &str, which: &LimenAsset, dest: &Path) -> R<()> {
 /// The whole catalogue, in one request. Asked with the `ETag` of the last
 /// answer, so one that has not changed costs the website nothing to repeat.
 pub fn catalogue(wait: Wait) -> R<Vec<CatalogueEntry>> {
-    let url = format!("{}/modules", base()?);
+    let listed: Catalogue = get_kept(&format!("{}/modules", base()?), wait)?;
+    Ok(listed.entries())
+}
+
+/// What `url` answers, asked with the `ETag` of its last answer: told
+/// "unchanged" (`304`), it is what was kept then. The answer is kept with or
+/// without an `ETag` — it is also what there is to show when the website is
+/// not there to ask.
+fn get_kept<T: DeserializeOwned>(url: &str, wait: Wait) -> R<T> {
     let mut cache = crate::cache::load_cache();
-    let kept = cache.get(&url).cloned();
+    let kept = cache.get(url).cloned();
     let held = kept
         .as_ref()
         .map(|k| k.etag.as_str())
         .filter(|etag| !etag.is_empty());
-    let answer = ask(&url, wait, held, None)?;
+    let answer = ask(url, wait, held, None)?;
     if answer.status == 304 {
         // Unchanged — if what was kept still reads. If not, ask afresh.
-        return match kept.and_then(|k| serde_json::from_str::<Catalogue>(&k.body).ok()) {
-            Some(same) => Ok(same.entries()),
+        return match kept.and_then(|k| serde_json::from_str::<T>(&k.body).ok()) {
+            Some(same) => Ok(same),
             None => {
-                cache.remove(&url);
+                cache.remove(url);
                 crate::cache::save_cache(&cache);
-                Ok(parse::<Catalogue>(&ask(&url, wait, None, None)?.body)?.entries())
+                parse(&ask(url, wait, None, None)?.body)
             }
         };
     }
-    let listed: Catalogue = parse(&answer.body)?;
-    // Kept with or without an `ETag`: it is also what there is to show
-    // when the website is not there to ask.
+    let read: T = parse(&answer.body)?;
     if let Ok(body) = String::from_utf8(answer.body) {
         let etag = answer.etag.unwrap_or_default();
-        cache.insert(url, crate::cache::CacheEntry { etag, body });
+        cache.insert(url.to_string(), crate::cache::CacheEntry { etag, body });
         crate::cache::save_cache(&cache);
     }
-    Ok(listed.entries())
+    Ok(read)
+}
+
+/// How long an open Limen waits between two checks of the website — for
+/// newer modules and a newer Limen, together: an hour.
+pub const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+/// How far a check may fall to either side of the hour, so that Limens
+/// started together do not all ask together.
+pub const CHECK_SPREAD: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The wait before the next check: [`CHECK_EVERY`], give or take up to
+/// [`CHECK_SPREAD`] — where in that, `random` says ([`random`]).
+pub fn next_check(random: u64) -> std::time::Duration {
+    let spread = CHECK_SPREAD.as_secs();
+    let from = CHECK_EVERY.as_secs() - spread;
+    std::time::Duration::from_secs(from + random % (2 * spread + 1))
+}
+
+/// A number nobody chose: another on every call, and in every Limen.
+pub fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
 }
 
 /// The catalogue's modules this Limen shows and installs: the team's.
