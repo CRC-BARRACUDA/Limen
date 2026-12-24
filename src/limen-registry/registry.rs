@@ -926,6 +926,20 @@ impl Registry {
             None => found.first().cloned(),
         };
         let Some(which) = which else {
+            // The user's own, in a directory of another name than its own:
+            // it is that directory that is removed, and it is not picked
+            // for them by a name that is only inside it.
+            if owner.is_none()
+                && let Some((dir, _)) = self
+                    .put_by_hand(&lock)
+                    .into_iter()
+                    .find(|(dir, manifest)| manifest.module.name == plain && dir != plain)
+            {
+                bail!(
+                    "{plain} is your own module in {LOCAL_DIR}/{dir}, and is removed by that \
+                     name: limen-cli remove {LOCAL_DIR}/{dir}. Nothing was removed"
+                );
+            }
             // One put directly into `modules/` by hand, and left there, has
             // no entry and goes too. Only what is a module, or a link to
             // one: never the directory of an owner's modules.

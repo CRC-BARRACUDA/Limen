@@ -219,10 +219,16 @@ fn run() -> Result<()> {
         } => {
             let mut params: Value =
                 serde_json::from_str(params).context("--params must be a valid JSON object")?;
-            if !targets.is_empty()
-                && let Value::Object(map) = &mut params {
-                    map.insert("targets".into(), json!(targets));
-                }
+            // An object, as the help says: a `--target` goes into it, and
+            // is not dropped because there was nowhere to put it.
+            let Value::Object(map) = &mut params else {
+                bail!(
+                    "--params must be a JSON object, e.g. '{{\"name\": \"world\"}}'; nothing was run"
+                );
+            };
+            if !targets.is_empty() {
+                map.insert("targets".into(), json!(targets));
+            }
             let mut engine = Engine::load(&dirs)?;
             consent_gate(&engine, cli.allow_untrusted)?;
             engine.start()?;
@@ -455,10 +461,22 @@ fn run() -> Result<()> {
         }
         Command::Trust { name } => {
             let engine = Engine::load(&dirs)?;
+            // By its name, or by its full name as `list` prints it.
+            let (owner, name) = match name.split_once('/') {
+                Some((owner, plain)) => (Some(owner), plain),
+                None => (None, name.as_str()),
+            };
             let spec = engine
                 .modules()
                 .iter()
-                .find(|m| &m.name == name)
+                .find(|m| {
+                    m.name == name
+                        && owner.is_none_or(|owner| {
+                            m.cwd
+                                .strip_prefix(paths::modules_dir())
+                                .is_ok_and(|rest| rest.starts_with(owner))
+                        })
+                })
                 .ok_or_else(|| match engine.failed_modules().get(name) {
                     Some(why) => anyhow!(
                         "module {name} is here and cannot be loaded: {}",
@@ -474,6 +492,8 @@ fn run() -> Result<()> {
         }
         Command::Untrust { name } => {
             let mut trust = TrustStore::load(&paths::home())?;
+            // By its name, or by its full name as `list` prints it.
+            let name = name.rsplit('/').next().unwrap_or(name);
             if trust.revoke(name) {
                 trust.save(&paths::home())?;
                 println!("untrusted {name}");
