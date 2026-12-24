@@ -49,16 +49,55 @@ static LOAD_SEQ: AtomicU64 = AtomicU64::new(0);
 /// code; loading a fresh, uniquely-named copy always maps the new code — this is
 /// what lets a native module update **without an app restart**. It also keeps the
 /// canonical file unlocked (on Windows the updater can then overwrite it).
+///
+/// The copy is code that is about to be run, and the temp directory is, on
+/// a machine with other users, everybody's. So it goes into a directory
+/// made for this one load, by a call that fails if anything of that name is
+/// there already, and that nobody but this user can enter: never into one
+/// of a fixed name, which another user could have made first — theirs to
+/// write to, or a link to somewhere else.
 fn stage_copy(name: &str, lib_path: &str) -> Result<PathBuf> {
+    stage_copy_in(&std::env::temp_dir(), name, lib_path)
+}
+
+/// [`stage_copy`], under `base`.
+fn stage_copy_in(base: &Path, name: &str, lib_path: &str) -> Result<PathBuf> {
     let src = Path::new(lib_path);
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("so");
-    let dir = std::env::temp_dir().join("limen-native");
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("creating native staging dir for {name}"))?;
-    let seq = LOAD_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dst = dir.join(format!("{name}.{}.{seq}.{ext}", std::process::id()));
-    std::fs::copy(src, &dst)
-        .with_context(|| format!("staging native lib {name} from {lib_path}"))?;
+    let mut made = None;
+    // A name that is taken is not used, whoever took it: the next one is.
+    for _ in 0..64 {
+        let seq = LOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+        let moment = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir = base.join(format!(
+            "limen-native-{}-{seq}-{moment:08x}",
+            std::process::id()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => {
+                made = Some(dir);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("creating native staging dir for {name}"));
+            }
+        }
+    }
+    let dir = made.with_context(|| format!("creating native staging dir for {name}"))?;
+    let dst = dir.join(format!("{name}.{ext}"));
+    if let Err(e) = std::fs::copy(src, &dst) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e).with_context(|| format!("staging native lib {name} from {lib_path}"));
+    }
     Ok(dst)
 }
 
@@ -89,7 +128,12 @@ impl NativeModule {
         // self-clean. A loaded file stays locked on Windows; leave it for the OS
         // temp sweep.
         #[cfg(unix)]
-        let _ = std::fs::remove_file(&staged);
+        {
+            let _ = std::fs::remove_file(&staged);
+            if let Some(dir) = staged.parent() {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
 
         unsafe {
             let abi_version: Symbol<AbiVersionFn> = lib
@@ -232,3 +276,42 @@ unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] { unsafe {
         std::slice::from_raw_parts(ptr, len)
     }
 }}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+
+    /// The copy that is loaded goes where nobody else can have put anything:
+    /// not into a directory of a fixed name in the shared temp directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_is_staged_in_a_directory_of_this_load_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("limen-stage-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let lib = base.join("libdemo.so");
+        std::fs::write(&lib, b"the library").unwrap();
+        // Another user was here first: the directory of the fixed name is
+        // theirs, and leads somewhere else.
+        std::os::unix::fs::symlink(&elsewhere, base.join("limen-native")).unwrap();
+
+        let staged = stage_copy_in(&base, "demo", lib.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"the library");
+        assert_eq!(
+            std::fs::read_dir(&elsewhere).unwrap().count(),
+            0,
+            "written through another's directory"
+        );
+        let dir = staged.parent().unwrap();
+        assert_eq!(dir.parent().unwrap(), base);
+        let meta = dir.symlink_metadata().unwrap();
+        assert!(meta.file_type().is_dir());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        // Each load its own.
+        let again = stage_copy_in(&base, "demo", lib.to_str().unwrap()).unwrap();
+        assert_ne!(again.parent(), staged.parent());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
