@@ -159,6 +159,9 @@ fn main() -> Result<()> {
         }
         Command::Describe { capability } => {
             let mut engine = Engine::load(&dirs)?;
+            // Describing starts every module, as running does: none that
+            // was not approved.
+            consent_gate(&engine, cli.allow_untrusted)?;
             engine.start()?;
             let out = engine.describe(capability)?;
             println!("{}", serde_json::to_string_pretty(&out)?);
