@@ -57,12 +57,12 @@ impl SourceSpec {
     pub fn parse_ref(input: &str) -> Result<Self> {
         if let Some(rest) = input.strip_prefix("file:") {
             return Ok(SourceSpec::Path {
-                path: PathBuf::from(rest),
+                path: whole_path(Path::new(rest)),
             });
         }
         if looks_like_path(input) || Path::new(input).exists() {
             return Ok(SourceSpec::Path {
-                path: PathBuf::from(input),
+                path: whole_path(Path::new(input)),
             });
         }
         match catalogue_name(input) {
@@ -162,11 +162,46 @@ impl SourceSpec {
                 if !path.is_dir() {
                     bail!("local module path {} is not a directory", path.display());
                 }
+                // Looked at before a file of it is copied: a directory that
+                // is no module is not copied to find that out.
+                if !path.join("limen.toml").is_file() {
+                    bail!(
+                        "{} is not a module: there is no limen.toml in it",
+                        path.display()
+                    );
+                }
+                // And one that holds the place it is copied to would be
+                // copied into itself, copy within copy.
+                if let (Ok(from), Some(to)) = (path.canonicalize(), nearest_existing(dest))
+                    && to.starts_with(&from)
+                {
+                    bail!(
+                        "{} holds Limen's own folder ({}): a module is copied whole, and this \
+                         directory would be copied into itself. A module's directory holds the \
+                         module only",
+                        path.display(),
+                        to.display()
+                    );
+                }
                 copy_tree(path, dest)
                     .with_context(|| format!("copying module from {}", path.display()))
             }
         }
     }
+}
+
+/// A path as it is from anywhere: what `./module` names depends on where it
+/// was said, and a record of it is read later, from somewhere else.
+fn whole_path(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The nearest directory above `path` — or `path` itself — that is there,
+/// with every link in it followed.
+fn nearest_existing(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find_map(|at| at.canonicalize().ok())
 }
 
 /// Whether a reference is written as a path — whether or not anything is

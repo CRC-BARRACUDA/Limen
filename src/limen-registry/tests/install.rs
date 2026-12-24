@@ -2295,3 +2295,65 @@ fn somebody_elses_module_is_not_a_dependency_on_the_teams() {
     names.sort();
     assert_eq!(names, ["barracuda/dep-base", "barracuda/dep-panel"]);
 }
+
+/// A directory is added as a module only if it is one — looked at before a
+/// file is copied — and never one that holds Limen's own folder, which
+/// would be copied into itself. What is recorded of it is where it is,
+/// from anywhere.
+#[cfg(unix)]
+#[test]
+fn a_directory_is_looked_at_before_it_is_copied() {
+    let (_held, _web) = site();
+    // Limen's folder inside a directory that is somebody's work.
+    let work = tmp("work");
+    let reg = Registry::new(work.join("inner/limen-home")).with_keys(test_keys());
+    std::fs::create_dir_all(reg.modules_dir()).unwrap();
+    std::fs::write(work.join("big.bin"), vec![0u8; 4096]).unwrap();
+
+    // No manifest in it: said, and nothing copied.
+    let err = format!("{:#}", reg.add(work.to_str().unwrap()).unwrap_err());
+    assert!(
+        err.contains("is not a module: there is no limen.toml in it"),
+        "{err}"
+    );
+    // A manifest, and Limen's folder inside: refused, not copied into itself.
+    copy(&module("outer", "1.0.0"), &work);
+    let err = format!("{:#}", reg.add(work.to_str().unwrap()).unwrap_err());
+    assert!(
+        err.contains("holds Limen's own folder") && err.len() < 600,
+        "{err}"
+    );
+    assert!(reg.list().unwrap().is_empty());
+    assert!(!reg.modules_dir().join("local").exists());
+    assert!(!reg.modules_dir().parent().unwrap().join(".tmp").exists());
+
+    // A module said by a relative path is recorded by its whole path.
+    let beside = tmp("beside");
+    copy(&module("rel", "1.0.0"), &beside.join("rel"));
+    let reference = pathdiff(&beside.join("rel"));
+    assert!(
+        !std::path::Path::new(&reference).is_absolute(),
+        "{reference}"
+    );
+    reg.add(&reference).unwrap();
+    let recorded = reg.list().unwrap()[0].path.clone();
+    assert!(std::path::Path::new(&recorded).is_absolute(), "{recorded}");
+    assert_eq!(
+        std::path::Path::new(&recorded).canonicalize().unwrap(),
+        beside.join("rel").canonicalize().unwrap()
+    );
+}
+
+/// `to`, as a path relative to the directory the tests run in.
+#[cfg(unix)]
+fn pathdiff(to: &std::path::Path) -> String {
+    let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let to = to.canonicalize().unwrap();
+    let up = here.components().count() - 1;
+    let mut out = std::path::PathBuf::new();
+    for _ in 0..up {
+        out.push("..");
+    }
+    out.push(to.strip_prefix("/").unwrap_or(&to));
+    out.to_string_lossy().into_owned()
+}
