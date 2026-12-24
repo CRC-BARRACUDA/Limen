@@ -108,7 +108,10 @@ fn the_optional_module_is_installed_and_started_beside_what_is_running() {
         .iter()
         .map(|(name, dep)| (name.clone(), dep.dep()))
         .collect();
-    worker.send(Command::AddOptional { owner_dir: owner.clone(), deps, accept_unsigned: false });
+    worker.send(Command::AddOptional {
+        owner_dir: owner.clone(),
+        deps,
+    });
 
     let mut loaded = Vec::new();
     let (restarted, error) = wait(&worker, |e| match e {

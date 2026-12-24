@@ -17,3 +17,6 @@ toml = { workspace = true }
 anyhow = { workspace = true }
 sha2 = { workspace = true }
 semver = { workspace = true }
+
+[dev-dependencies]
+limen-sign = { workspace = true, features = ["testing"] }

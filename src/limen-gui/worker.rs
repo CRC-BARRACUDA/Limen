@@ -77,7 +77,7 @@ impl NoAnswer {
     }
 }
 
-/// An install or update that was held back, to be sent again.
+/// An install or update that did not go through: which it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldInstall {
     /// A module of the website's, by its name.
@@ -107,11 +107,10 @@ pub enum Command {
         params: Value,
     },
     /// Install the website's module `name` (and its dependencies), as its
-    /// card has it. `accept_unsigned`: the user said to install what the
-    /// team did not sign.
-    AddModule { name: String, accept_unsigned: bool },
+    /// card has it.
+    AddModule { name: String },
     /// Re-install an installed module from its locked source (update in place).
-    UpdateModule { name: String, accept_unsigned: bool },
+    UpdateModule { name: String },
     /// Install the modules an optional function needs, each from the entry in
     /// the asking module's `[optional.dependencies]` (`owner_dir` is where a
     /// relative `path` in one is resolved from) — and start them **without
@@ -120,7 +119,6 @@ pub enum Command {
     AddOptional {
         owner_dir: PathBuf,
         deps: Vec<(String, limen_proto::DepSpec)>,
-        accept_unsigned: bool,
     },
     /// Internal: a threaded module download finished — report it, then reload
     /// (engine work must happen back on the worker thread).
@@ -178,10 +176,12 @@ pub enum Event {
     Ready(ModuleSnapshot),
     /// Updated installed set (after `Refresh` / install / remove).
     Modules(ModuleSnapshot),
-    /// An install or update was held back: these modules are not signed by the
-    /// team. Nothing was installed; `what` is what to send again if the user
-    /// says to go on.
-    ModulesUnsigned { what: HeldInstall, modules: Vec<limen_registry::UnsignedModule> },
+    /// An install or update was refused: these modules are not signed by the
+    /// team. Nothing of them was installed, and the user is told — not
+    /// asked: there is no installing them all the same.
+    ModulesUnsigned {
+        modules: Vec<limen_registry::UnsignedModule>,
+    },
     /// An install was refused: a module of that name is already installed
     /// from another repository. To be shown, with removing it as the way on.
     NameTaken { name: String, installed: String, wanted: String },
@@ -341,8 +341,8 @@ fn start_engine(dirs: &[PathBuf], evt_tx: &Sender<Event>) -> Result<Engine, Stri
     Ok(engine)
 }
 
-/// What to say of an install that did not go through. Held back as not signed
-/// by the team: the GUI is told, to ask the user; anything else is a failure.
+/// What to say of an install that did not go through. Refused as not signed
+/// by the team: the GUI is told, to show which; anything else is a failure.
 fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sender<Event>) -> String {
     if let Some(taken) = e.downcast_ref::<limen_registry::NameTaken>() {
         let _ = evt.send(Event::NameTaken {
@@ -354,7 +354,9 @@ fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sende
     }
     match e.downcast_ref::<limen_registry::UnsignedModules>() {
         Some(held) => {
-            let _ = evt.send(Event::ModulesUnsigned { what, modules: held.modules.clone() });
+            let _ = evt.send(Event::ModulesUnsigned {
+                modules: held.modules.clone(),
+            });
             "not installed: not signed by the Limen team".to_string()
         }
         None => {
@@ -556,7 +558,6 @@ fn bundle_runtimes(
 fn install_optional(
     owner_dir: &std::path::Path,
     deps: &[(String, limen_proto::DepSpec)],
-    accept_unsigned: bool,
 ) -> (Vec<String>, anyhow::Result<()>) {
     let home = paths::home();
     let before: HashMap<String, String> = Lockfile::load(&home.join("limen.lock"))
@@ -570,7 +571,6 @@ fn install_optional(
     let mut changed: Vec<String> = Vec::new();
     for (name, dep) in deps {
         let report = Registry::new(home.clone())
-            .accept_unsigned(accept_unsigned)
             .add_dependency(name, dep, owner_dir)
             .map_err(|e| e.context(format!("installing {name}")));
         match report {
@@ -747,17 +747,14 @@ fn run(
                     .map_err(|e| format!("{e:#}"));
                 let _ = evt_tx.send(Event::RunDone { tag, result });
             }
-            Command::AddModule {
-                name,
-                accept_unsigned,
-            } => {
+            Command::AddModule { name } => {
                 // Download on its own thread so the worker keeps serving other
                 // commands (e.g. running another module's UI). The reload — which
                 // needs the live engine — is marshaled back via `FinishAdd`.
                 let cmd_tx = cmd_tx.clone();
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
-                    let registry = Registry::new(paths::home()).accept_unsigned(accept_unsigned);
+                    let registry = Registry::new(paths::home());
                     // By its name in the catalogue, and nothing else: a
                     // directory that happens to be called the same is not
                     // what the card stood for.
@@ -775,13 +772,13 @@ fn run(
                     let _ = cmd_tx.send(Command::FinishAdd { status, ok });
                 });
             }
-            Command::UpdateModule { name, accept_unsigned } => {
+            Command::UpdateModule { name } => {
                 // Same off-thread pattern as install: re-fetch from the locked
                 // source, then reload on the worker via FinishAdd.
                 let cmd_tx = cmd_tx.clone();
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
-                    let (status, ok) = match Registry::new(paths::home()).accept_unsigned(accept_unsigned).update(Some(&name)) {
+                    let (status, ok) = match Registry::new(paths::home()).update(Some(&name)) {
                         Ok(report) => (
                             format!("updated {} module(s)", report.installed.len()),
                             true,
@@ -791,29 +788,25 @@ fn run(
                     let _ = cmd_tx.send(Command::FinishAdd { status, ok });
                 });
             }
-            Command::AddOptional { owner_dir, deps, accept_unsigned } => {
+            Command::AddOptional { owner_dir, deps } => {
                 let cmd_tx = cmd_tx.clone();
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
-                    let (changed, result) = install_optional(&owner_dir, &deps, accept_unsigned);
+                    let (changed, result) = install_optional(&owner_dir, &deps);
                     let error = match result {
                         Ok(()) => None,
-                        Err(e) => match e.downcast_ref::<limen_registry::UnsignedModules>() {
-                            // Held back, not failed: the user is asked, and the
-                            // same install is sent again if they say so. What
-                            // did get installed before it is started now.
-                            Some(held) => {
+                        Err(e) => {
+                            // Refused as not the team's: the user is shown
+                            // which. What did get installed before it is
+                            // started all the same.
+                            if let Some(held) = e.downcast_ref::<limen_registry::UnsignedModules>()
+                            {
                                 let _ = evt.send(Event::ModulesUnsigned {
-                                    what: HeldInstall::Optional,
                                     modules: held.modules.clone(),
                                 });
-                                if changed.is_empty() {
-                                    return;
-                                }
-                                None
                             }
-                            None => Some(format!("{e:#}")),
-                        },
+                            Some(format!("{e:#}"))
+                        }
                     };
                     let _ = cmd_tx.send(Command::FinishOptional { changed, error });
                 });

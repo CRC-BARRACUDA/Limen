@@ -286,3 +286,91 @@ fn read_signatures(bytes: &[u8]) -> Result<Vec<Signature>, String> {
 pub fn verify(content: &[u8], signature: Option<&[u8]>) -> Verdict {
     Keyring::team().verify(content, signature)
 }
+
+/// A key made in memory to sign with, for tests: what the team's key is to
+/// a release, with nothing of the team's in it.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod testing {
+    use super::{KeyStatus, TrustedKey};
+    use pgp::composed::{DetachedSignature, KeyType, SecretKeyParamsBuilder, SignedSecretKey};
+    use pgp::crypto::hash::HashAlgorithm;
+    use pgp::types::{KeyDetails, Password};
+
+    /// A key pair, made anew in each process.
+    pub struct Signer {
+        key: SignedSecretKey,
+        /// The public key, armored.
+        pub armored: &'static str,
+        /// Its fingerprint, as [`TrustedKey`] pins it.
+        pub fingerprint: &'static str,
+    }
+
+    impl Signer {
+        /// A new key, for `who`.
+        pub fn new(who: &str) -> Signer {
+            let key = SecretKeyParamsBuilder::default()
+                .key_type(KeyType::Ed25519Legacy)
+                .can_certify(true)
+                .can_sign(true)
+                .primary_user_id(who.into())
+                .passphrase(None)
+                .build()
+                .expect("key parameters")
+                .generate(rand::rngs::OsRng)
+                .expect("generating a key");
+            let armored = key
+                .to_public_key()
+                .to_armored_string(None.into())
+                .expect("armoring the public key");
+            let fingerprint = super::hex(key.fingerprint().as_bytes());
+            Signer {
+                key,
+                armored: Box::leak(armored.into_boxed_str()),
+                fingerprint: Box::leak(fingerprint.into_boxed_str()),
+            }
+        }
+
+        /// The key as one to trust, under `name`.
+        pub fn trusted(&self, name: &'static str) -> TrustedKey {
+            TrustedKey {
+                name,
+                fingerprint: self.fingerprint,
+                armored: self.armored,
+                status: KeyStatus::Active,
+            }
+        }
+
+        /// A detached signature of `content`, armored.
+        pub fn sign(&self, content: &[u8]) -> Vec<u8> {
+            DetachedSignature::sign_binary_data(
+                rand::rngs::OsRng,
+                &self.key.primary_key,
+                &Password::empty(),
+                HashAlgorithm::Sha256,
+                content,
+            )
+            .expect("signing")
+            .to_armored_bytes(None.into())
+            .expect("armoring the signature")
+        }
+    }
+
+    #[test]
+    fn what_it_signs_is_valid_for_the_one_who_trusts_it_only() {
+        let (ours, theirs) = (Signer::new("ours"), Signer::new("theirs"));
+        let ring = super::Keyring::from_keys(&[ours.trusted("test")]).unwrap();
+        assert!(
+            ring.verify(b"content", Some(&ours.sign(b"content")))
+                .is_valid()
+        );
+        assert!(matches!(
+            ring.verify(b"content", Some(&theirs.sign(b"content"))),
+            super::Verdict::UnknownSigner { .. }
+        ));
+        assert!(
+            ring.verify(b"other", Some(&ours.sign(b"content")))
+                .refuses()
+        );
+    }
+}

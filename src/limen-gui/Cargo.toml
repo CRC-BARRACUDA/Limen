@@ -31,6 +31,7 @@ rfd = "0.17.2"
 
 # The fake website of the registry's tests, shared with the worker's.
 [dev-dependencies]
+limen-sign = { workspace = true, features = ["testing"] }
 sha2 = { workspace = true }
 
 

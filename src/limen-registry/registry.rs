@@ -298,8 +298,6 @@ struct FromWebsite {
 
 pub struct Registry {
     home: PathBuf,
-    /// Install modules the team did not sign: the user said so.
-    accept_unsigned: bool,
     /// The keys to check against, when not the team's (tests).
     keys: Option<std::sync::Arc<limen_sign::Keyring>>,
     /// This registry's own directory under `.tmp`: see [`Registry::temp_root`].
@@ -315,19 +313,9 @@ impl Registry {
         );
         Self {
             home: home.into(),
-            accept_unsigned: false,
             keys: None,
             temp,
         }
-    }
-
-    /// Install modules that are not signed by the team as well — what the user
-    /// answers when an install is held back with
-    /// [`UnsignedModules`](crate::UnsignedModules). A signature that is wrong
-    /// still refuses.
-    pub fn accept_unsigned(mut self, yes: bool) -> Self {
-        self.accept_unsigned = yes;
-        self
     }
 
     /// Check against these keys instead of the team's.
@@ -1164,12 +1152,12 @@ impl Registry {
             }
         }
 
-        // Is all of it the team's — and if not, did the user say to install
-        // it all the same?
+        // Is all of it the team's? What is not is refused, and nobody is
+        // asked: a module of the user's own is added from its directory.
         let verdicts: Vec<_> =
             resolved.iter().map(|(name, r)| (name.clone(), r.version.clone(), r.signature.clone())).collect();
-        if let Err(mut e) = crate::signing::admit(&verdicts, self.accept_unsigned) {
-            // Held back to be asked about: say where each comes from.
+        if let Err(mut e) = crate::signing::admit(&verdicts) {
+            // Say where each comes from.
             if let Some(held) = e.downcast_mut::<crate::signing::UnsignedModules>() {
                 for (name, r) in &resolved {
                     if let Some(m) = held.modules.iter_mut().find(|m| &m.name == name) {

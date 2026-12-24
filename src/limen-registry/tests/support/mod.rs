@@ -228,6 +228,12 @@ impl Fake {
         );
     }
 
+    /// [`Fake::publish`] for a module with no library, signed by the team
+    /// ([`team_signed`]): a release as the website has them.
+    pub fn release(&self, name: &str, repo: &str, version: &str, dir: &Path) {
+        self.publish(name, repo, version, dir, Some(&team_signed(dir)), &[]);
+    }
+
     /// The website's page of module `name`: these versions of it, oldest
     /// first, each with the Limen it asks for, if it asks.
     pub fn offers(&self, name: &str, versions: &[(&str, Option<&str>)]) {
@@ -356,14 +362,49 @@ pub fn fixture(name: &str) -> PathBuf {
 pub fn test_keys() -> Arc<Keyring> {
     let text = |n: &str| -> &'static str { Box::leak(std::fs::read_to_string(fixture(n)).unwrap().into_boxed_str()) };
     Arc::new(
-        Keyring::from_keys(&[TrustedKey {
-            name: "test team",
-            fingerprint: text("fingerprint.txt").trim(),
-            armored: text("key.asc"),
-            status: KeyStatus::Active,
-        }])
+        Keyring::from_keys(&[
+            TrustedKey {
+                name: "test team",
+                fingerprint: text("fingerprint.txt").trim(),
+                armored: text("key.asc"),
+                status: KeyStatus::Active,
+            },
+            // And the key the tests sign with themselves.
+            team().trusted("test team"),
+        ])
         .unwrap(),
     )
+}
+
+/// Trusting only the key the tests sign with ([`team`]): for a test in
+/// another crate, which has no fixtures.
+pub fn team_keys() -> Arc<Keyring> {
+    Arc::new(Keyring::from_keys(&[team().trusted("test team")]).unwrap())
+}
+
+/// The key that stands for the team's where a test signs what it made:
+/// made in memory, new in each run, and trusted by [`test_keys`].
+pub fn team() -> &'static limen_sign::testing::Signer {
+    static KEY: OnceLock<limen_sign::testing::Signer> = OnceLock::new();
+    KEY.get_or_init(|| limen_sign::testing::Signer::new("test team"))
+}
+
+/// A key nobody trusts.
+pub fn stranger() -> &'static limen_sign::testing::Signer {
+    static KEY: OnceLock<limen_sign::testing::Signer> = OnceLock::new();
+    KEY.get_or_init(|| limen_sign::testing::Signer::new("a stranger"))
+}
+
+/// The team's signature over the statement of the module in `dir`, as it
+/// is: its name and version from its manifest, and the digest of its files.
+pub fn team_signed(dir: &Path) -> Vec<u8> {
+    let manifest = limen_proto::Manifest::from_dir(dir).unwrap();
+    let statement = limen_registry::statement(
+        &manifest.module.name,
+        &manifest.module.version,
+        &limen_registry::digest_dir(dir).unwrap(),
+    );
+    team().sign(statement.as_bytes())
 }
 
 /// The lockfile as Limen 0.36.0 keeps it: its own types, copied from its

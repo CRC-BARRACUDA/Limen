@@ -102,9 +102,11 @@ pub(crate) fn both(source: Verdict, library: Verdict) -> Verdict {
 
 /// Whether what was resolved may be installed: each module's name, version and
 /// verdict (None: from a local path, not checked). A wrong signature refuses
-/// all of it, said plainly; modules not the team's hold it back unless
-/// `accept_unsigned` — as [`UnsignedModules`], for the caller to ask about.
-pub(crate) fn admit(modules: &[(String, String, Option<Verdict>)], accept_unsigned: bool) -> anyhow::Result<()> {
+/// all of it, said plainly; and so do modules the team did not sign — with
+/// no signature, or a stranger's — as [`UnsignedModules`]. There is no
+/// saying yes to those: what comes from the website is the team's, or is
+/// not installed.
+pub(crate) fn admit(modules: &[(String, String, Option<Verdict>)]) -> anyhow::Result<()> {
     let mut unsigned = Vec::new();
     for (name, version, verdict) in modules {
         match verdict {
@@ -121,7 +123,7 @@ pub(crate) fn admit(modules: &[(String, String, Option<Verdict>)], accept_unsign
             Some(Verdict::Valid(_)) | None => {}
         }
     }
-    if unsigned.is_empty() || accept_unsigned {
+    if unsigned.is_empty() {
         Ok(())
     } else {
         Err(UnsignedModules { modules: unsigned }.into())
@@ -174,8 +176,9 @@ pub struct UnsignedModule {
 }
 
 /// Why an install stopped short: these modules are not signed by the team.
-/// Nothing was installed. Installing them all the same is the user's to say —
-/// see [`crate::Registry::accept_unsigned`].
+/// Nothing of them was installed, and there is no way to agree to it: a
+/// module of one's own is not fetched from the website but added from its
+/// directory, or put into `modules/local/` ([`OWN_MODULE_HINT`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsignedModules {
     pub modules: Vec<UnsignedModule>,
@@ -184,9 +187,18 @@ pub struct UnsignedModules {
 impl std::fmt::Display for UnsignedModules {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<String> = self.modules.iter().map(|m| format!("{} {}", m.name, m.version)).collect();
-        write!(f, "not signed by the Limen team: {}", names.join(", "))
+        write!(
+            f,
+            "refused, not signed by the Limen team: {}. {OWN_MODULE_HINT}",
+            names.join(", ")
+        )
     }
 }
+
+/// What to do instead of installing an unsigned module from the website.
+pub const OWN_MODULE_HINT: &str = "Limen installs from the website only what the team signed. \
+     A module of your own is not installed from there: put it into modules/local/, or add it \
+     from its directory with `limen-cli add ./dir`";
 
 impl std::error::Error for UnsignedModules {}
 
@@ -238,26 +250,41 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_signature_refuses_and_a_missing_one_asks() {
+    fn a_wrong_signature_refuses_and_so_does_a_missing_one() {
         let m = |name: &str, v: Option<Verdict>| (name.to_string(), "1.0.0".to_string(), v);
         let good = test_keys().verify(&fixture("native-lib.bin"), Some(&fixture("native-lib.bin.sig")));
         let ok = vec![m("signed", Some(good.clone())), m("local", None)];
-        assert!(admit(&ok, false).is_ok(), "the team's, and a local one: nothing to ask");
+        assert!(admit(&ok).is_ok(), "the team's, and a local one");
 
         let mixed = vec![m("signed", Some(good.clone())), m("plain", Some(Verdict::Unsigned)), m("odd", Some(Verdict::UnknownSigner { key: "AB".into() }))];
-        let held = admit(&mixed, false).unwrap_err();
-        let unsigned = held.downcast_ref::<UnsignedModules>().expect("held back, to be asked about");
+        let held = admit(&mixed).unwrap_err();
+        let unsigned = held
+            .downcast_ref::<UnsignedModules>()
+            .expect("refused, as unsigned");
         assert_eq!(unsigned.modules.len(), 2);
         assert_eq!((unsigned.modules[0].name.as_str(), &unsigned.modules[0].unknown_key), ("plain", &None));
         assert_eq!(unsigned.modules[1].unknown_key.as_deref(), Some("AB"));
-        assert!(admit(&mixed, true).is_ok(), "the user said so");
+        // Said with what to do with a module of one's own.
+        let said = held.to_string();
+        assert!(
+            said.contains("refused") && said.contains("plain 1.0.0, odd 1.0.0"),
+            "{said}"
+        );
+        assert!(
+            said.contains("modules/local/") && said.contains("limen-cli add ./dir"),
+            "{said}"
+        );
 
         let tampered = vec![m("plain", Some(Verdict::Unsigned)), m("evil", Some(Verdict::Bad("does not match".into())))];
-        for accept in [false, true] {
-            let err = admit(&tampered, accept).unwrap_err();
-            assert!(err.downcast_ref::<UnsignedModules>().is_none(), "not a question: a refusal");
-            assert!(err.to_string().contains("evil") && err.to_string().contains("refused"), "{err}");
-        }
+        let err = admit(&tampered).unwrap_err();
+        assert!(
+            err.downcast_ref::<UnsignedModules>().is_none(),
+            "a wrong one is said as that"
+        );
+        assert!(
+            err.to_string().contains("evil") && err.to_string().contains("refused"),
+            "{err}"
+        );
     }
 
     #[test]

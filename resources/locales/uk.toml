@@ -188,14 +188,14 @@ remove_title = "Видалити модуль?"
 remove_yes = "Видалити"
 go = "Продовжити"
 cancel = "Скасувати"
-unsigned_title = "Не підписано командою Limen. Усе одно встановити?"
-unsigned_yes = "Усе одно встановити"
+unsigned_title = "Не встановлено: не підписано командою Limen"
+unsigned_close = "Закрити"
 taken_title = "{name} вже встановлено"
 taken_text = "Його встановлено з {installed}. Той, який ви просили, — з {wanted}. Спершу видаліть встановлений, потім встановіть інший."
 taken_yes = "Видалити встановлений"
 unsigned_none = "без підпису"
 unsigned_unknown = "підписано невідомим ключем ({key})"
-unsigned_hint = "Limen не може підтвердити, що вони справжні. Встановлюйте їх, лише якщо знаєте, звідки вони."
+unsigned_hint = "Limen встановлює з вебсайту лише те, що підписала команда Limen. Власний модуль звідти не встановлюється: покладіть його в modules/local/ або додайте з його теки командою `limen-cli add ./dir`."
 
 # A button that needs a module the user does not have: the window that offers
 # it. Shown by the host, about a module's function, so it names no function —

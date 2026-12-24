@@ -136,9 +136,9 @@ pub struct LimenApp {
     /// deletes the module's directory — including anything it had fetched into
     /// `tools/` — so it is not something to do on a stray click.
     pub(crate) pending_remove: Option<String>,
-    /// An install held back as not signed by the team, waiting for the user's
-    /// answer: what to send again, and what the dialog says of it.
-    pub(crate) pending_unsigned: Option<crate::worker::HeldInstall>,
+    /// An install refused as not signed by the team: the notice of it is
+    /// open, and what it says. Nothing is asked: it is closed, and that is all.
+    pub(crate) unsigned_notice: bool,
     pub(crate) unsigned_subject: Option<String>,
     /// A button pressed without the optional module it needs, held while the
     /// user is offered the install — and the copy of it that is drawn, kept
@@ -406,7 +406,7 @@ impl LimenApp {
             vault_revealed_at: None,
             pending_action: None,
             pending_remove: None,
-            pending_unsigned: None,
+            unsigned_notice: false,
             unsigned_subject: None,
             optional_offer: None,
             optional_showing: None,
@@ -1047,27 +1047,22 @@ impl LimenApp {
         }
     }
 
-    /// Draw the question about modules the team did not sign, and report what
-    /// to install once the user says to go on. Called every frame, as the
-    /// removal's is, so that it can fade out.
-    pub(crate) fn confirmed_unsigned(&mut self, ctx: &egui::Context) -> Option<crate::worker::HeldInstall> {
-        let answer = ui::confirm_dialog(
+    /// Draw the notice of modules that were refused as not signed by the
+    /// team. There is nothing to answer: it says which, and what to do with
+    /// a module of one's own. Called every frame, as the removal's question
+    /// is, so that it can fade out.
+    pub(crate) fn unsigned_frame(&mut self, ctx: &egui::Context) {
+        let closed = ui::notice_dialog(
             ctx,
             "unsigned_modules",
-            self.pending_unsigned.is_some(),
+            self.unsigned_notice,
             &i18n::t("confirm.unsigned_title"),
             self.unsigned_subject.as_deref(),
-            &i18n::t("confirm.unsigned_yes"),
-            &i18n::t("confirm.cancel"),
+            &i18n::t("confirm.unsigned_close"),
             self.content_rect,
         );
-        match answer {
-            Some(true) => self.pending_unsigned.take(),
-            Some(false) => {
-                self.pending_unsigned = None;
-                None
-            }
-            None => None,
+        if closed {
+            self.unsigned_notice = false;
         }
     }
 
@@ -1152,7 +1147,7 @@ impl LimenApp {
                     );
                     self.name_taken = Some(name);
                 }
-                Event::ModulesUnsigned { what, modules } => {
+                Event::ModulesUnsigned { modules } => {
                     // One line per module: which, where from, and what is
                     // wrong with it.
                     let lines: Vec<String> = modules
@@ -1169,9 +1164,16 @@ impl LimenApp {
                             }
                         })
                         .collect();
-                    self.push_log(format!("[modules] held back, not signed by the Limen team: {}", lines.join("; ")));
-                    self.unsigned_subject = Some(format!("{}\n\n{}", lines.join("\n"), i18n::t("confirm.unsigned_hint")));
-                    self.pending_unsigned = Some(what);
+                    self.push_log(format!(
+                        "[modules] refused, not signed by the Limen team: {}",
+                        lines.join("; ")
+                    ));
+                    self.unsigned_subject = Some(format!(
+                        "{}\n\n{}",
+                        lines.join("\n"),
+                        i18n::t("confirm.unsigned_hint")
+                    ));
+                    self.unsigned_notice = true;
                 }
                 Event::OptionalDone { restarted, error } => {
                     if let Some(e) = &error {

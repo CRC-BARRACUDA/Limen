@@ -152,7 +152,7 @@ fn a_module_whose_own_name_leads_elsewhere_is_not_installed() {
     let (_held, _web) = site();
     for name in ["..", ".", "a/b", "..\\\\x", ".hidden", "", "../beside"] {
         let at = Fenced::new();
-        let reg = Registry::new(&at.home).accept_unsigned(true);
+        let reg = Registry::new(&at.home);
         let before = at.all();
         let said = match reg.add(module(name, "1.0.0").to_str().unwrap()) {
             Err(e) => format!("{e:#}"),

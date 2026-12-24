@@ -32,9 +32,9 @@ fn with_the_website_off_an_installed_module_loads_and_runs() {
          m.run()\n",
     )
     .unwrap();
-    web.publish("off-counter", "", "1.0.0", &tree, None, &[]);
+    web.release("off-counter", "", "1.0.0", &tree);
     let home = tmp("offline-home");
-    let reg = Registry::new(&home).accept_unsigned(true);
+    let reg = Registry::new(&home).with_keys(support::team_keys());
     reg.add("off-counter").unwrap();
 
     // The website gone: nothing listens there, and this server is watched

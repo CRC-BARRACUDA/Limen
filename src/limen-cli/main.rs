@@ -77,8 +77,9 @@ enum Command {
     Add {
         /// e.g. `sysinfo`, `sysinfo@0.2.0`, `./path/to/module`, `file:/abs`.
         reference: String,
-        /// Install it even if it is not signed by the Limen team.
-        #[arg(long)]
+        /// Gone: a module that the Limen team did not sign is not installed
+        /// from the website. Kept so that a script that passes it is told.
+        #[arg(long, hide = true)]
         allow_unsigned: bool,
     },
     /// List installed modules from the lockfile.
@@ -89,8 +90,8 @@ enum Command {
     /// Re-fetch and reinstall installed modules (all, or one by name).
     Update {
         name: Option<String>,
-        /// Update even to a version that is not signed by the Limen team.
-        #[arg(long)]
+        /// Gone: see `add`.
+        #[arg(long, hide = true)]
         allow_unsigned: bool,
     },
     /// Uninstall a module, by its name or — when there are several of one
@@ -187,8 +188,9 @@ fn main() -> Result<()> {
             engine.shutdown();
         }
         Command::Add { reference, allow_unsigned } => {
+            no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
-            let reg = Registry::new(paths::home()).accept_unsigned(*allow_unsigned);
+            let reg = Registry::new(paths::home());
             let report = reg.add(reference).map_err(explain_unsigned).context("installing module")?;
             println!(
                 "installed {} module(s) into {}",
@@ -275,8 +277,9 @@ fn main() -> Result<()> {
             }
         }
         Command::Update { name, allow_unsigned } => {
+            no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
-            let reg = Registry::new(paths::home()).accept_unsigned(*allow_unsigned);
+            let reg = Registry::new(paths::home());
             let report = reg.update(name.as_deref()).map_err(explain_unsigned)?;
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {
@@ -491,19 +494,31 @@ fn run_demo(dirs: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// An install held back as not signed by the team: say which modules, and how
-/// to install them all the same.
+/// `--allow-unsigned` is no longer a way to install: said before anything
+/// is asked or changed, so that a script that passes it stops here.
+fn no_allow_unsigned(given: bool) -> Result<()> {
+    if given {
+        bail!(
+            "--allow-unsigned is no longer supported, and nothing was done. {}",
+            limen_registry::OWN_MODULE_HINT
+        );
+    }
+    Ok(())
+}
+
+/// An install refused as not signed by the team: say which modules, and
+/// what to do with a module of one's own.
 fn explain_unsigned(e: anyhow::Error) -> anyhow::Error {
     let Some(held) = e.downcast_ref::<limen_registry::UnsignedModules>() else {
         return e;
     };
-    let mut lines = vec!["nothing was installed: not signed by the Limen team —".to_string()];
+    let mut lines = vec!["refused: not signed by the Limen team —".to_string()];
     for m in &held.modules {
         lines.push(match &m.unknown_key {
             Some(key) => format!("  {} {} from {} (signed by an unknown key, {key})", m.name, m.version, m.repo),
             None => format!("  {} {} from {} (no signature)", m.name, m.version, m.repo),
         });
     }
-    lines.push("Limen cannot tell that these are genuine. To install them anyway, add --allow-unsigned.".to_string());
+    lines.push(format!("{}.", limen_registry::OWN_MODULE_HINT));
     anyhow::anyhow!(lines.join("\n"))
 }

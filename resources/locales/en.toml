@@ -196,14 +196,14 @@ remove_yes = "Remove"
 # host does not know.
 go = "Continue"
 cancel = "Cancel"
-unsigned_title = "Not signed by the Limen team. Install anyway?"
-unsigned_yes = "Install anyway"
+unsigned_title = "Not installed: not signed by the Limen team"
+unsigned_close = "Close"
 taken_title = "{name} is already installed"
 taken_text = "It was installed from {installed}. The one you asked for is from {wanted}. Remove the installed one first, then install the other."
 taken_yes = "Remove the installed one"
 unsigned_none = "no signature"
 unsigned_unknown = "signed by an unknown key ({key})"
-unsigned_hint = "Limen cannot tell that these are genuine. Install them only if you know where they came from."
+unsigned_hint = "Limen installs from the website only what the Limen team signed. A module of your own is not installed from there: put it into modules/local/, or add it from its folder with `limen-cli add ./dir`."
 
 # A button that needs a module the user does not have: the window that offers
 # it. Shown by the host, about a module's function, so it names no function —

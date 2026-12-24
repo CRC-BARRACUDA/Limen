@@ -91,7 +91,6 @@ fn a_website_that_is_away_is_said_so_with_the_list_it_gave_last() {
     );
     worker.send(Command::AddModule {
         name: "alpha".into(),
-        accept_unsigned: false,
     });
     let (name, update, why) = wait(&worker, |e| match e {
         Event::WebsiteDown { name, update, why } => Some((name, update, why)),

@@ -230,27 +230,82 @@ fn what_the_website_gives_is_checked_here_and_not_taken_on_its_word() {
     }
     std::fs::write(changed.join("main.py"), "import os  # not what was signed\n").unwrap();
     web.publish("signed-demo", slug, "1.2.3", &changed, Some(&signature()), &[]);
-    for accept in [false, true] {
-        let reg = registry().accept_unsigned(accept);
-        let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
-        assert!(err.contains("refused"), "{err}");
-        assert!(reg.list().unwrap().is_empty(), "a wrong signature is not a question");
-    }
-
-    // No signature: held back, to be asked about — not installed on its own.
-    web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), None, &[]);
     let reg = registry();
-    let held = reg.add("signed-demo").unwrap_err();
-    assert!(held.downcast_ref::<UnsignedModules>().is_some(), "{held:#}");
+    let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
+    assert!(err.contains("does not match"), "{err}");
     assert!(reg.list().unwrap().is_empty());
 
+    // No signature: refused, and nothing of it is kept. There is no saying
+    // yes to it; what is said is where a module of one's own goes.
+    web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), None, &[]);
+    let reg = registry();
+    let refused = reg.add("signed-demo").unwrap_err();
+    let unsigned = refused
+        .downcast_ref::<UnsignedModules>()
+        .expect("as unsigned");
+    assert_eq!(unsigned.modules[0].unknown_key, None);
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains("refused, not signed by the Limen team: signed-demo 1.2.3")
+            && said.contains("modules/local/")
+            && said.contains("limen-cli add ./dir"),
+        "{said}"
+    );
+    assert!(reg.list().unwrap().is_empty());
+    assert!(!reg.modules_dir().join("barracuda").exists());
+    assert!(!reg.modules_dir().parent().unwrap().join(".tmp").exists());
+
     // A signature by a key that is not one of the trusted ones: the same.
-    // (To Limen's own keys, the test key is a stranger.)
+    let by_a_stranger = support::stranger().sign(
+        statement(
+            "signed-demo",
+            "1.2.3",
+            &digest_dir(&fixture("signed-module")).unwrap(),
+        )
+        .as_bytes(),
+    );
+    web.publish(
+        "signed-demo",
+        slug,
+        "1.2.3",
+        &fixture("signed-module"),
+        Some(&by_a_stranger),
+        &[],
+    );
+    let reg = registry();
+    let refused = reg.add("signed-demo").unwrap_err();
+    let unsigned = refused
+        .downcast_ref::<UnsignedModules>()
+        .expect("as unsigned");
+    assert_eq!(
+        unsigned.modules[0].unknown_key.as_deref(),
+        Some(support::stranger().fingerprint)
+    );
+    assert!(reg.list().unwrap().is_empty());
+
+    // And an unsigned version of a module that is installed, signed: the
+    // update is refused, and the signed one stays and runs.
     web.publish("signed-demo", slug, "1.2.3", &fixture("signed-module"), Some(&signature()), &[]);
-    let reg = Registry::new(tmp("home"));
-    let held = reg.add("signed-demo").unwrap_err();
-    let unsigned = held.downcast_ref::<UnsignedModules>().expect("held back");
-    assert!(unsigned.modules[0].unknown_key.is_some());
+    let reg = registry();
+    reg.add("signed-demo").unwrap();
+    let newer = tmp("newer");
+    copy(&fixture("signed-module"), &newer);
+    let manifest = std::fs::read_to_string(newer.join("limen.toml")).unwrap();
+    std::fs::write(newer.join("limen.toml"), manifest.replace("1.2.3", "1.3.0")).unwrap();
+    web.catalogue(&[("signed-demo", slug, "1.3.0")]);
+    web.publish("signed-demo", slug, "1.3.0", &newer, None, &[]);
+    let refused = reg.update(None).unwrap_err();
+    assert!(
+        refused.downcast_ref::<UnsignedModules>().is_some(),
+        "{refused:#}"
+    );
+    let still = reg.list().unwrap();
+    assert_eq!(
+        (still[0].version(), still[0].signed_by()),
+        ("1.2.3", "test team")
+    );
+    assert_eq!(reg.verify().unwrap()[0].status, VerifyStatus::Ok);
+    web.catalogue(&[("signed-demo", slug, "1.2.3")]);
 
     // A good signature, of another version: replayed onto 1.2.4.
     let replayed = tmp("replayed");
@@ -259,7 +314,7 @@ fn what_the_website_gives_is_checked_here_and_not_taken_on_its_word() {
     std::fs::write(replayed.join("limen.toml"), manifest.replace("1.2.3", "1.2.4")).unwrap();
     web.catalogue(&[("signed-demo", slug, "1.2.4")]);
     web.publish("signed-demo", slug, "1.2.4", &replayed, Some(&signature()), &[]);
-    let reg = registry().accept_unsigned(true);
+    let reg = registry();
     assert!(format!("{:#}", reg.add("signed-demo").unwrap_err()).contains("refused"));
 
     // The module asked for, answered with another one's files.
@@ -286,8 +341,8 @@ fn an_update_asks_the_website_and_never_goes_down() {
     let (_held, web) = site();
     let slug = "someone/limen-web-mover";
     web.catalogue(&[("mover", slug, "0.1.0")]);
-    web.publish("mover", slug, "0.1.0", &module("mover", "0.1.0"), None, &[]);
-    let reg = registry().accept_unsigned(true);
+    web.release("mover", slug, "0.1.0", &module("mover", "0.1.0"));
+    let reg = registry();
     assert_eq!(reg.add("mover").unwrap().installed[0].version(), "0.1.0");
 
     // Nothing newer in the catalogue: one question, nothing downloaded.
@@ -297,7 +352,7 @@ fn an_update_asks_the_website_and_never_goes_down() {
 
     // Newer: taken, from the website.
     web.catalogue(&[("mover", slug, "0.2.0")]);
-    web.publish("mover", slug, "0.2.0", &module("mover", "0.2.0"), None, &[]);
+    web.release("mover", slug, "0.2.0", &module("mover", "0.2.0"));
     let report = reg.update(Some("mover")).unwrap();
     assert_eq!(report.installed[0].version(), "0.2.0");
     assert_eq!(report.notes, ["mover: release 0.2.0, from the website"]);
@@ -333,15 +388,13 @@ fn an_update_asks_the_website_and_never_goes_down() {
 fn a_repository_is_refused_and_the_name_is_suggested() {
     let (_held, web) = site();
     web.catalogue(&[("other", "CRC-BARRACUDA/limen-other", "1.0.0")]);
-    web.publish(
+    web.release(
         "other",
         "CRC-BARRACUDA/limen-other",
         "1.0.0",
         &module("other", "1.0.0"),
-        None,
-        &[],
     );
-    let reg = registry().accept_unsigned(true);
+    let reg = registry();
     // `a/b` is an owner and a name on the website, never a repository on
     // GitHub: a module of another publisher, which this Limen does not
     // install. Said as that — not as "not found" — and nobody is asked.
@@ -445,12 +498,21 @@ fn a_native_modules_library_comes_from_the_website_and_is_checked() {
     let signed = std::fs::read(fixture("native-lib.bin.sig")).unwrap();
     let filename = format!("nat-{}-{}{}", std::env::consts::OS, std::env::consts::ARCH, std::env::consts::DLL_SUFFIX);
     web.catalogue(&[("nat", slug, "1.0.0")]);
-    web.publish("nat", slug, "1.0.0", &dir, None, &[(&filename, library.clone(), Some(signed.clone()))]);
+    let source = support::team_signed(&dir);
+    web.publish(
+        "nat",
+        slug,
+        "1.0.0",
+        &dir,
+        Some(&source),
+        &[(&filename, library.clone(), Some(signed.clone()))],
+    );
 
-    // The source has no signature here, so it is asked about; said yes, the
-    // library is in place under the name the host looks for.
-    let reg = registry().accept_unsigned(true);
-    reg.add("nat").unwrap();
+    // The sources and the library are each the team's: the library is in
+    // place under the name the host looks for, and the module is signed.
+    let reg = registry();
+    let report = reg.add("nat").unwrap();
+    assert_eq!(report.installed[0].signed_by(), "test team");
     let placed = reg.modules_dir().join("barracuda/nat/1.0.0").join(format!(
         "{}nat{}",
         std::env::consts::DLL_PREFIX,
@@ -467,11 +529,39 @@ fn a_native_modules_library_comes_from_the_website_and_is_checked() {
     // whole module, whatever the user said.
     let mut other = library.clone();
     other[0] ^= 1;
-    web.publish("nat", slug, "1.0.0", &dir, None, &[(&filename, other, Some(signed))]);
-    let reg = registry().accept_unsigned(true);
+    web.publish(
+        "nat",
+        slug,
+        "1.0.0",
+        &dir,
+        Some(&source),
+        &[(&filename, other, Some(signed))],
+    );
+    let reg = registry();
     let err = format!("{:#}", reg.add("nat").unwrap_err());
-    assert!(err.contains("refused"), "{err}");
+    assert!(err.contains("does not match"), "{err}");
     assert!(reg.list().unwrap().is_empty());
+
+    // Signed sources with a library nobody signed, or a stranger did, are
+    // not the team's module: refused, and nothing of it is kept.
+    for by in [None, Some(support::stranger().sign(&library))] {
+        web.publish(
+            "nat",
+            slug,
+            "1.0.0",
+            &dir,
+            Some(&source),
+            &[(&filename, library.clone(), by)],
+        );
+        let reg = registry();
+        let refused = reg.add("nat").unwrap_err();
+        assert!(
+            refused.downcast_ref::<UnsignedModules>().is_some(),
+            "{refused:#}"
+        );
+        assert!(reg.list().unwrap().is_empty());
+        assert!(!reg.modules_dir().join("barracuda").exists());
+    }
 }
 
 #[test]
@@ -595,8 +685,8 @@ fn a_version_the_website_listed_and_then_cannot_give_is_not_installed() {
     let (_held, web) = site();
     let slug = "someone/limen-web-lag";
     web.catalogue(&[("lag", slug, "0.1.0")]);
-    web.publish("lag", slug, "0.1.0", &module("lag", "0.1.0"), None, &[]);
-    let reg = registry().accept_unsigned(true);
+    web.release("lag", slug, "0.1.0", &module("lag", "0.1.0"));
+    let reg = registry();
     reg.add("lag").unwrap();
 
     // 0.2.0 is listed, then the website stops answering: the update is an
@@ -824,8 +914,8 @@ fn a_catalogue_module_is_told_by_its_name_not_by_a_repository_of_that_name() {
 fn a_module_with_no_repository_installs_updates_and_goes() {
     let (_held, web) = site();
     web.catalogue(&[("norepo", "", "1.0.0")]);
-    web.publish("norepo", "", "1.0.0", &module("norepo", "1.0.0"), None, &[]);
-    let reg = registry().accept_unsigned(true);
+    web.release("norepo", "", "1.0.0", &module("norepo", "1.0.0"));
+    let reg = registry();
     let report = reg.add_by_name("norepo", None).unwrap();
     let entry = &report.installed[0];
     assert_eq!(
@@ -852,7 +942,7 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
 
     // The background check finds its update by the name alone.
     web.catalogue(&[("norepo", "", "1.1.0")]);
-    web.publish("norepo", "", "1.1.0", &module("norepo", "1.1.0"), None, &[]);
+    web.release("norepo", "", "1.1.0", &module("norepo", "1.1.0"));
     let mine = vec![("norepo".to_string(), String::new(), "1.0.0".to_string())];
     assert_eq!(
         available_updates(&mine)
@@ -905,15 +995,15 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
 fn a_broken_download_leaves_what_was_installed() {
     let (_held, web) = site();
     web.catalogue(&[("frail", "", "1.0.0")]);
-    web.publish("frail", "", "1.0.0", &module("frail", "1.0.0"), None, &[]);
-    let reg = registry().accept_unsigned(true);
+    web.release("frail", "", "1.0.0", &module("frail", "1.0.0"));
+    let reg = registry();
     reg.add_by_name("frail", None).unwrap();
     let before = digest_dir(&reg.modules_dir().join("barracuda/frail/1.0.0")).unwrap();
     let lock = std::fs::read(reg.lock_path()).unwrap();
 
     // 2.0.0 is listed; its archive is not what its checksum says.
     web.catalogue(&[("frail", "", "2.0.0")]);
-    web.publish("frail", "", "2.0.0", &module("frail", "2.0.0"), None, &[]);
+    web.release("frail", "", "2.0.0", &module("frail", "2.0.0"));
     web.put(
         &format!("{P}/modules/barracuda/frail/versions/2.0.0/source"),
         200,
@@ -949,19 +1039,17 @@ fn a_broken_download_leaves_what_was_installed() {
 fn a_fork_under_a_team_modules_name_is_not_replaced_by_the_teams() {
     let (_held, web) = site();
     let fork = "someone/limen-forked";
-    let reg = registry().accept_unsigned(true);
+    let reg = registry();
     installed_from_repository(&reg, fork, &module("forked", "1.0.0"), "");
     let files = digest_dir(&reg.modules_dir().join("github/forked/1.0.0")).unwrap();
 
     // The website lists `forked` as the team's, newer.
     web.catalogue(&[("forked", "CRC-BARRACUDA/limen-forked", "9.0.0")]);
-    web.publish(
+    web.release(
         "forked",
         "CRC-BARRACUDA/limen-forked",
         "9.0.0",
         &module("forked", "9.0.0"),
-        None,
-        &[],
     );
     let listed = limen_registry::website::team_modules(limen_registry::website::Wait::Yes).unwrap();
     assert!(
@@ -1025,8 +1113,8 @@ fn a_fork_under_a_team_modules_name_is_not_replaced_by_the_teams() {
 fn a_local_copy_stands_beside_the_installed_module_and_runs() {
     let (_held, web) = site();
     web.catalogue(&[("swap", "", "2.0.0")]);
-    web.publish("swap", "", "2.0.0", &module("swap", "2.0.0"), None, &[]);
-    let reg = registry().accept_unsigned(true);
+    web.release("swap", "", "2.0.0", &module("swap", "2.0.0"));
+    let reg = registry();
     let local = module("swap", "0.9.0");
     let mine = reg.modules_dir().join("local/swap");
     let teams = reg.modules_dir().join("barracuda/swap/2.0.0");
@@ -1168,8 +1256,8 @@ fn a_version_that_cannot_be_a_directory_is_not_installed() {
     // The website takes semantic versions only; this is what Limen does if
     // it is ever given another.
     let version = format!("1.0.0-{}", "a".repeat(100));
-    web.publish("odd", "", &version, &module("odd", &version), None, &[]);
-    let reg = registry().accept_unsigned(true);
+    web.release("odd", "", &version, &module("odd", &version));
+    let reg = registry();
     let err = format!("{:#}", reg.add_by_name("odd", None).unwrap_err());
     assert!(
         err.contains("cannot be a directory's name") && err.contains(&version),
@@ -1189,8 +1277,8 @@ fn a_version_that_cannot_be_a_directory_is_not_installed() {
 fn an_update_takes_away_what_an_older_limen_left_in_its_place() {
     let (_held, web) = site();
     web.catalogue(&[("stale", "", "1.1.0")]);
-    web.publish("stale", "", "1.1.0", &module("stale", "1.1.0"), None, &[]);
-    let reg = registry().accept_unsigned(true);
+    web.release("stale", "", "1.1.0", &module("stale", "1.1.0"));
+    let reg = registry();
     let home = reg.modules_dir().parent().unwrap().to_path_buf();
     let flat = reg.modules_dir().join("stale");
     copy(&module("stale", "1.0 beta"), &flat);
@@ -1251,7 +1339,7 @@ fn a_module_for_a_newer_limen_is_not_installed_or_offered() {
     let (_held, web) = site();
     limen_proto::set_limen_version(Some("1.0.0"));
     let at = format!("{P}/modules/barracuda/needy/versions");
-    let reg = registry().accept_unsigned(true);
+    let reg = registry();
     let placed = |version: &str| {
         reg.modules_dir()
             .join("barracuda/needy")
@@ -1262,26 +1350,22 @@ fn a_module_for_a_newer_limen_is_not_installed_or_offered() {
 
     // 1.0.0 asks for this Limen, by name: installed.
     web.catalogue_for(&[("needy", "", "1.0.0", Some(">=1.0.0"))]);
-    web.publish(
+    web.release(
         "needy",
         "",
         "1.0.0",
         &module_for("needy", "1.0.0", ">=1.0.0"),
-        None,
-        &[],
     );
     reg.add_by_name("needy", None).unwrap();
     assert!(placed("1.0.0"));
 
     // 2.0.0 asks for a newer one.
     web.catalogue_for(&[("needy", "", "2.0.0", Some(">=1.2.0"))]);
-    web.publish(
+    web.release(
         "needy",
         "",
         "2.0.0",
         &module_for("needy", "2.0.0", ">=1.2.0"),
-        None,
-        &[],
     );
     let needs = "needy 2.0.0 needs Limen >=1.2.0; this is Limen 1.0.0";
     // Not offered as an update, by the check in the background…
@@ -1320,7 +1404,7 @@ fn a_module_for_a_newer_limen_is_not_installed_or_offered() {
     // downloaded is not installed.
     let silent = |version: &str| {
         let dir = module_for("needy", version, ">=1.2.0");
-        web.publish("needy", "", version, &module("needy", version), None, &[]);
+        web.release("needy", "", version, &module("needy", version));
         // The document of a module that asks for nothing, the files of one
         // that does: only the files and their checksum are swapped in.
         let source = support::archive(&format!("needy-{version}"), &dir);
@@ -1366,13 +1450,11 @@ fn a_module_for_a_newer_limen_is_not_installed_or_offered() {
     // A pre-release of the Limen it needs is that Limen.
     limen_proto::set_limen_version(Some("1.2.0-rc.1"));
     web.catalogue_for(&[("needy", "", "2.0.0", Some(">=1.2.0"))]);
-    web.publish(
+    web.release(
         "needy",
         "",
         "2.0.0",
         &module_for("needy", "2.0.0", ">=1.2.0"),
-        None,
-        &[],
     );
     assert_eq!(available_updates(&mine).unwrap()["needy"], "2.0.0");
     assert!(list_modules(Wait::Yes).unwrap()[0].needs_limen.is_none());
@@ -1525,23 +1607,21 @@ fn an_archive_with_files_the_signature_leaves_out_is_refused() {
         web.publish("signed-demo", slug, "1.2.3", &dir, Some(&signature()), &[]);
 
         // Refused whatever the user said about unsigned modules.
-        for accept in [false, true] {
-            let reg = registry().accept_unsigned(accept);
-            let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
-            assert!(
-                err.contains(&format!("holds {held}, which a signature does not cover")),
-                "{extra}: {err}"
-            );
-            assert!(reg.list().unwrap().is_empty(), "{extra}");
-            assert!(
-                !reg.modules_dir().join("barracuda").exists(),
-                "{extra}: nothing of it is where modules are"
-            );
-            let left: Vec<_> = std::fs::read_dir(reg.modules_dir().parent().unwrap().join(".tmp"))
-                .map(|d| d.flatten().map(|e| e.file_name()).collect())
-                .unwrap_or_default();
-            assert!(left.is_empty(), "{extra}: left behind {left:?}");
-        }
+        let reg = registry();
+        let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
+        assert!(
+            err.contains(&format!("holds {held}, which a signature does not cover")),
+            "{extra}: {err}"
+        );
+        assert!(reg.list().unwrap().is_empty(), "{extra}");
+        assert!(
+            !reg.modules_dir().join("barracuda").exists(),
+            "{extra}: nothing of it is where modules are"
+        );
+        assert!(
+            !reg.modules_dir().parent().unwrap().join(".tmp").exists(),
+            "{extra}: something was left behind"
+        );
     }
 
     // The honest archive, to be sure the refusals above were for the file.
@@ -1583,9 +1663,9 @@ fn a_native_modules_library_never_comes_in_the_archive() {
         let dir = tmp("native");
         std::fs::write(dir.join("limen.toml"), manifest).unwrap();
         std::fs::write(dir.join(library), b"not the team's library").unwrap();
-        web.publish("nat", slug, "1.0.0", &dir, None, &[]);
+        web.release("nat", slug, "1.0.0", &dir);
 
-        let reg = registry().accept_unsigned(true);
+        let reg = registry();
         let err = format!("{:#}", reg.add("nat").unwrap_err());
         assert!(
             err.contains(&format!("its archive holds a library ({library})")),
@@ -1598,8 +1678,8 @@ fn a_native_modules_library_never_comes_in_the_archive() {
     // Without one it installs as before, as source.
     let dir = tmp("native");
     std::fs::write(dir.join("limen.toml"), manifest).unwrap();
-    web.publish("nat", slug, "1.0.0", &dir, None, &[]);
-    let reg = registry().accept_unsigned(true);
+    web.release("nat", slug, "1.0.0", &dir);
+    let reg = registry();
     reg.add("nat").unwrap();
     assert!(
         reg.modules_dir()

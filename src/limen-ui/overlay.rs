@@ -393,6 +393,52 @@ pub fn confirm_dialog(
     open.then_some(answer).flatten()
 }
 
+/// Something the user is told and has nothing to decide about: a title, the
+/// `subject` it is about in its own frame, and one button that closes it.
+/// `true` once the user closed it. Timed and drawn as [`confirm_dialog`] is.
+pub fn notice_dialog(
+    ctx: &egui::Context,
+    which: &str,
+    open: bool,
+    title: &str,
+    subject: Option<&str>,
+    close_label: &str,
+    bounds: Option<egui::Rect>,
+) -> bool {
+    let mut closed = false;
+    let opts = OverlayOpts {
+        width: 460.0,
+        bounds,
+        ..Default::default()
+    };
+    overlay(
+        ctx,
+        egui::Id::new("limen_notice").with(which),
+        open,
+        &opts,
+        |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(title).size(17.0).strong());
+                if let Some(s) = subject {
+                    ui.add_space(14.0);
+                    egui::Frame::none()
+                        .fill(color::BG_WIDGET)
+                        .stroke(egui::Stroke::new(1.0_f32, color::BORDER))
+                        .inner_margin(egui::Margin::symmetric(16.0, 9.0))
+                        .show(ui, |ui| {
+                            ui.label(s);
+                        });
+                }
+                ui.add_space(18.0);
+                if primary_button(ui, close_label, egui::vec2(150.0, 0.0)).clicked() {
+                    closed = true;
+                }
+            });
+        },
+    );
+    open && closed
+}
+
 /// The host's consent dialog: the same pop-up window as everything else, with
 /// the permission question inside it.
 ///

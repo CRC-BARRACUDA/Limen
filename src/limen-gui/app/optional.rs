@@ -152,7 +152,7 @@ impl LimenApp {
     }
 
     /// Send the install of the open offer.
-    pub(crate) fn optional_install(&mut self, accept_unsigned: bool) {
+    pub(crate) fn optional_install(&mut self) {
         let Some(offer) = self.optional_offer.as_mut() else {
             return;
         };
@@ -162,7 +162,6 @@ impl LimenApp {
         self.worker.send(Command::AddOptional {
             owner_dir: offer.owner_dir.clone(),
             deps: offer.items.iter().map(|i| (i.name.clone(), i.dep.clone())).collect(),
-            accept_unsigned,
         });
     }
 
@@ -181,12 +180,6 @@ impl LimenApp {
         }
         let offer = self.optional_offer.as_mut()?;
         if offer.stage != OfferStage::Installing {
-            return None;
-        }
-        // Held back as unsigned: the user is being asked, and the answer
-        // sends it again.
-        if self.pending_unsigned == Some(crate::worker::HeldInstall::Optional) {
-            offer.stage = OfferStage::Asking;
             return None;
         }
         if let Some(e) = error {
@@ -227,9 +220,7 @@ impl LimenApp {
 
     /// Draw the window. Called every frame, so that it can animate shut.
     pub(crate) fn optional_frame(&mut self, ctx: &egui::Context) {
-        // Out of the way while the unsigned question is being asked over it.
-        let open = self.optional_offer.is_some()
-            && self.pending_unsigned != Some(crate::worker::HeldInstall::Optional);
+        let open = self.optional_offer.is_some();
         if self.optional_offer.is_some() {
             self.optional_showing = self.optional_offer.clone();
         }
@@ -248,7 +239,7 @@ impl LimenApp {
             return;
         }
         if install {
-            self.optional_install(false);
+            self.optional_install();
         } else if close || out.back || out.close {
             // Closing while it installs lets the install finish and drops
             // the rest: a function nobody is waiting for is not run.

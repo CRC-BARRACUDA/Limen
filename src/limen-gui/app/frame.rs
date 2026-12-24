@@ -1203,32 +1203,14 @@ impl eframe::App for LimenApp {
         if let Some(name) = delete_category {
             self.delete_category(&name);
         }
-        // "Install anyway", to modules the team did not sign: the same install
-        // or update again, this time accepted.
-        let mut accept_unsigned = false;
-        let (mut add_module, mut update_module) = (add_module, update_module);
-        match self.confirmed_unsigned(ctx) {
-            Some(crate::worker::HeldInstall::Add { name }) => {
-                add_module = Some(name);
-                accept_unsigned = true;
-            }
-            Some(crate::worker::HeldInstall::Update(name)) => {
-                update_module = Some(name);
-                accept_unsigned = true;
-            }
-            // The offer is still open behind the question: send it again.
-            Some(crate::worker::HeldInstall::Optional) => self.optional_install(true),
-            None => {}
-        }
+        // Modules the team did not sign were refused: said, not asked.
+        self.unsigned_frame(ctx);
         if let Some(name) = add_module {
             // A module is its name: installed by it, from the website.
             self.busy = true;
             self.installing = Some(name.clone());
             self.status = format!("installing {name}…");
-            self.worker.send(Command::AddModule {
-                name,
-                accept_unsigned,
-            });
+            self.worker.send(Command::AddModule { name });
         }
         if let Some(name) = update_module {
             // Close its tab first — its loaded UI is about to be replaced.
@@ -1242,7 +1224,7 @@ impl eframe::App for LimenApp {
             self.busy = true;
             self.installing = Some(name.clone());
             self.status = format!("updating {name}…");
-            self.worker.send(Command::UpdateModule { name, accept_unsigned });
+            self.worker.send(Command::UpdateModule { name });
         }
         if retry_list {
             // Ask the website again. What is on the screen stays until it

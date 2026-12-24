@@ -10,3 +10,9 @@ path = "lib.rs"
 
 [dependencies]
 pgp = { workspace = true }
+rand = { version = "0.8", optional = true }
+
+[features]
+# A throwaway key made in memory, to sign with in tests. Never in a build
+# of Limen: only tests ask for it.
+testing = ["dep:rand"]

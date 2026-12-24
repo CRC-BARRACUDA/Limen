@@ -12,7 +12,6 @@ const P: &str = "/site/api/v1";
 fn registry() -> Registry {
     Registry::new(tmp("home"))
         .with_keys(test_keys())
-        .accept_unsigned(true)
 }
 
 /// A module's tree whose manifest goes on with `more`.
@@ -34,7 +33,7 @@ fn published(web: &Fake, name: &str, versions: &[(&str, &str, Option<&str>)]) {
         // `limen` belongs to `[module]`, which is where the tree's manifest
         // ends: what follows it is the rest.
         let dir = module_with(name, version, &more);
-        web.publish(name, "", version, &dir, None, &[]);
+        web.release(name, "", version, &dir);
     }
     let listed: Vec<_> = versions.iter().map(|(v, _, limen)| (*v, *limen)).collect();
     web.offers(name, &listed);
