@@ -163,6 +163,7 @@ fn main() -> Result<()> {
         Command::Modules => {
             let engine = Engine::load(&dirs)?;
             print_modules(&engine);
+            print_not_loaded(&engine);
         }
         Command::Describe { capability } => {
             let mut engine = Engine::load(&dirs)?;
@@ -170,7 +171,9 @@ fn main() -> Result<()> {
             // was not approved.
             consent_gate(&engine, cli.allow_untrusted)?;
             engine.start()?;
-            let out = engine.describe(capability)?;
+            let out = engine
+                .describe(capability)
+                .map_err(|e| with_not_loaded(e, &engine))?;
             println!("{}", serde_json::to_string_pretty(&out)?);
             engine.shutdown();
         }
@@ -189,7 +192,9 @@ fn main() -> Result<()> {
             let mut engine = Engine::load(&dirs)?;
             consent_gate(&engine, cli.allow_untrusted)?;
             engine.start()?;
-            let out = engine.run(capability, method, params)?;
+            let out = engine
+                .run(capability, method, params)
+                .map_err(|e| with_not_loaded(e, &engine))?;
             println!("{}", serde_json::to_string_pretty(&out)?);
             engine.shutdown();
         }
@@ -376,6 +381,7 @@ fn main() -> Result<()> {
                 };
                 println!("{:<14} {:<10} {perms}", spec.name, status);
             }
+            print_not_loaded(&engine);
         }
         Command::Trust { name } => {
             let engine = Engine::load(&dirs)?;
@@ -383,7 +389,13 @@ fn main() -> Result<()> {
                 .modules()
                 .iter()
                 .find(|m| &m.name == name)
-                .ok_or_else(|| anyhow!("module {name} not found in the search paths"))?;
+                .ok_or_else(|| match engine.failed_modules().get(name) {
+                    Some(why) => anyhow!(
+                        "module {name} is here and cannot be loaded: {}",
+                        one_line(why)
+                    ),
+                    None => anyhow!("module {name} not found in the search paths"),
+                })?;
             let digest = digest_dir(&spec.cwd)?;
             let mut trust = TrustStore::load(&paths::home())?;
             trust.approve_version(name, &spec.version, &digest);
@@ -495,6 +507,53 @@ fn print_modules(engine: &Engine) {
             println!("{:<14} {:<9}   requires {cap} {req}", "", "");
         }
     }
+}
+
+/// The modules that are here and are not loaded — a manifest that cannot be
+/// read, a capability nobody provides, a circle of them, one that did not
+/// start — each with why, by name.
+fn not_loaded(engine: &Engine) -> Vec<(String, String)> {
+    let mut failed: Vec<_> = engine
+        .failed_modules()
+        .iter()
+        .map(|(name, why)| (name.clone(), one_line(why)))
+        .collect();
+    failed.sort();
+    failed
+}
+
+/// A reason on one line.
+fn one_line(why: &str) -> String {
+    why.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Under a listing of the modules: the ones that are not loaded, and why.
+/// Nothing when all of them are.
+fn print_not_loaded(engine: &Engine) {
+    let failed = not_loaded(engine);
+    if failed.is_empty() {
+        return;
+    }
+    println!();
+    println!("not loaded ({}):", failed.len());
+    for (name, why) in failed {
+        println!("  {name}: {why}");
+    }
+}
+
+/// An error of a run, with the modules that are not loaded said after it:
+/// "no provider for capability x" is otherwise all that is said of a module
+/// `x` that is here and broken.
+fn with_not_loaded(e: anyhow::Error, engine: &Engine) -> anyhow::Error {
+    let failed = not_loaded(engine);
+    if failed.is_empty() {
+        return e;
+    }
+    let mut said = format!("{e:#}\nnot loaded ({}):", failed.len());
+    for (name, why) in failed {
+        said.push_str(&format!("\n  {name}: {why}"));
+    }
+    anyhow!(said)
 }
 
 fn run_demo(dirs: &[PathBuf]) -> Result<()> {
