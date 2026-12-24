@@ -501,3 +501,28 @@ fn a_file_of_format_2_is_read_and_its_modules_are_still_to_be_moved() {
             .unmigrated
     );
 }
+
+/// Limen's folder that cannot be written to is said to be that, with the
+/// system's reason — not that a file in it is not there.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_written_to_is_said_to_be_that() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = support::tmp("read-only");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // An administrator writes anywhere: nothing to see then.
+    if std::fs::write(home.join("probe"), "").is_ok() {
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let err = match limen_registry::hold(&home) {
+        Ok(_) => panic!("held in a folder that cannot be written to"),
+        Err(e) => format!("{e:#}"),
+    };
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        err.contains("cannot be written to") && err.contains("ermission denied"),
+        "{err}"
+    );
+    assert!(!err.contains("No such file"), "{err}");
+}

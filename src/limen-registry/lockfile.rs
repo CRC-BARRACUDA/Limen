@@ -512,8 +512,16 @@ pub fn hold(home: &Path) -> Result<Held> {
         .open(&path)
         // Somebody else's file — an administrator's Limen made it — can
         // still be locked: nothing is ever written to it.
-        .or_else(|_| std::fs::File::open(&path))
-        .with_context(|| format!("opening {}", path.display()))?;
+        // That it is not there to be opened is not the reason it could
+        // not be made: the first error is the one that is said.
+        .or_else(|first| std::fs::File::open(&path).map_err(|_| first))
+        .with_context(|| {
+            format!(
+                "Limen's folder {} cannot be written to (making {})",
+                home.display(),
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })?;
     let until = std::time::Instant::now()
         + std::time::Duration::from_millis(WAIT_MS.load(Ordering::SeqCst));
     loop {

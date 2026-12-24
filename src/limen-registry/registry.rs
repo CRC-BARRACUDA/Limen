@@ -683,7 +683,8 @@ impl Registry {
         if lock.unmigrated {
             bail!(
                 "the installed modules are still laid out as an older Limen kept them, and have to be \
-                 moved first: start Limen as the user its folder belongs to. Nothing was changed"
+                 moved first, which could not be done: Limen's folder is read-only, or belongs \
+                 to another user. Start Limen as one who can write to it. Nothing was changed"
             );
         }
         Ok(())
