@@ -185,8 +185,25 @@ impl Fake {
         signature: Option<&[u8]>,
         libraries: &[Library],
     ) {
-        let at = format!("/site/api/v1/modules/barracuda/{name}/versions/{version}");
         let source = archive(&format!("{name}-{version}"), dir);
+        self.publish_as(name, repo, version, dir, signature, libraries, source);
+    }
+
+    /// [`Fake::publish`], with the archive that is handed out given as it
+    /// is: `source`, whatever is in it. `dir` is only where the manifest's
+    /// `limen` is read from.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_as(
+        &self,
+        name: &str,
+        repo: &str,
+        version: &str,
+        dir: &Path,
+        signature: Option<&[u8]>,
+        libraries: &[Library],
+        source: Vec<u8>,
+    ) {
+        let at = format!("/site/api/v1/modules/barracuda/{name}/versions/{version}");
         let signed = |s: Option<&[u8]>| s.map(|s| format!(r#""{}""#, base64(s))).unwrap_or("null".into());
         let assets: Vec<String> = libraries
             .iter()

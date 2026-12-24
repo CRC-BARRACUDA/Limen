@@ -264,6 +264,14 @@ pub(crate) fn unpack_archive(tarball: &Path, dest: &Path) -> Result<String> {
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)
         .with_context(|| format!("creating {}", staging.display()))?;
+    // By its own list first, before a file of it is written: only plain
+    // files and directories. A link in it is what a later entry would be
+    // written through.
+    if let Err(e) = lists_only_plain(tarball) {
+        let _ = std::fs::remove_file(tarball);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
     let status = Command::new("tar")
         .arg("-xzf")
         .arg(tarball)
@@ -277,6 +285,19 @@ pub(crate) fn unpack_archive(tarball: &Path, dest: &Path) -> Result<String> {
     if !status.success() {
         let _ = std::fs::remove_dir_all(&staging);
         bail!("extracting the module tarball failed (tar exit {status})");
+    }
+    // And as it is on the disk now, before anything in it is opened, read
+    // or moved: the top directory too.
+    match crate::util::not_plain(&staging) {
+        Ok(None) => {}
+        Ok(Some(odd)) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            bail!("{}", refused_as_not_plain(&odd));
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
     }
 
     let top = single_child_dir(&staging).with_context(|| {
@@ -295,13 +316,53 @@ pub(crate) fn unpack_archive(tarball: &Path, dest: &Path) -> Result<String> {
     Ok(top_name)
 }
 
-/// The single directory directly inside `dir` (an archive's one root).
+/// The single directory directly inside `dir` (an archive's one root): a
+/// directory itself, not a link to one.
 fn single_child_dir(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok())
+        .find(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|e| e.path())
-        .find(|p| p.is_dir())
+}
+
+/// What is said of an archive that holds something else than plain files
+/// and directories; `odd` names it ([`crate::util::not_plain`]).
+pub(crate) fn refused_as_not_plain(odd: &str) -> String {
+    format!(
+        "the archive is refused: {odd}. An archive from the website holds plain files and \
+         directories only — no links, FIFOs or devices. Nothing of it was kept"
+    )
+}
+
+/// Whether `tarball` lists nothing but plain files and directories: read
+/// from tar's own long listing, where the first letter of a line is what
+/// the entry is. Nothing is unpacked.
+pub(crate) fn lists_only_plain(tarball: &Path) -> Result<()> {
+    let out = Command::new("tar")
+        .arg("-tvzf")
+        .arg(tarball)
+        .no_console()
+        .output()
+        .context("running tar (is it installed and on PATH?)")?;
+    if !out.status.success() {
+        bail!("the archive cannot be read (tar exit {})", out.status);
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let what = match line.chars().next() {
+            Some('-' | 'd') | None => continue,
+            Some('l') => "a link",
+            Some('h') => "a hard link",
+            Some(_) => "not a file (a FIFO, a device or a socket)",
+        };
+        // The entry's name is the last thing on the line, before where a
+        // link leads.
+        let named = line.split(" -> ").next().unwrap_or(line);
+        let named = named.split(" link to ").next().unwrap_or(named);
+        let name = named.split_whitespace().last().unwrap_or("an entry");
+        bail!("{}", refused_as_not_plain(&format!("{name} is {what}")));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

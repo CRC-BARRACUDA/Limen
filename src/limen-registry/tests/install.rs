@@ -1818,3 +1818,163 @@ fn an_update_brings_back_a_module_whose_files_are_gone() {
     assert!(report.installed.is_empty());
     assert_eq!(report.notes, ["signed-demo: nothing newer released"]);
 }
+
+/// A `.tar.gz` of everything in `work`, as it is there: links, FIFOs and
+/// all, which [`support::archive`] would not keep.
+#[cfg(unix)]
+fn tar_of(work: &std::path::Path) -> Vec<u8> {
+    let entries: Vec<_> = std::fs::read_dir(work)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    let out = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg("-")
+        .arg("-C")
+        .arg(work)
+        .args(entries)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+/// An archive is plain files and directories. Anything else in it — a link,
+/// a FIFO, the top directory being a link — is refused before a file of it
+/// is read or anything is written through it, and soon: none of it is a
+/// thing to wait on.
+#[cfg(unix)]
+#[test]
+fn an_archive_with_a_link_a_fifo_or_a_linked_top_is_refused() {
+    use std::os::unix::fs::symlink;
+    let (_held, web) = site();
+    let slug = "CRC-BARRACUDA/limen-web-signed";
+    web.catalogue(&[("signed-demo", slug, "1.2.3")]);
+    const TOP: &str = "signed-demo-1.2.3";
+    let top = TOP;
+    // Somewhere else, holding a module of the same name: what a linked top
+    // directory would make the installed module, and be written into.
+    let outside = tmp("outside");
+    copy(&fixture("signed-module"), &outside);
+    let untouched = || {
+        let mut names: Vec<_> = std::fs::read_dir(&outside)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["limen.toml", "main.py"],
+            "written to through a link"
+        );
+    };
+
+    type Make = Box<dyn Fn(&std::path::Path)>;
+    let honest = |work: &std::path::Path| copy(&fixture("signed-module"), &work.join(TOP));
+    let outside_too = outside.clone();
+    let cases: Vec<(&str, &str, Make)> = vec![
+        (
+            "a link to a file outside",
+            "is a link",
+            Box::new(move |work| {
+                honest(work);
+                symlink("/etc/passwd", work.join(top).join("notes.txt")).unwrap();
+            }),
+        ),
+        (
+            "a link that leads round",
+            "is a link",
+            Box::new(move |work| {
+                honest(work);
+                symlink(".", work.join(top).join("again")).unwrap();
+                symlink(".", work.join(top).join("and-again")).unwrap();
+            }),
+        ),
+        (
+            "a link to what never ends",
+            "is a link",
+            Box::new(move |work| {
+                honest(work);
+                symlink("/dev/zero", work.join(top).join("data.bin")).unwrap();
+            }),
+        ),
+        (
+            "a FIFO",
+            "is not a file",
+            Box::new(move |work| {
+                honest(work);
+                let made = std::process::Command::new("mkfifo")
+                    .arg(work.join(top).join("pipe"))
+                    .status()
+                    .unwrap();
+                assert!(made.success());
+            }),
+        ),
+        (
+            "a hard link",
+            "is a hard link",
+            Box::new(move |work| {
+                honest(work);
+                std::fs::hard_link(
+                    work.join(top).join("main.py"),
+                    work.join(top).join("same.py"),
+                )
+                .unwrap();
+            }),
+        ),
+        (
+            "the top directory a link",
+            "is a link",
+            Box::new(move |work| symlink(&outside_too, work.join(top)).unwrap()),
+        ),
+    ];
+    for (case, said, make) in cases {
+        let work = tmp("odd");
+        make(&work);
+        web.publish_as(
+            "signed-demo",
+            slug,
+            "1.2.3",
+            &fixture("signed-module"),
+            Some(&signature()),
+            &[],
+            tar_of(&work),
+        );
+        let reg = registry();
+        let began = std::time::Instant::now();
+        let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(10),
+            "{case}: it took {:?}",
+            began.elapsed()
+        );
+        assert!(
+            err.contains("the archive is refused") && err.contains(said),
+            "{case}: {err}"
+        );
+        assert!(reg.list().unwrap().is_empty(), "{case}");
+        assert!(!reg.modules_dir().join("barracuda").exists(), "{case}");
+        assert!(
+            !reg.modules_dir().parent().unwrap().join(".tmp").exists(),
+            "{case}: something was left behind"
+        );
+        untouched();
+    }
+
+    // The honest one, to be sure it was those that were refused.
+    web.publish(
+        "signed-demo",
+        slug,
+        "1.2.3",
+        &fixture("signed-module"),
+        Some(&signature()),
+        &[],
+    );
+    registry().add("signed-demo").unwrap();
+}

@@ -54,6 +54,64 @@ pub(crate) fn outside_the_digest(dir: &Path) -> Result<Option<String>> {
     look(dir, dir)
 }
 
+/// The first thing under `dir` — `dir` itself included — that is neither a
+/// plain file nor a directory, as it is on the disk: a link, a FIFO, a
+/// device, a socket; or a file that has another name somewhere (a hard
+/// link). Named by its path from `dir` and what it is. `None`: nothing but
+/// plain files and directories.
+///
+/// For what was unpacked from a downloaded archive, before anything in it is
+/// opened: a link leads out of the module, a FIFO or a device never ends
+/// when it is read, and through a linked directory files are written
+/// somewhere else. Nothing here follows a link or opens a file.
+pub(crate) fn not_plain(dir: &Path) -> Result<Option<String>> {
+    fn what(meta: &std::fs::Metadata) -> Option<&'static str> {
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            return Some("a link");
+        }
+        if kind.is_dir() {
+            return None;
+        }
+        if !kind.is_file() {
+            return Some("not a file (a FIFO, a device or a socket)");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() > 1 {
+                return Some("a hard link");
+            }
+        }
+        None
+    }
+    fn look(base: &Path, at: &Path) -> Result<Option<String>> {
+        let meta = at
+            .symlink_metadata()
+            .with_context(|| format!("looking at {}", at.display()))?;
+        if let Some(what) = what(&meta) {
+            let rel = at
+                .strip_prefix(base)
+                .unwrap_or(at)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let rel = if rel.is_empty() { ".".to_string() } else { rel };
+            return Ok(Some(format!("{rel} is {what}")));
+        }
+        if meta.is_dir() {
+            for entry in
+                std::fs::read_dir(at).with_context(|| format!("reading {}", at.display()))?
+            {
+                if let Some(found) = look(base, &entry?.path())? {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        Ok(None)
+    }
+    look(dir, dir)
+}
+
 /// Recursively copy `src` into `dst`, skipping build/cache dirs ([`SKIP_DIRS`]).
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;

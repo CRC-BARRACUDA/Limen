@@ -183,10 +183,17 @@ pub(crate) fn place_native(
     let bytes = std::fs::read(staged).with_context(|| format!("reading {}", staged.display()))?;
     let verdict = keys.verify(&bytes, signature);
     drop(bytes);
-    if verdict.refuses() {
-        // Not unpacked, not kept.
+    // Only the team's is unpacked or put in place: one that is wrong, has
+    // no signature or a stranger's is not kept, and the caller refuses the
+    // module by the verdict.
+    if !verdict.is_valid() {
         let _ = std::fs::remove_file(staged);
         return Ok((name.to_string(), verdict));
+    }
+    // Where it goes is the module's own directory, not a link to another.
+    if let Some(odd) = crate::util::not_plain(dest_dir)? {
+        let _ = std::fs::remove_file(staged);
+        bail!("{}", crate::source::refused_as_not_plain(&odd));
     }
     if is_archive(&name.to_lowercase()) {
         let lib = extract_lib(staged, name, dest_dir).inspect_err(|_| {
@@ -222,7 +229,13 @@ pub(crate) fn extract_lib(archive: &Path, name: &str, dest_dir: &Path) -> Result
         run(std::process::Command::new("tar").arg("-xzf").arg(archive).arg("-C").arg(&dir))
     };
     if !ok {
+        let _ = std::fs::remove_dir_all(&dir);
         bail!("extracting native archive failed");
+    }
+    // Before a file of it is looked for or moved.
+    if let Some(odd) = crate::util::not_plain(&dir)? {
+        let _ = std::fs::remove_dir_all(&dir);
+        bail!("{}", crate::source::refused_as_not_plain(&odd));
     }
     locate_lib(&dir).ok_or_else(|| {
         anyhow::anyhow!("no {} library inside the archive", std::env::consts::DLL_SUFFIX)
