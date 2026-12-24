@@ -2249,3 +2249,49 @@ fn a_dependency_sees_a_module_put_into_local_by_hand() {
         report.notes
     );
 }
+
+/// A name alone in a dependency is the team's module. Somebody else's
+/// module of that name, left by an older Limen, does not stand in for it:
+/// the install stops and says which module holds the name.
+#[test]
+fn somebody_elses_module_is_not_a_dependency_on_the_teams() {
+    let (_held, web) = site();
+    let reg = registry();
+    installed_from_repository(
+        &reg,
+        "someone/limen-dep-base",
+        &module("dep-base", "0.9.0"),
+        "",
+    );
+    web.catalogue(&[("dep-panel", "", "1.0.0"), ("dep-base", "", "1.0.0")]);
+    web.release("dep-base", "", "1.0.0", &module("dep-base", "1.0.0"));
+    web.offers("dep-base", &[("1.0.0", None)]);
+    let panel = module("dep-panel", "1.0.0");
+    let manifest = std::fs::read_to_string(panel.join("limen.toml")).unwrap();
+    std::fs::write(
+        panel.join("limen.toml"),
+        format!("{manifest}\n[dependencies]\ndep-base = \"*\"\n"),
+    )
+    .unwrap();
+    web.release("dep-panel", "", "1.0.0", &panel);
+    let lock = std::fs::read(reg.lock_path()).unwrap();
+
+    let err = reg.add("dep-panel").unwrap_err();
+    let said = format!("{err:#}");
+    assert!(
+        said.contains("dep-panel 1.0.0 needs dep-base *")
+            && said.contains("dep-base is already installed from someone/limen-dep-base, as github/dep-base")
+            && said.contains("To install the one from the Limen team, remove that one first: limen-cli remove github/dep-base"),
+        "{said}"
+    );
+    assert!(err.chain().any(|cause| cause.is::<NameTaken>()), "{said}");
+    assert_eq!(std::fs::read(reg.lock_path()).unwrap(), lock);
+    assert!(!reg.modules_dir().join("barracuda").exists());
+
+    // With that one removed, the team's is installed with the panel.
+    assert!(reg.remove("github/dep-base").unwrap());
+    let report = reg.add("dep-panel").unwrap();
+    let mut names: Vec<_> = report.installed.iter().map(|m| m.full_name()).collect();
+    names.sort();
+    assert_eq!(names, ["barracuda/dep-base", "barracuda/dep-panel"]);
+}

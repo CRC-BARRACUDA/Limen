@@ -256,6 +256,8 @@ struct Runs {
     whose: Whose,
     /// `local/helper`, `github/helper`: what it is removed by.
     full_name: String,
+    /// Where it came from, to be shown.
+    origin: String,
 }
 
 impl Here {
@@ -270,6 +272,7 @@ impl Here {
                 version: version.clone(),
                 whose: Whose::Own,
                 full_name: format!("{LOCAL_DIR}/{dir}"),
+                origin: format!("{LOCAL_DIR}/{dir}, put there by hand"),
             });
         }
         let entry = recorded?;
@@ -283,6 +286,7 @@ impl Here {
             version: entry.version().to_string(),
             whose,
             full_name: entry.full_name(),
+            origin: entry.origin(),
         })
     }
 }
@@ -1699,6 +1703,18 @@ impl Registry {
         }
         // What runs here under that name.
         if let Some(runs) = here.running(&on) {
+            // A name alone is the team's module. Somebody else's of that
+            // name does not stand in for it, whatever its version: said,
+            // as when the team's is asked for by itself.
+            if runs.whose == Whose::Other {
+                let taken = crate::signing::NameTaken {
+                    name: on.clone(),
+                    installed: runs.origin,
+                    wanted: "the Limen team".to_string(),
+                    full_name: runs.full_name,
+                };
+                return Err(anyhow::Error::from(taken).context(need.said()));
+            }
             if need.allows(&runs.version) {
                 return Ok(());
             }
