@@ -29,6 +29,25 @@ pub use manifest::{Dependency, dependency, read_version, version_satisfies};
 pub use manifest::{limen_satisfies, limen_version, needs_another_limen, set_limen_version};
 pub use rpc::{Message, Request, Response, RpcError};
 
+/// Limen's folder as `LIMEN_HOME` gives it, if it gives one: the whole
+/// path. One that is empty is not set — the folder would be wherever Limen
+/// was started — and a relative one is read from where Limen was started,
+/// once: a module is started somewhere else, and is told the folder too.
+pub fn home_override() -> Option<std::path::PathBuf> {
+    home_given(std::env::var_os("LIMEN_HOME").as_deref())
+}
+
+/// [`home_override`], given what the variable holds.
+#[doc(hidden)]
+pub fn home_given(value: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    let value = value?;
+    if value.to_string_lossy().trim().is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(value);
+    Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
 /// `text` as it may be written to a terminal: every control character but a
 /// line's end and a tab, and every character that turns the direction of
 /// the text around, written out as `\u{1b}` — to be seen, and not obeyed.
@@ -65,6 +84,27 @@ macro_rules! say {
     ($($arg:tt)*) => {
         ::std::eprintln!("{}", $crate::printable(&::std::format!($($arg)*)))
     };
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::home_given;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn limens_folder_is_a_whole_path_or_not_set() {
+        assert_eq!(home_given(None), None);
+        // Empty is not "here".
+        assert_eq!(home_given(Some(OsStr::new(""))), None);
+        assert_eq!(home_given(Some(OsStr::new("  "))), None);
+        // Relative: from where Limen was started, as a whole path.
+        let relative = home_given(Some(OsStr::new("relhome"))).unwrap();
+        assert!(relative.is_absolute(), "{relative:?}");
+        assert_eq!(relative, std::env::current_dir().unwrap().join("relhome"));
+        // Whole already: as it is.
+        let whole = std::env::temp_dir().join("limen-home");
+        assert_eq!(home_given(Some(whole.as_os_str())), Some(whole));
+    }
 }
 
 #[cfg(test)]

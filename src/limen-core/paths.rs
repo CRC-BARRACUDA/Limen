@@ -13,8 +13,11 @@ use std::path::PathBuf;
 /// executable lives in (portable). Falls back to the current directory only if
 /// the executable path can't be determined.
 pub fn home() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LIMEN_HOME") {
-        return PathBuf::from(dir);
+    // A whole path, or not set: an empty value is not "the directory Limen
+    // was started in", and a relative one is not left to be read again from
+    // wherever a module runs.
+    if let Some(dir) = limen_proto::home_override() {
+        return dir;
     }
     std::env::current_exe()
         .ok()

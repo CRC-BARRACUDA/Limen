@@ -86,8 +86,8 @@ fn put(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 /// Kept local so limen-host needn't depend on limen-core (must match
 /// `limen_core::paths::home`).
 pub(crate) fn limen_home() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LIMEN_HOME") {
-        return PathBuf::from(dir);
+    if let Some(dir) = limen_proto::home_override() {
+        return dir;
     }
     std::env::current_exe()
         .ok()
