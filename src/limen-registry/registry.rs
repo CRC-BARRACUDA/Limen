@@ -355,6 +355,8 @@ enum Newer {
     To(SourceSpec, Pin),
     /// Nothing newer is published.
     Nothing,
+    /// The website's catalogue does not have the module.
+    NotListed,
     /// A newer version is, and it needs another Limen than this one: why.
     NotForThisLimen(String),
 }
@@ -992,7 +994,7 @@ impl Registry {
             return Ok(Newer::To(spec, Pin::AsGiven));
         };
         let Some(listed) = catalogue.named(name)? else {
-            return Ok(Newer::Nothing);
+            return Ok(Newer::NotListed);
         };
         if let Some(why) = crate::website::needs_newer_limen(name, &listed.owner) {
             bail!("{why}");
@@ -1095,7 +1097,9 @@ impl Registry {
                     Ok(Newer::To(spec, pin)) => (spec, pin),
                     // Nothing newer, and its files are gone from the disk:
                     // the version on record is fetched again.
-                    Ok(Newer::Nothing) if entry.source == WEBSITE && self.missing(entry) => {
+                    Ok(Newer::Nothing | Newer::NotListed)
+                        if entry.source == WEBSITE && self.missing(entry) =>
+                    {
                         report.notes.push(format!(
                             "{}: its files were missing; {} is fetched again",
                             entry.name,
@@ -1113,6 +1117,16 @@ impl Registry {
                     }
                     Ok(Newer::Nothing) => {
                         report.notes.push(format!("{}: nothing newer released", entry.name));
+                        continue;
+                    }
+                    // Not "nothing newer": nobody can say that of a module
+                    // the website does not have.
+                    Ok(Newer::NotListed) => {
+                        report.notes.push(format!(
+                            "{}: the website does not list it, for this machine or at all; it \
+                             stays as it is, and is not updated",
+                            entry.name
+                        ));
                         continue;
                     }
                     Ok(Newer::NotForThisLimen(why)) => {

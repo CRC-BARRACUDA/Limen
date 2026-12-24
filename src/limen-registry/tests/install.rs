@@ -2357,3 +2357,28 @@ fn pathdiff(to: &std::path::Path) -> String {
     out.push(to.strip_prefix("/").unwrap_or(&to));
     out.to_string_lossy().into_owned()
 }
+
+/// A module the website does not list any more is not said to have
+/// "nothing newer": it is said that it is not listed, and it stays.
+#[test]
+fn an_update_says_of_a_module_the_website_does_not_list_that_it_does_not() {
+    let (_held, web) = site();
+    web.catalogue(&[("unl-a", "", "1.0.0"), ("unl-b", "", "1.0.0")]);
+    let reg = registry();
+    for name in ["unl-a", "unl-b"] {
+        web.release(name, "", "1.0.0", &module(name, "1.0.0"));
+        reg.add(name).unwrap();
+    }
+    web.catalogue(&[("unl-b", "", "1.0.0")]);
+    let report = reg.update(None).unwrap();
+    assert!(report.installed.is_empty() && report.refused.is_empty());
+    assert_eq!(
+        report.notes,
+        [
+            "unl-a: the website does not list it, for this machine or at all; it stays as it \
+             is, and is not updated",
+            "unl-b: nothing newer released"
+        ]
+    );
+    assert_eq!(reg.list().unwrap().len(), 2);
+}
