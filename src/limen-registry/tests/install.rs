@@ -1978,3 +1978,65 @@ fn an_archive_with_a_link_a_fifo_or_a_linked_top_is_refused() {
     );
     registry().add("signed-demo").unwrap();
 }
+
+/// `add <name>` takes the newest the website has — and never a version
+/// below the one installed: that is said, and nothing changes. An older
+/// version is installed when it is asked for as that version.
+#[test]
+fn a_module_added_by_name_does_not_go_below_what_is_installed() {
+    let (_held, web) = site();
+    let at = |version: &str| format!("{P}/modules/barracuda/back/versions/{version}");
+    web.catalogue(&[("back", "", "2.0.0")]);
+    web.release("back", "", "1.0.0", &module("back", "1.0.0"));
+    let older = web_answer(web, &at("1.0.0"));
+    web.release("back", "", "2.0.0", &module("back", "2.0.0"));
+    let reg = registry();
+    reg.add("back").unwrap();
+    assert_eq!(reg.list().unwrap()[0].version(), "2.0.0");
+
+    // The website now says the newest is 1.0.0.
+    web.catalogue(&[("back", "", "1.0.0")]);
+    web.put(&at("latest"), 200, older);
+    let digest = reg.list().unwrap()[0].digest().to_string();
+    for reference in ["back", "barracuda/back"] {
+        let report = reg.add(reference).unwrap();
+        assert!(report.installed.is_empty(), "{reference}");
+        assert_eq!(
+            report.notes,
+            [
+                "back: 2.0.0 is installed, and the website's newest is 1.0.0, which is older: left \
+              as it is. To go back to that version: limen-cli add back@1.0.0"
+            ],
+            "{reference}"
+        );
+        let now = reg.list().unwrap();
+        assert_eq!(
+            (now[0].version(), now[0].digest()),
+            ("2.0.0", digest.as_str())
+        );
+        assert!(
+            reg.modules_dir()
+                .join("barracuda/back/2.0.0/limen.toml")
+                .is_file()
+        );
+    }
+    // An update says there is nothing newer, as before.
+    assert!(reg.update(None).unwrap().installed.is_empty());
+
+    // Asked for as that version, it is installed.
+    let report = reg.add("back@1.0.0").unwrap();
+    assert_eq!(report.installed[0].version(), "1.0.0");
+    assert_eq!(reg.list().unwrap()[0].version(), "1.0.0");
+    assert!(!reg.modules_dir().join("barracuda/back/2.0.0").exists());
+}
+
+/// What the fake website answers at `path` now.
+fn web_answer(web: &Fake, path: &str) -> Vec<u8> {
+    let out = std::process::Command::new("curl")
+        .args(["-sS", "--globoff"])
+        .arg(format!("{}{path}", web.base))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    out.stdout
+}

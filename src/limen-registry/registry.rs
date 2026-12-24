@@ -463,6 +463,28 @@ impl Registry {
             bail!("{why}");
         }
         not_for_this_limen(&found.name, &found.version, found.limen.as_deref())?;
+        // Asked for by its name alone, it never goes below what is
+        // installed: a website that lags — or lies — about what is newest
+        // does not take a module back. An older version is installed only
+        // when it is asked for as that version.
+        if version.is_none()
+            && let Some(installed) = Lockfile::load(&self.lock_path())?
+                .named(name)
+                .find(|m| m.source == WEBSITE && m.owner == Some(LockOwner::Team))
+            && is_newer(installed.version(), &found.version)
+            && !self.missing(installed)
+        {
+            return Ok(InstallReport {
+                installed: Vec::new(),
+                notes: vec![format!(
+                    "{name}: {} is installed, and the website's newest is {}, which is older: left \
+                     as it is. To go back to that version: limen-cli add {name}@{}",
+                    installed.version(),
+                    found.version,
+                    found.version
+                )],
+            });
+        }
         // The module is its name: whether it has a repository, and which,
         // is for a link to its sources and nothing else.
         let spec = SourceSpec::Website {
