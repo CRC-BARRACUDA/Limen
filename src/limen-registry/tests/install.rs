@@ -294,7 +294,10 @@ fn what_the_website_gives_is_checked_here_and_not_taken_on_its_word() {
     std::fs::write(newer.join("limen.toml"), manifest.replace("1.2.3", "1.3.0")).unwrap();
     web.catalogue(&[("signed-demo", slug, "1.3.0")]);
     web.publish("signed-demo", slug, "1.3.0", &newer, None, &[]);
-    let refused = reg.update(None).unwrap_err();
+    let refused = reg
+        .update(None)
+        .and_then(InstallReport::or_refusal)
+        .unwrap_err();
     assert!(
         refused.downcast_ref::<UnsignedModules>().is_some(),
         "{refused:#}"
@@ -374,7 +377,12 @@ fn an_update_asks_the_website_and_never_goes_down() {
 
     // The website down: said, and nothing else is asked in its place.
     web.say(&format!("{P}/modules"), vec![Reply::new(500, "")]);
-    let err = format!("{:#}", reg.update(Some("mover")).unwrap_err());
+    let err = format!(
+        "{:#}",
+        reg.update(Some("mover"))
+            .and_then(InstallReport::or_refusal)
+            .unwrap_err()
+    );
     assert!(err.contains("the website is unavailable"), "{err}");
     assert_eq!(reg.list().unwrap()[0].version(), "0.2.0");
     assert_eq!(versions(&reg), ["0.2.0"]);
@@ -692,8 +700,16 @@ fn a_version_the_website_listed_and_then_cannot_give_is_not_installed() {
     // 0.2.0 is listed, then the website stops answering: the update is an
     // error, and what is installed stays as it is.
     web.catalogue(&[("lag", slug, "0.2.0")]);
-    web.say(&format!("{P}/modules/barracuda/lag/versions/0.2.0"), vec![Reply::new(502, "")]);
-    let err = format!("{:#}", reg.update(Some("lag")).unwrap_err());
+    web.say(
+        &format!("{P}/modules/barracuda/lag/versions/0.2.0"),
+        vec![Reply::new(502, "")],
+    );
+    let err = format!(
+        "{:#}",
+        reg.update(Some("lag"))
+            .and_then(InstallReport::or_refusal)
+            .unwrap_err()
+    );
     assert!(
         err.contains("asking for lag 0.2.0") && err.contains("the website is unavailable"),
         "{err}"
@@ -1009,7 +1025,12 @@ fn a_broken_download_leaves_what_was_installed() {
         200,
         b"not the archive".to_vec(),
     );
-    let err = format!("{:#}", reg.update(Some("frail")).unwrap_err());
+    let err = format!(
+        "{:#}",
+        reg.update(Some("frail"))
+            .and_then(InstallReport::or_refusal)
+            .unwrap_err()
+    );
     assert!(err.contains("frail"), "{err}");
     assert_eq!(
         std::fs::read(reg.lock_path()).unwrap(),
@@ -2039,4 +2060,116 @@ fn web_answer(web: &Fake, path: &str) -> Vec<u8> {
         .unwrap();
     assert!(out.status.success());
     out.stdout
+}
+
+/// An update that cannot bring one module up to date goes on with the
+/// others, and says of each what became of it: what was updated, and what
+/// was refused and why.
+#[test]
+fn an_update_goes_on_past_a_module_it_cannot_update() {
+    let (_held, web) = site();
+    web.catalogue(&[
+        ("upd-a", "", "1.0.0"),
+        ("upd-b", "", "1.0.0"),
+        ("upd-c", "", "1.0.0"),
+    ]);
+    let reg = registry();
+    for name in ["upd-a", "upd-b", "upd-c"] {
+        web.release(name, "", "1.0.0", &module(name, "1.0.0"));
+        reg.add(name).unwrap();
+    }
+
+    // 2.0.0 of each; the one of `upd-b`, in the middle, is not signed.
+    web.catalogue(&[
+        ("upd-a", "", "2.0.0"),
+        ("upd-b", "", "2.0.0"),
+        ("upd-c", "", "2.0.0"),
+    ]);
+    web.release("upd-a", "", "2.0.0", &module("upd-a", "2.0.0"));
+    web.publish("upd-b", "", "2.0.0", &module("upd-b", "2.0.0"), None, &[]);
+    web.release("upd-c", "", "2.0.0", &module("upd-c", "2.0.0"));
+    let report = reg.update(None).unwrap();
+    let updated: Vec<_> = report
+        .installed
+        .iter()
+        .map(|m| (m.name.as_str(), m.version()))
+        .collect();
+    assert_eq!(updated, [("upd-a", "2.0.0"), ("upd-c", "2.0.0")]);
+    assert_eq!(report.refused.len(), 1);
+    let (name, why) = &report.refused[0];
+    assert_eq!(name, "upd-b");
+    assert!(why.downcast_ref::<UnsignedModules>().is_some(), "{why:#}");
+    // The one refused is as it was, and runs.
+    let now: Vec<_> = reg
+        .list()
+        .unwrap()
+        .iter()
+        .map(|m| (m.name.clone(), m.version().to_string()))
+        .collect();
+    assert_eq!(
+        now,
+        [
+            ("upd-a".to_string(), "2.0.0".to_string()),
+            ("upd-b".to_string(), "1.0.0".to_string()),
+            ("upd-c".to_string(), "2.0.0".to_string())
+        ]
+    );
+    assert!(
+        reg.verify()
+            .unwrap()
+            .iter()
+            .all(|m| m.status == VerifyStatus::Ok)
+    );
+
+    // A version the website lists and cannot give: the same.
+    web.catalogue(&[
+        ("upd-a", "", "3.0.0"),
+        ("upd-b", "", "1.0.0"),
+        ("upd-c", "", "3.0.0"),
+    ]);
+    web.release("upd-c", "", "3.0.0", &module("upd-c", "3.0.0"));
+    web.put(
+        &format!("{P}/modules/barracuda/upd-a/versions/3.0.0"),
+        404,
+        r#"{"error":"version_not_found"}"#,
+    );
+    let report = reg.update(None).unwrap();
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "{:?} {:?}",
+        report.refused,
+        report.notes
+    );
+    assert_eq!(report.installed[0].name, "upd-c");
+    assert_eq!(report.refused.len(), 1);
+    assert_eq!(report.refused[0].0, "upd-a");
+
+    // The website away altogether: the first says so, and the rest are
+    // not asked for one by one.
+    web.say(&format!("{P}/modules"), vec![Reply::new(503, "")]);
+    let asked = web.requests("").len();
+    let report = reg.update(None).unwrap();
+    assert!(report.installed.is_empty());
+    assert_eq!(
+        report.refused.len(),
+        1,
+        "{:?} {:?}",
+        report.refused,
+        report.notes
+    );
+    assert_eq!(
+        report
+            .notes
+            .iter()
+            .filter(|note| note.contains("not tried: the website cannot be asked now"))
+            .count(),
+        2,
+        "{:?}",
+        report.notes
+    );
+    assert!(
+        web.requests("").len() - asked <= 2,
+        "asked once, not per module"
+    );
 }

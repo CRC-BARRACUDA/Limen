@@ -286,7 +286,7 @@ fn main() -> Result<()> {
             no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
             let reg = Registry::new(paths::home());
-            let report = reg.update(name.as_deref()).map_err(explain_unsigned)?;
+            let report = reg.update(name.as_deref())?;
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {
                 println!(
@@ -298,6 +298,17 @@ fn main() -> Result<()> {
             }
             for note in &report.notes {
                 println!("  {note}");
+            }
+            // What could not be updated, after what was: each with why,
+            // and the command fails so that a script sees it.
+            if !report.refused.is_empty() {
+                let count = report.refused.len();
+                eprintln!("not updated: {count} module(s); each is left as it was");
+                for (name, why) in report.refused {
+                    let why = format!("{:#}", explain_unsigned(why));
+                    eprintln!("  {name}: {}", why.replace('\n', "\n    "));
+                }
+                bail!("{count} module(s) could not be updated");
             }
         }
         Command::Remove { name } => {

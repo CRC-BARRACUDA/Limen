@@ -58,6 +58,33 @@ pub struct InstallReport {
     /// What there is to say of it, a line a module: which release was taken,
     /// that nothing newer is released, that it is not updated any more.
     pub notes: Vec<String>,
+    /// The modules an `update` could not bring up to date, each with why:
+    /// refused as not signed, not to be had from the website, not fitting
+    /// what is here. The others were gone on with; these are as they were.
+    pub refused: Vec<(String, anyhow::Error)>,
+}
+
+impl InstallReport {
+    /// The report, when nothing was refused; else the first refusal, as the
+    /// error it was. For one who updates a single module.
+    pub fn or_refusal(mut self) -> Result<Self> {
+        if self.refused.is_empty() {
+            Ok(self)
+        } else {
+            Err(self.refused.remove(0).1)
+        }
+    }
+}
+
+/// Whether an error says that the website cannot be asked now: the next
+/// request would fare no better.
+fn website_away(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<crate::website::WebError>(),
+            Some(crate::website::WebError::Unavailable(_) | crate::website::WebError::Busy)
+        )
+    })
 }
 
 /// Which version an install takes.
@@ -476,6 +503,7 @@ impl Registry {
         {
             return Ok(InstallReport {
                 installed: Vec::new(),
+                refused: Vec::new(),
                 notes: vec![format!(
                     "{name}: {} is installed, and the website's newest is {}, which is older: left \
                      as it is. To go back to that version: limen-cli add {name}@{}",
@@ -892,6 +920,12 @@ impl Registry {
     /// it is, and said so in the report's notes — and so is one an older
     /// Limen installed from a repository, which is not updated any more, and
     /// the user's own in `local/`, which is theirs to change.
+    ///
+    /// A module that cannot be updated — not signed, not to be had, not
+    /// fitting — does not stop the others: it is left as it was and named
+    /// in the report's `refused`, with why. Once the website cannot be
+    /// asked at all, the ones not yet tried are named as that. An error is
+    /// only what kept the update from starting.
     pub fn update(&self, name: Option<&str>) -> Result<InstallReport> {
         let mut lock = Lockfile::load(&self.lock_path())?;
         // Before anything is asked of anybody.
@@ -918,7 +952,15 @@ impl Registry {
 
         let mut report = InstallReport::default();
         let mut held: Vec<(String, SourceSpec, Pin)> = Vec::new();
+        let mut away = false;
         for entry in targets {
+            if away {
+                report.notes.push(format!(
+                    "{}: not tried: the website cannot be asked now",
+                    entry.full_name()
+                ));
+                continue;
+            }
             // In dev mode a `--update-modules-dir` override installs from a
             // local copy instead.
             if entry.source == PATH {
@@ -943,11 +985,16 @@ impl Registry {
                     ));
                     continue;
                 }
-                (None, Some(spec)) => match self.newer(spec, entry, &catalogue)? {
-                    Newer::To(spec, pin) => (spec, pin),
+                (None, Some(spec)) => match self.newer(spec, entry, &catalogue) {
+                    Err(e) => {
+                        away = website_away(&e);
+                        report.refused.push((entry.name.clone(), e));
+                        continue;
+                    }
+                    Ok(Newer::To(spec, pin)) => (spec, pin),
                     // Nothing newer, and its files are gone from the disk:
                     // the version on record is fetched again.
-                    Newer::Nothing if entry.source == WEBSITE && self.missing(entry) => {
+                    Ok(Newer::Nothing) if entry.source == WEBSITE && self.missing(entry) => {
                         report.notes.push(format!(
                             "{}: its files were missing; {} is fetched again",
                             entry.name,
@@ -963,11 +1010,11 @@ impl Registry {
                             },
                         )
                     }
-                    Newer::Nothing => {
+                    Ok(Newer::Nothing) => {
                         report.notes.push(format!("{}: nothing newer released", entry.name));
                         continue;
                     }
-                    Newer::NotForThisLimen(why) => {
+                    Ok(Newer::NotForThisLimen(why)) => {
                         report.notes.push(format!(
                             "{}: not updated: {why}. Update Limen first",
                             entry.name
@@ -990,7 +1037,12 @@ impl Registry {
                 Err(e) if e.is::<DependencyConflict>() => {
                     held.push((entry.name.clone(), spec, pin));
                 }
-                Err(e) => return Err(e),
+                // Refused, or not to be had: left as it was, and on with
+                // the others.
+                Err(e) => {
+                    away = website_away(&e);
+                    report.refused.push((entry.name.clone(), e));
+                }
             }
         }
         for (name, spec, pin) in held {
@@ -1005,7 +1057,7 @@ impl Registry {
                 Err(e) if e.is::<DependencyConflict>() => {
                     report.notes.push(format!("{name}: not updated: {e:#}"));
                 }
-                Err(e) => return Err(e),
+                Err(e) => report.refused.push((name, e)),
             }
         }
         Ok(report)

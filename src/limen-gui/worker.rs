@@ -777,7 +777,10 @@ fn run(
                 let cmd_tx = cmd_tx.clone();
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
-                    let (status, ok) = match Registry::new(paths::home()).update(Some(&name)) {
+                    let (status, ok) = match Registry::new(paths::home())
+                        .update(Some(&name))
+                        .and_then(limen_registry::InstallReport::or_refusal)
+                    {
                         Ok(report) => (
                             format!("updated {} module(s)", report.installed.len()),
                             true,
