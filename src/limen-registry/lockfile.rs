@@ -529,7 +529,7 @@ pub fn hold(home: &Path) -> Result<Held> {
             ),
             // A file system that cannot lock: nothing to wait for.
             Err(std::fs::TryLockError::Error(e)) => {
-                eprintln!(
+                limen_proto::say!(
                     "[registry] {} cannot be locked ({e}); going on without",
                     path.display()
                 );

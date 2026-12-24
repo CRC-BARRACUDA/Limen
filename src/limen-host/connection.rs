@@ -171,7 +171,7 @@ fn reader_loop(conn: Arc<ModuleConnection>, stdout: ChildStdout, handler: Arc<In
         let msg: Message = match serde_json::from_str(&line) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!("[host] {}: unparseable frame: {e}: {line}", conn.name);
+                limen_proto::say!("[host] {}: unparseable frame: {e}: {line}", conn.name);
                 continue;
             }
         };

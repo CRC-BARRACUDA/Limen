@@ -684,7 +684,7 @@ impl Registry {
         let updates =
             crate::release::updates_and(installed, true, |listed| match self.convert(listed) {
                 Ok(names) => converted = names,
-                Err(e) => eprintln!(
+                Err(e) => limen_proto::say!(
                     "[registry] the entries of the team's modules were not updated: {e:#}"
                 ),
             })?;
@@ -1501,7 +1501,7 @@ impl Registry {
 
         if let Some(existing) = acc.get(&name) {
             if existing.version != version {
-                eprintln!(
+                limen_proto::say!(
                     "[registry] warning: {name} resolved to v{} and v{version}; keeping v{}",
                     existing.version, existing.version
                 );
@@ -1589,12 +1589,12 @@ impl Registry {
         if native && let Some(fetched) = &from_website {
             match self.native_from_website(&fetched.version, &manifest.module.entry, &tempdir) {
                 Ok((lib, verdict)) => {
-                    eprintln!("[registry] {name}: downloaded prebuilt {lib}");
+                    limen_proto::say!("[registry] {name}: downloaded prebuilt {lib}");
                     // The library is what runs: the module is the team's
                     // only if it is too.
                     signature = signature.map(|source| crate::signing::both(source, verdict));
                 }
-                Err(e) => eprintln!(
+                Err(e) => limen_proto::say!(
                     "[registry] {name}: no library for {}/{} ({e:#}); installed, but it \
                      will not load on this machine. To build it yourself, add its sources as \
                      your own module: limen-cli add ./dir",

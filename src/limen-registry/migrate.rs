@@ -529,7 +529,7 @@ pub fn prepare(home: &Path) -> Result<Migration> {
     if matches!(outcome, Migration::NotNeeded | Migration::Done(_))
         && let Err(e) = crate::Registry::new(home).tidy()
     {
-        eprintln!("[registry] old versions were not cleared: {e:#}");
+        limen_proto::say!("[registry] old versions were not cleared: {e:#}");
     }
     Ok(outcome)
 }
@@ -591,7 +591,7 @@ pub fn loadable(home: &Path) -> Loadable {
                 }
             }
         }
-        Err(e) => eprintln!("[engine] installed modules are not loaded: {e:#}"),
+        Err(e) => limen_proto::say!("[engine] installed modules are not loaded: {e:#}"),
     }
     for (name, dir) in children(&modules.join(LOCAL_DIR)) {
         add(0, format!("{LOCAL_DIR}/{name}"), dir);

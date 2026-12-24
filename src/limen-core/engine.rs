@@ -129,7 +129,7 @@ pub fn collect_module_dirs_in(
         if same(root, &installed) {
             let own = limen_registry::loadable(home);
             for note in &own.notes {
-                eprintln!("[engine] {note}");
+                limen_proto::say!("[engine] {note}");
             }
             found.extend(own.dirs);
             continue;

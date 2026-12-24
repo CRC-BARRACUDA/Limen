@@ -22,7 +22,7 @@ pub type Logger = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The default logger: write to stderr.
 pub fn stderr_logger() -> Logger {
-    Arc::new(|line: &str| eprintln!("{line}"))
+    Arc::new(|line: &str| limen_proto::say!("{line}"))
 }
 
 /// A live module. `call` issues a request and blocks for the result; it must be

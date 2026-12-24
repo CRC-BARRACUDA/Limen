@@ -136,7 +136,38 @@ fn set_the_website() {
     limen_registry::set_website(Config::load().unwrap_or_default().website_api());
 }
 
-fn main() -> Result<()> {
+// Everything this program says goes through `limen_proto::printable`: a
+// module's name, a permission it asks for, an error the website sent are
+// somebody else's words, and an escape sequence in them is shown, never
+// sent to the terminal — in the list of what is asked to be approved first
+// of all. These two stand in for the standard macros in all that follows,
+// so that a line added later cannot go round it.
+macro_rules! println {
+    () => {
+        ::std::println!()
+    };
+    ($($arg:tt)*) => {
+        ::std::println!("{}", limen_proto::printable(&::std::format!($($arg)*)))
+    };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        ::std::eprintln!("{}", limen_proto::printable(&::std::format!($($arg)*)))
+    };
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        // As a returned error is printed, and through the same door.
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     let cli = Cli::parse();
     // Before anything looks at the modules: what an older Limen installed
     // is moved to where this one keeps it. Not from `supervise`, which runs

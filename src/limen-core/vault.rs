@@ -83,7 +83,7 @@ pub fn claim_for_module(v: &mut Vault, module: &str, home: &Path) -> R<()> {
         return Ok(());
     };
     if let Some(previous) = v.claim(&module_ns(module), &owner, limen_registry::same_owner)? {
-        eprintln!(
+        limen_proto::say!(
             "[vault] {module}: wiped the secrets left by the module of {previous}; this one is of {owner}"
         );
     }

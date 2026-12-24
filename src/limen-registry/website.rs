@@ -118,7 +118,7 @@ fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<h
         let asked = answer.retry_after.map(Duration::from_secs);
         match asked {
             Some(asked) if wait == Wait::Yes && asked <= MAX_WAIT => {
-                eprintln!("[registry] the website asks to wait {} s", asked.as_secs());
+                limen_proto::say!("[registry] the website asks to wait {} s", asked.as_secs());
                 std::thread::sleep(asked);
                 answer = once()?;
             }
@@ -370,7 +370,7 @@ impl Catalogue {
                 match serde_json::from_value::<CatalogueEntry>(said) {
                     Ok(entry) => Some(entry),
                     Err(e) => {
-                        eprintln!("[registry] the catalogue's entry for {name} cannot be read, and is left out: {e}");
+                        limen_proto::say!("[registry] the catalogue's entry for {name} cannot be read, and is left out: {e}");
                         None
                     }
                 }
