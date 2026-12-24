@@ -304,7 +304,15 @@ pub fn install(base: &Path, rt: Runtime) -> Result<(), String> {
     })?;
     install_from(base, rt, src, |url, archive| {
         let status = std::process::Command::new("curl")
-            .args(["-sSL", "-o"])
+            .args([
+                "-sSL",
+                "--globoff",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "-o",
+            ])
             .arg(archive)
             .arg(url)
             .no_console()

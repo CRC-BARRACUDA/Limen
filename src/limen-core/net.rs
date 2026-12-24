@@ -17,7 +17,16 @@ fn quoted(v: &str) -> String {
 
 fn run(config: &str, extra: &[&str]) -> Result<std::process::Output> {
     let mut child = Command::new("curl")
-        .args(["-sS", "--max-time", "30"])
+        // An address is asked as it is written (`{a,b}` and `[1-9]` in one
+        // are not expanded into several), and by http or https only.
+        .args([
+            "-sS",
+            "--globoff",
+            "--proto",
+            "=http,https",
+            "--max-time",
+            "30",
+        ])
         .args(extra)
         .args(["--config", "-"])
         .stdin(Stdio::piped())

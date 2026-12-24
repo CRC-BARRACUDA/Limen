@@ -676,6 +676,64 @@ fn a_redirect_is_followed_within_the_website_and_nowhere_else() {
     assert!(!dir.join("source.tar.gz").exists());
     assert!(web.asked("/elsewhere/").is_empty());
 
+    // An address that curl would expand into several: braces that hide a
+    // second address behind a port list (the host before `@` is not the
+    // one asked), and a range. Nothing is expanded: no request reaches
+    // the other host, and a range is one address, as it is written.
+    let port = web.base.rsplit(':').next().unwrap();
+    web.put("/elsewhere/rd-glob", 200, ok.clone());
+    web.say(
+        &format!("{P}/modules/barracuda/rd-glob"),
+        to(format!(
+            "http://127.0.0.1:{{{port}/site/nothing,1@localhost:{port}/elsewhere/rd-glob}}"
+        )),
+    );
+    let err = website::module(B, "rd-glob", Wait::Yes).unwrap_err();
+    assert!(
+        matches!(&err, WebError::Unavailable(why) if why.contains("not followed")),
+        "{err:?}"
+    );
+    assert!(
+        web.asked("/elsewhere/").is_empty(),
+        "{:?}",
+        web.asked("/elsewhere/")
+    );
+    for n in 1..=3 {
+        web.put(
+            &format!("{P}/modules/barracuda/rd-range{n}"),
+            200,
+            ok.clone(),
+        );
+    }
+    web.say(
+        &format!("{P}/modules/barracuda/rd-range"),
+        to(format!("{}{P}/modules/barracuda/rd-range[1-3]", web.base)),
+    );
+    let _ = website::module(B, "rd-range", Wait::Yes);
+    assert!(
+        (1..=3).all(|n| web
+            .asked(&format!("{P}/modules/barracuda/rd-range{n}"))
+            .is_empty()),
+        "a range was expanded into several requests"
+    );
+
+    // Another service of the same machine: this one would take the
+    // request, and is not asked.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    other.set_nonblocking(true).unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    web.say(
+        &format!("{P}/modules/barracuda/rd-port"),
+        to(format!("http://127.0.0.1:{other_port}/internal")),
+    );
+    let err = website::module(B, "rd-port", Wait::Yes).unwrap_err();
+    assert!(
+        matches!(&err, WebError::Unavailable(why)
+            if why.contains("another port or protocol of the site") && why.contains("not followed")),
+        "{err:?}"
+    );
+    assert!(other.accept().is_err(), "the other service was asked");
+
     // Round and round within the website: given up, not followed for ever.
     web.say(
         &format!("{P}/modules/barracuda/rd-loop"),

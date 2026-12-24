@@ -74,13 +74,64 @@ pub(crate) fn host_of(url: &str) -> String {
     host.to_lowercase()
 }
 
+/// An address's protocol, host and port — the port its protocol has when it
+/// names none. `None`: not `http` or `https`, or a port that is not a number.
+pub(crate) fn origin_of(url: &str) -> Option<(String, String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let port = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map_or("", |(_, after)| after),
+        None => host_port.split_once(':').map_or("", |(_, port)| port),
+    };
+    let port = match port.strip_prefix(':').unwrap_or(port) {
+        "" => default,
+        number => number.parse().ok()?,
+    };
+    let host = host_of(url);
+    (!host.is_empty()).then_some((scheme, host, port))
+}
+
+/// Whether an answer from `from` may send the request on to `to`: only to
+/// the same host, by `http` or `https`, on the same port — or from `http`
+/// to `https`, each on its own port — and never from `https` to `http`.
+/// The error says what `to` is instead.
+pub(crate) fn may_follow(from: &str, to: &str) -> std::result::Result<(), String> {
+    let asked = origin_of(from);
+    let Some((scheme, host, port)) = origin_of(to) else {
+        return Err(format!("another site ({})", host_of(to)));
+    };
+    let Some((from_scheme, from_host, from_port)) = asked else {
+        return Err(format!("another site ({host})"));
+    };
+    if host != from_host {
+        return Err(format!("another site ({host})"));
+    }
+    let upgraded = from_scheme == "http" && scheme == "https" && from_port == 80 && port == 443;
+    if (scheme == from_scheme && port == from_port) || upgraded {
+        return Ok(());
+    }
+    Err(format!(
+        "another port or protocol of the site ({scheme}://{host}:{port})"
+    ))
+}
+
 /// A GET whose answer is read whatever its status. An error is no answer at
 /// all: curl could not run, reached nobody, or was not answered in time.
 ///
-/// A redirect is followed only to the host that was asked — another path,
-/// `http` to `https`. One that leads to another host is an error, and that
-/// host is not asked: what is asked for is asked of the website, and it is
-/// not for an answer to send the request to GitHub or anywhere else.
+/// A redirect is followed only to the host that was asked, on the port and
+/// by the protocol it was asked on — another path, or `http` to `https`
+/// ([`may_follow`]). One that leads anywhere else is an error, and nothing
+/// is asked there: what is asked for is asked of the website, and it is not
+/// for an answer to send the request to GitHub, or to another service of
+/// the same machine. The address is given to curl as it is written: braces
+/// and brackets in it are not curl's to expand into other addresses.
 pub(crate) fn ask(url: &str, how: Ask) -> Result<Response> {
     let mut at = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
@@ -89,11 +140,10 @@ pub(crate) fn ask(url: &str, how: Ask) -> Result<Response> {
         else {
             return Ok(answer);
         };
-        let (from, to) = (host_of(&at), host_of(&onward));
-        if to.is_empty() || to != from {
+        if let Err(where_to) = may_follow(&at, &onward) {
             bail!(
-                "{at} sends the request on to another site ({to}), and Limen asks the website \
-                 only: not followed"
+                "{at} sends the request on to {where_to}, and Limen asks the website only: \
+                 not followed"
             );
         }
         at = onward;
@@ -104,7 +154,9 @@ pub(crate) fn ask(url: &str, how: Ask) -> Result<Response> {
 /// One request, and where its answer says to go instead, if it says so.
 fn ask_once(url: &str, how: &Ask) -> Result<(Response, Option<String>)> {
     let mut cmd = Command::new("curl");
-    cmd.args(["-sS"]);
+    // The address as it is written, with nothing in it expanded (`{a,b}`,
+    // `[1-9]` are curl's way to ask several), and by http or https only.
+    cmd.args(["-sS", "--globoff", "--proto", "=http,https"]);
     if how.impatient {
         cmd.args(["--connect-timeout", "10"]);
         match how.to_file {
@@ -191,5 +243,67 @@ fn with_headers(cmd: &mut Command, accept: Option<&str>, token: Option<&str>) {
     }
     if let Some(t) = token {
         cmd.arg("-H").arg(format!("Authorization: Bearer {t}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_redirect_stays_on_the_host_the_port_and_the_protocol() {
+        let site = "https://limen.example/api/v1/modules";
+        // Another path of the same site, however the site is written.
+        for to in [
+            "https://limen.example/api/v1/elsewhere",
+            "https://LIMEN.example:443/x",
+            "https://user@limen.example/x",
+        ] {
+            assert_eq!(may_follow(site, to), Ok(()), "{to}");
+        }
+        // From http to https, each on its own port; and on one port.
+        assert_eq!(
+            may_follow("http://limen.example/a", "https://limen.example/a"),
+            Ok(())
+        );
+        assert_eq!(
+            may_follow("http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b"),
+            Ok(())
+        );
+
+        // Another host, in each way one can be written.
+        for to in [
+            "https://elsewhere.test/a/b",
+            "https://limen.example.evil.test/x",
+            "https://limen.example@evil.test/x",
+            "https://evil.test/limen.example",
+            "//evil.test/x",
+            "https:///x",
+        ] {
+            let why = may_follow(site, to).unwrap_err();
+            assert!(why.starts_with("another site"), "{to}: {why}");
+        }
+        // The same host, and not the service that was asked.
+        for (from, to) in [
+            (site, "http://limen.example/x"),
+            (site, "https://limen.example:8443/x"),
+            (site, "https://limen.example:22/x"),
+            ("http://127.0.0.1:8080/a", "http://127.0.0.1:9090/a"),
+            ("http://127.0.0.1:8080/a", "https://127.0.0.1:8080/a"),
+            ("http://127.0.0.1:8080/a", "https://127.0.0.1/a"),
+        ] {
+            let why = may_follow(from, to).unwrap_err();
+            assert!(why.starts_with("another port or protocol"), "{to}: {why}");
+        }
+        // Neither http nor https, and a port that is no number: nowhere.
+        for to in [
+            "gopher://limen.example/x",
+            "file:///etc/passwd",
+            "ftp://limen.example/x",
+            "https://limen.example:{443/,1@evil.test:443/}",
+            "https://limen.example:44a/x",
+        ] {
+            assert!(may_follow(site, to).is_err(), "{to}");
+        }
     }
 }
