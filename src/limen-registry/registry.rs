@@ -232,12 +232,58 @@ impl Need {
 struct Here {
     lock: Lockfile,
     needs: Vec<Need>,
+    /// The user's own modules that are on no record — put into `local/` by
+    /// hand — by the name in their manifest: the version, and the
+    /// directory's name. They run, and before any other of the name.
+    by_hand: BTreeMap<String, (String, String)>,
+}
+
+/// Whose the module that runs under a name is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// The user's own, in `local/`.
+    Own,
+    /// The team's: from the website, or from the team's repository by an
+    /// older Limen.
+    Team,
+    /// Somebody else's, left by an older Limen.
+    Other,
+}
+
+/// What runs under a name, as a dependency finds it.
+struct Runs {
+    version: String,
+    whose: Whose,
+    /// `local/helper`, `github/helper`: what it is removed by.
+    full_name: String,
 }
 
 impl Here {
-    /// The version of `name` that runs, if one does.
-    fn running(&self, name: &str) -> Option<&LockEntry> {
-        self.lock.entry(name).filter(|e| e.active.is_some())
+    /// What runs under `name`, if anything does: the user's own copy
+    /// first, on record or not, as the loader takes them.
+    fn running(&self, name: &str) -> Option<Runs> {
+        let recorded = self.lock.entry(name).filter(|e| e.active.is_some());
+        if let Some((version, dir)) = self.by_hand.get(name)
+            && recorded.is_none_or(|e| e.source != PATH)
+        {
+            return Some(Runs {
+                version: version.clone(),
+                whose: Whose::Own,
+                full_name: format!("{LOCAL_DIR}/{dir}"),
+            });
+        }
+        let entry = recorded?;
+        let whose = match entry.source.as_str() {
+            PATH => Whose::Own,
+            WEBSITE if entry.owner == Some(LockOwner::Team) => Whose::Team,
+            GIT if crate::release::is_team_repo(&entry.repo) => Whose::Team,
+            _ => Whose::Other,
+        };
+        Some(Runs {
+            version: entry.version().to_string(),
+            whose,
+            full_name: entry.full_name(),
+        })
     }
 }
 
@@ -1094,7 +1140,41 @@ impl Registry {
                 needs.extend(needs_of(&manifest));
             }
         }
-        Ok(Here { lock, needs })
+        // And the user's own that are on no record: a directory put into
+        // `local/` by hand is a module that runs.
+        let mut by_hand = BTreeMap::new();
+        let local = self.modules_dir().join(LOCAL_DIR);
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&local)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|dir| dir.is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let (Some(dir_name), Ok(manifest)) = (
+                dir.file_name().and_then(|n| n.to_str()),
+                Manifest::from_dir(&dir),
+            ) else {
+                continue;
+            };
+            let name = manifest.module.name.clone();
+            if lock.named(&name).any(|m| m.owner_dir() == LOCAL_DIR) || by_hand.contains_key(&name)
+            {
+                continue;
+            }
+            needs.extend(needs_of(&manifest));
+            by_hand.insert(
+                name,
+                (manifest.module.version.clone(), dir_name.to_string()),
+            );
+        }
+        Ok(Here {
+            lock,
+            needs,
+            by_hand,
+        })
     }
 
     /// [`Registry::install_from`], with what is fetched left to `fetch`: it
@@ -1459,7 +1539,7 @@ impl Registry {
                     && !acc.contains_key(&need.by)
                     && here
                         .running(&name)
-                        .is_some_and(|now| need.allows(now.version()))
+                        .is_some_and(|now| need.allows(&now.version))
                     && !need.allows(&version)
             })
         {
@@ -1619,19 +1699,19 @@ impl Registry {
         }
         // What runs here under that name.
         if let Some(runs) = here.running(&on) {
-            if need.allows(runs.version()) {
+            if need.allows(&runs.version) {
                 return Ok(());
             }
             // The user's own copy is what would go on running, whatever
             // was installed beside it.
-            if runs.source == PATH {
+            if runs.whose == Whose::Own {
                 bail!(
                     "{}, and your own copy {} ({}) runs in place of it. Remove that copy \
                      (limen-cli remove {}) or bring it to a version that will do",
                     need.said(),
-                    runs.full_name(),
-                    runs.version(),
-                    runs.full_name()
+                    runs.full_name,
+                    runs.version,
+                    runs.full_name
                 );
             }
         }

@@ -2173,3 +2173,79 @@ fn an_update_goes_on_past_a_module_it_cannot_update() {
         "asked once, not per module"
     );
 }
+
+/// A module the user put into `local/` by hand is installed: it runs, so a
+/// dependency on its name is checked against it, as against a copy that
+/// `add` made.
+#[test]
+fn a_dependency_sees_a_module_put_into_local_by_hand() {
+    let (_held, web) = site();
+    let needs = |name: &str, on: &str, requirement: &str| {
+        let dir = module(name, "1.0.0");
+        let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+        std::fs::write(
+            dir.join("limen.toml"),
+            format!("{manifest}\n[dependencies]\n{on} = \"{requirement}\"\n"),
+        )
+        .unwrap();
+        dir
+    };
+    let reg = registry();
+    // The catalogue has no `hand-helper`; the user has one, by hand, in a
+    // directory of another name.
+    web.catalogue(&[("hand-user", "", "1.0.0"), ("hand-strict", "", "1.0.0")]);
+    copy(
+        &module("hand-helper", "0.1.0"),
+        &reg.modules_dir().join("local/my-helper"),
+    );
+    web.release(
+        "hand-user",
+        "",
+        "1.0.0",
+        &needs("hand-user", "hand-helper", "*"),
+    );
+    let report = reg.add("hand-user").unwrap();
+    let names: Vec<_> = report.installed.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["hand-user"]);
+    assert!(
+        web.asked(&format!("{P}/modules/barracuda/hand-helper"))
+            .is_empty(),
+        "what is here was not asked for"
+    );
+
+    // One that needs a newer version than the copy by hand: refused, with
+    // the copy named — it is the one that would go on running.
+    web.release(
+        "hand-strict",
+        "",
+        "1.0.0",
+        &needs("hand-strict", "hand-helper", ">=0.2"),
+    );
+    let err = format!("{:#}", reg.add("hand-strict").unwrap_err());
+    assert!(
+        err.contains("hand-strict 1.0.0 needs hand-helper >=0.2")
+            && err.contains("your own copy local/my-helper (0.1.0) runs in place of it")
+            && err.contains("limen-cli remove local/my-helper"),
+        "{err}"
+    );
+    assert!(reg.list().unwrap().iter().all(|m| m.name != "hand-strict"));
+
+    // And what the copy by hand needs itself holds an update back.
+    copy(
+        &needs("hand-pin", "hand-user", "<2"),
+        &reg.modules_dir().join("local/hand-pin"),
+    );
+    web.catalogue(&[("hand-user", "", "2.0.0")]);
+    let newer = module("hand-user", "2.0.0");
+    web.release("hand-user", "", "2.0.0", &newer);
+    let report = reg.update(None).unwrap();
+    assert!(report.installed.is_empty(), "{:?}", report.notes);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("does not go with hand-pin 1.0.0")),
+        "{:?}",
+        report.notes
+    );
+}
