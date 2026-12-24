@@ -448,12 +448,35 @@ fn run() -> Result<()> {
             if items.is_empty() {
                 println!("no installed modules to verify");
             }
+            // By its full name: of two modules of one name, which it is.
             for item in &items {
                 match &item.status {
-                    VerifyStatus::Ok => println!("ok       {}", item.name),
-                    VerifyStatus::Missing => println!("MISSING  {}", item.name),
-                    VerifyStatus::Modified { .. } => println!("MODIFIED {}", item.name),
+                    VerifyStatus::Ok => println!("ok       {}", item.full_name),
+                    VerifyStatus::Missing if item.from_website => println!(
+                        "MISSING  {}  (its files are gone; fetch them again: limen-cli update {})",
+                        item.full_name, item.name
+                    ),
+                    VerifyStatus::Missing => println!(
+                        "MISSING  {}  (its files are gone; add it again, or remove it: limen-cli remove {})",
+                        item.full_name, item.full_name
+                    ),
+                    VerifyStatus::Modified { .. } => println!(
+                        "MODIFIED {}  (its files are not the ones that were installed)",
+                        item.full_name
+                    ),
                 }
+            }
+            // A check that a script runs: it fails when something is not
+            // as it was installed.
+            let wrong = items
+                .iter()
+                .filter(|item| item.status != VerifyStatus::Ok)
+                .count();
+            if wrong > 0 {
+                bail!(
+                    "{wrong} of {} installed module(s) are not as they were installed",
+                    items.len()
+                );
             }
         }
         Command::Demo => {

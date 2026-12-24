@@ -101,6 +101,11 @@ enum Pin {
 #[derive(Debug)]
 pub struct VerifyItem {
     pub name: String,
+    /// With its owner, `barracuda/sysinfo`: of two modules of one name,
+    /// which this is.
+    pub full_name: String,
+    /// From the website: `update` fetches it again when its files are gone.
+    pub from_website: bool,
     pub status: VerifyStatus,
 }
 
@@ -809,6 +814,8 @@ impl Registry {
             };
             items.push(VerifyItem {
                 name: entry.name.clone(),
+                full_name: entry.full_name(),
+                from_website: entry.source == WEBSITE,
                 status,
             });
         }

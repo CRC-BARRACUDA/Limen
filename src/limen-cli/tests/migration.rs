@@ -125,7 +125,7 @@ fn any_other_command_moves_the_modules_first() {
     );
     let out = limen(&home, &["verify"]);
     assert!(
-        text(&out.stdout).contains("MODIFIED greeter"),
+        !out.status.success() && text(&out.stdout).contains("MODIFIED github/greeter"),
         "the digest in this lockfile is made up: {}",
         text(&out.stdout)
     );
