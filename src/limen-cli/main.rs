@@ -133,6 +133,9 @@ enum Command {
 /// Tell the registry where the website is: the one place modules come
 /// from. Settings that cannot be read are the defaults.
 fn set_the_website() {
+    // And where what it answered is kept: what a module is marked as goes
+    // by the catalogue as it was last had, here as in the window.
+    limen_registry::set_registry_cache_dir(paths::home());
     limen_registry::set_website(Config::load().unwrap_or_default().website_api());
 }
 
