@@ -9,7 +9,7 @@ turns small, single-purpose modules into a unified console. Instead of one
 monolithic tool, you compose *capabilities* (endpoint queries, system
 operations, …), each shipped as an independent module in whatever language fits.
 Limen discovers them, brokers calls between them over one contract, manages their
-install and trust from GitHub, and renders the UI each module draws for itself.
+install and trust from the Limen website, and renders the UI each module draws for itself.
 
 Put very simply: Limen is an engine that brings modules together in one place and
 lets them interact with one another.
@@ -56,8 +56,9 @@ lets them interact with one another.
 - **Permissions & consent.** Manifests declare sensitive permissions (admin,
   network, subprocess, filesystem, elevated methods). Elevated methods prompt
   for consent at invocation time; granted trust is digest-pinned in `trust.json`.
-- **Self-update.** On launch the app checks GitHub releases in the background and
-  offers an in-app update if a newer version is published.
+- **Self-update.** On launch the app asks the Limen website in the background and
+  offers an in-app update if a newer version is published. An update is installed
+  only when the team's signature on it holds.
 - **Multi-language UI.** The app ships in English and Ukrainian — taken from the
   OS locale on first run, switchable in Settings. Modules translate their own
   views through the SDK, so their text follows the same setting.
@@ -69,7 +70,7 @@ src/
   limen-proto      the JSON-RPC contract + manifest types
   limen-host       runtime, module loader, capability broker, services for modules
   limen-core       the engine + on-disk conventions (paths, config, setup, update)
-  limen-registry   GitHub package manager (install / lock / trust / verify)
+  limen-registry   package manager for the Limen website (install / lock / trust / verify)
   limen-cli        command-line frontend   (binary: limen-cli)
   limen-gui        egui/eframe desktop app  (binary: Limen)
   limen-sdk-rust   Rust module SDK (incl. a UI builder)
@@ -169,14 +170,17 @@ limen-cli describe <cap>       show a capability provider's self-description
 limen-cli run <cap> <method>   invoke a capability method (--params JSON, --target ID)
 limen-cli add <ref>            install a module + deps (its name[@ver], or a local path)
 limen-cli list                 list installed modules from the lockfile
-limen-cli source               show where modules come from: the website, or GitHub and why
-limen-cli update [name]        re-fetch and reinstall modules (all, or one by name)
+limen-cli source               show where modules come from: the Limen website, and whether it answers
+limen-cli update [name]        bring modules to their newest release (all, or one by name);
+                               what is not newer, and your own copies, stay as they are
 limen-cli remove <name>        uninstall a module
 limen-cli permissions          show every module's declared permissions and trust status
 limen-cli trust <name>         approve a module (pins its current content digest)
 limen-cli untrust <name>       revoke approval
-limen-cli verify               sha256 tamper-check installed modules vs the lockfile
-limen-cli demo                 run the built-in cross-language, cross-transport demo
+limen-cli verify               sha256 tamper-check installed modules vs the lockfile;
+                               fails when one is changed or missing
+limen-cli demo                 run the cross-language, cross-transport demo (needs the demo modules,
+                               which are in the source tree, not in an installed Limen)
 ```
 
 ## Writing a module

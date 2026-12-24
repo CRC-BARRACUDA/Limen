@@ -87,7 +87,8 @@ enum Command {
     /// Show where modules and updates come from: the Limen website's
     /// address, and whether it answers now.
     Source,
-    /// Re-fetch and reinstall installed modules (all, or one by name).
+    /// Bring installed modules to their newest release (all, or one by
+    /// name). What is not newer, and your own copies, stay as they are.
     Update {
         name: Option<String>,
         /// Gone: see `add`.
@@ -126,7 +127,8 @@ enum Command {
     /// Check FILE against a detached signature with the team's keys built into
     /// this Limen, and say whose it is. Fails unless it is the team's.
     VerifySignature { file: PathBuf, signature: PathBuf },
-    /// Run the built-in cross-language, cross-transport demo.
+    /// Run the cross-language, cross-transport demo. It needs the demo
+    /// modules, which are in the source tree and not in an installed Limen.
     Demo,
 }
 
