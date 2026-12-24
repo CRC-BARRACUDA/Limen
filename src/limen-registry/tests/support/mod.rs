@@ -23,11 +23,25 @@ pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// How long the server stops half way through the body.
+    pub pause: std::time::Duration,
 }
 
 impl Reply {
     pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
-        Reply { status, headers: Vec::new(), body: body.into() }
+        Reply {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+            pause: std::time::Duration::ZERO,
+        }
+    }
+
+    /// The same answer, sent slowly: half of it, then a wait of `ms`
+    /// milliseconds, then the rest — a download that is under way for a while.
+    pub fn slowly(mut self, ms: u64) -> Self {
+        self.pause = std::time::Duration::from_millis(ms);
+        self
     }
 
     pub fn header(mut self, name: &str, value: &str) -> Self {
@@ -107,7 +121,13 @@ impl Fake {
             )
             .as_bytes(),
         );
-        let _ = stream.write_all(&reply.body);
+        let (first, rest) = reply.body.split_at(reply.body.len() / 2);
+        let _ = stream.write_all(first);
+        if !reply.pause.is_zero() {
+            let _ = stream.flush();
+            std::thread::sleep(reply.pause);
+        }
+        let _ = stream.write_all(rest);
     }
 
     pub fn put(&self, path: &str, status: u16, body: impl Into<Vec<u8>>) {

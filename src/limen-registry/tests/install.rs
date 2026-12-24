@@ -1607,3 +1607,134 @@ fn a_native_modules_library_never_comes_in_the_archive() {
             .is_file()
     );
 }
+
+/// The website's `signed-demo` 1.2.3, signed, its files sent over `ms`
+/// milliseconds.
+fn publish_slowly(web: &Fake, ms: u64) {
+    let slug = "CRC-BARRACUDA/limen-web-signed";
+    web.catalogue(&[("signed-demo", slug, "1.2.3")]);
+    web.publish(
+        "signed-demo",
+        slug,
+        "1.2.3",
+        &fixture("signed-module"),
+        Some(&signature()),
+        &[],
+    );
+    let source = support::archive("signed-demo-1.2.3", &fixture("signed-module"));
+    web.say(
+        &format!("{P}/modules/barracuda/signed-demo/versions/1.2.3/source"),
+        vec![Reply::new(200, source).slowly(ms)],
+    );
+}
+
+#[test]
+fn another_limen_at_work_does_not_take_this_ones_download() {
+    let (_held, web) = site();
+    publish_slowly(web, 1500);
+    let home = tmp("home");
+
+    // One Limen is downloading; another, in the same home, ends meanwhile:
+    // an install that fails at once, and one that succeeds.
+    let first = {
+        let home = home.clone();
+        std::thread::spawn(move || {
+            Registry::new(home)
+                .with_keys(test_keys())
+                .add("signed-demo")
+                .map(|report| report.installed.len())
+                .map_err(|e| format!("{e:#}"))
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let other = Registry::new(&home).with_keys(test_keys());
+    assert!(other.add("file:/nowhere/at/all").is_err());
+    let mine = module("mine", "0.1.0");
+    other.add(mine.to_str().unwrap()).unwrap();
+
+    assert_eq!(first.join().unwrap(), Ok(1));
+    let reg = Registry::new(&home).with_keys(test_keys());
+    let all = reg.verify().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|m| m.status == VerifyStatus::Ok), "{all:?}");
+    assert!(!home.join(".tmp").exists(), "nothing is left behind");
+}
+
+#[test]
+fn the_same_module_installed_twice_at_once_is_installed() {
+    let (_held, web) = site();
+    publish_slowly(web, 300);
+    let home = tmp("home");
+    Registry::new(&home)
+        .with_keys(test_keys())
+        .add("signed-demo")
+        .unwrap();
+
+    // Installed already, and added again by two Limens at once, and again
+    // by four: each ends well, and the module is there after each round.
+    for round in 0..3 {
+        let at_once: Vec<_> = (0..2 + round)
+            .map(|_| {
+                let home = home.clone();
+                std::thread::spawn(move || {
+                    Registry::new(home)
+                        .with_keys(test_keys())
+                        .add("signed-demo")
+                        .map(|_| ())
+                        .map_err(|e| format!("{e:#}"))
+                })
+            })
+            .collect();
+        for one in at_once {
+            assert_eq!(one.join().unwrap(), Ok(()), "round {round}");
+        }
+        let reg = Registry::new(&home).with_keys(test_keys());
+        assert_eq!(
+            reg.verify().unwrap()[0].status,
+            VerifyStatus::Ok,
+            "round {round}"
+        );
+        assert!(
+            home.join("modules/barracuda/signed-demo/1.2.3/main.py")
+                .is_file()
+        );
+        assert!(!home.join(".tmp").exists(), "round {round}");
+    }
+}
+
+#[test]
+fn an_update_brings_back_a_module_whose_files_are_gone() {
+    let (_held, web) = site();
+    publish_slowly(web, 0);
+    let reg = registry();
+    reg.add("signed-demo").unwrap();
+    let dir = reg.modules_dir().join("barracuda/signed-demo/1.2.3");
+
+    // On record, and not on the disk: the whole directory, or its manifest.
+    for gone in [dir.clone(), dir.join("limen.toml")] {
+        if gone.is_dir() {
+            std::fs::remove_dir_all(&gone).unwrap();
+        } else {
+            std::fs::remove_file(&gone).unwrap();
+        }
+        assert_ne!(reg.verify().unwrap()[0].status, VerifyStatus::Ok);
+
+        let report = reg.update(None).unwrap();
+        assert_eq!(report.installed.len(), 1, "{:?}", report.notes);
+        assert_eq!(report.installed[0].version(), "1.2.3");
+        assert!(
+            report.notes.contains(
+                &"signed-demo: its files were missing; 1.2.3 is fetched again".to_string()
+            ),
+            "{:?}",
+            report.notes
+        );
+        assert_eq!(reg.verify().unwrap()[0].status, VerifyStatus::Ok);
+        assert_eq!(reg.list().unwrap()[0].signed_by(), "test team");
+    }
+
+    // Whole again: left as it is.
+    let report = reg.update(None).unwrap();
+    assert!(report.installed.is_empty());
+    assert_eq!(report.notes, ["signed-demo: nothing newer released"]);
+}

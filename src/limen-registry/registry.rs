@@ -302,11 +302,23 @@ pub struct Registry {
     accept_unsigned: bool,
     /// The keys to check against, when not the team's (tests).
     keys: Option<std::sync::Arc<limen_sign::Keyring>>,
+    /// This registry's own directory under `.tmp`: see [`Registry::temp_root`].
+    temp: String,
 }
 
 impl Registry {
     pub fn new(home: impl Into<PathBuf>) -> Self {
-        Self { home: home.into(), accept_unsigned: false, keys: None }
+        let temp = format!(
+            "{}-{}",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::SeqCst)
+        );
+        Self {
+            home: home.into(),
+            accept_unsigned: false,
+            keys: None,
+            temp,
+        }
     }
 
     /// Install modules that are not signed by the team as well — what the user
@@ -337,8 +349,36 @@ impl Registry {
         self.home.join("limen.lock")
     }
 
+    /// Where this registry fetches to: a directory of its own under the
+    /// home's `.tmp`, named by the process. Another Limen at work in the
+    /// same home has another, and neither deletes what is not its own.
     fn temp_root(&self) -> PathBuf {
-        self.home.join(".tmp")
+        self.home.join(".tmp").join(&self.temp)
+    }
+
+    /// Delete what this registry fetched, and `.tmp` itself once nothing is
+    /// in it. What another Limen left there by being killed goes after a
+    /// day: one still at work has touched its directory since.
+    fn clear_temp(&self) {
+        let _ = std::fs::remove_dir_all(self.temp_root());
+        let shared = self.home.join(".tmp");
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        for left in std::fs::read_dir(&shared).into_iter().flatten().flatten() {
+            let old = left
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age > day);
+            if old {
+                let path = left.path();
+                if std::fs::remove_dir_all(&path).is_err() {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        // Only if it is empty.
+        let _ = std::fs::remove_dir(&shared);
     }
 
     /// Install a module (and its dependency graph) from a ref: a name of
@@ -466,6 +506,14 @@ impl Registry {
             entry,
             entry.active.as_deref()?,
         ))
+    }
+
+    /// Whether the module on record is not on the disk: no directory of the
+    /// version that runs, or none with a manifest in it.
+    fn missing(&self, entry: &LockEntry) -> bool {
+        !self
+            .dir_of(entry)
+            .is_some_and(|dir| dir.join("limen.toml").is_file())
     }
 
     /// The lockfile, to be changed: with the lock taken, and read after it
@@ -887,6 +935,24 @@ impl Registry {
                 }
                 (None, Some(spec)) => match self.newer(spec, entry, &catalogue)? {
                     Newer::To(spec, pin) => (spec, pin),
+                    // Nothing newer, and its files are gone from the disk:
+                    // the version on record is fetched again.
+                    Newer::Nothing if entry.source == WEBSITE && self.missing(entry) => {
+                        report.notes.push(format!(
+                            "{}: its files were missing; {} is fetched again",
+                            entry.name,
+                            entry.version()
+                        ));
+                        (
+                            SourceSpec::Website {
+                                name: entry.name.clone(),
+                            },
+                            Pin::Website {
+                                name: entry.name.clone(),
+                                version: entry.version().to_string(),
+                            },
+                        )
+                    }
                     Newer::Nothing => {
                         report.notes.push(format!("{}: nothing newer released", entry.name));
                         continue;
@@ -983,7 +1049,7 @@ impl Registry {
             for r in resolved.values() {
                 let _ = std::fs::remove_dir_all(&r.tempdir);
             }
-            let _ = std::fs::remove_dir_all(self.temp_root());
+            self.clear_temp();
         };
         if let Err(e) = result {
             cleanup(&resolved);
@@ -1117,8 +1183,10 @@ impl Registry {
 
         let mut lock = lock;
         let mut report = InstallReport { notes: replaced, ..InstallReport::default() };
-        std::fs::create_dir_all(self.modules_dir())
-            .with_context(|| format!("creating {}", self.modules_dir().display()))?;
+        if let Err(e) = std::fs::create_dir_all(self.modules_dir()) {
+            cleanup(&resolved);
+            return Err(e).with_context(|| format!("creating {}", self.modules_dir().display()));
+        }
 
         // What each took the place of, where an older Limen left it.
         let mut leftovers = Vec::new();
@@ -1145,9 +1213,25 @@ impl Registry {
                 );
             }
             // The same version again, or the copy made before: over itself.
-            let _ = std::fs::remove_dir_all(&dest);
-            place(&r.tempdir, &dest)
-                .with_context(|| format!("installing {name} into {}", dest.display()))?;
+            // What is there is moved aside and goes only once the new one
+            // is in its place; if that fails it is put back, and what was
+            // installed before this module stays on record.
+            let placed = replace(&r.tempdir, &dest, &self.temp_root())
+                .and_then(|()| digest_dir(&dest))
+                .with_context(|| format!("installing {name} into {}", dest.display()));
+            let digest = match placed {
+                Ok(digest) => digest,
+                Err(e) => {
+                    let saved = if report.installed.is_empty() {
+                        Ok(())
+                    } else {
+                        lock.save(&self.lock_path())
+                    };
+                    cleanup(&resolved);
+                    saved?;
+                    return Err(e);
+                }
+            };
             let (signed_by, fingerprint) = match &r.signature {
                 Some(limen_sign::Verdict::Valid(signer)) => {
                     (signer.name.clone(), signer.fingerprint.clone())
@@ -1169,7 +1253,7 @@ impl Registry {
                 // The one version: the one it replaces is deleted below.
                 installed: vec![Installed {
                     version: r.version.clone(),
-                    digest: digest_dir(&dest)?,
+                    digest,
                     signed_by,
                     fingerprint,
                     commit: r.commit.clone(),
@@ -1716,6 +1800,49 @@ fn library_in(dir: &Path, entry: &str) -> Option<String> {
     })
 }
 
+/// [`place`] where a module may be already: that one is moved aside, into
+/// `aside` — this registry's own temporary directory, cleared afterwards —
+/// and is deleted only when the new one is in its place. If the new one
+/// cannot be put there the old one is put back, so that a failure leaves
+/// what was installed.
+fn replace(from: &Path, to: &Path, aside: &Path) -> Result<()> {
+    if to.symlink_metadata().is_err() {
+        return place(from, to);
+    }
+    static N: AtomicU64 = AtomicU64::new(0);
+    let name = to.file_name().and_then(|n| n.to_str()).unwrap_or("module");
+    let _ = std::fs::create_dir_all(aside);
+    let mut out = aside.join(format!("outgoing-{}", N.fetch_add(1, Ordering::SeqCst)));
+    if std::fs::rename(to, &out).is_err() {
+        // Another file system: beside it, then.
+        out = to.with_file_name(format!(".{name}.outgoing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::rename(to, &out).with_context(|| {
+            format!(
+                "moving the installed {} out of the way (is the module running?)",
+                to.display()
+            )
+        })?;
+    }
+    match place(from, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_dir_all(&out);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(to);
+            let back = std::fs::rename(&out, to);
+            match back {
+                Ok(()) => Err(e),
+                Err(lost) => Err(e.context(format!(
+                    "and the installed one could not be put back ({lost}): it is at {}",
+                    out.display()
+                ))),
+            }
+        }
+    }
+}
+
 /// Put the fetched module in `from` at `to`: renamed, or — across file
 /// systems — copied.
 fn place(from: &Path, to: &Path) -> Result<()> {
@@ -1749,6 +1876,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_module_that_cannot_be_replaced_stays_as_it_was() {
+        let base = tmp("replace");
+        let installed = base.join("modules/barracuda/x/1.0.0");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(installed.join("limen.toml"), "old").unwrap();
+        let aside = base.join(".tmp/1-1");
+
+        // What was to take its place is not there: the old one is put back.
+        let err = replace(&base.join("nothing-fetched"), &installed, &aside).unwrap_err();
+        assert!(
+            !format!("{err:#}").contains("could not be put back"),
+            "{err:#}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(installed.join("limen.toml")).unwrap(),
+            "old"
+        );
+
+        // And one that is: in its place, and the old one gone.
+        let fetched = base.join(".tmp/1-1/fetch-0");
+        std::fs::create_dir_all(&fetched).unwrap();
+        std::fs::write(fetched.join("limen.toml"), "new").unwrap();
+        replace(&fetched, &installed, &aside).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(installed.join("limen.toml")).unwrap(),
+            "new"
+        );
+        assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
