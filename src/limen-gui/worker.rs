@@ -64,7 +64,9 @@ impl NoAnswer {
         match error {
             WebError::Unavailable(why) => NoAnswer::Unavailable(why.clone()),
             WebError::Busy => NoAnswer::Busy,
-            WebError::Missing { .. } => NoAnswer::Refused(error.to_string()),
+            WebError::Missing { .. } | WebError::NotSaved(_) => {
+                NoAnswer::Refused(error.to_string())
+            }
         }
     }
 

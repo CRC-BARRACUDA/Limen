@@ -41,6 +41,19 @@ pub(crate) struct Ask<'a> {
     pub to_file: Option<&'a Path>,
 }
 
+/// A download that arrived and could not be written where it was to go:
+/// this machine's trouble, not the server's.
+#[derive(Debug)]
+pub(crate) struct CannotWrite(pub String);
+
+impl std::fmt::Display for CannotWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CannotWrite {}
+
 const META: &[u8] = b"\n@@LIMEN_META@@ ";
 
 /// An error body is small. One that is not is not an error body, and is not
@@ -189,6 +202,16 @@ fn ask_once(url: &str, how: &Ask) -> Result<(Response, Option<String>)> {
     if !out.status.success() {
         if let Some(file) = how.to_file {
             let _ = std::fs::remove_file(file);
+            // curl's "could not write what was received": the disk is
+            // full, or the place cannot be written to. The server answered.
+            if out.status.code() == Some(23) {
+                return Err(CannotWrite(format!(
+                    "{} could not be written ({}): is the disk full, or the folder read-only?",
+                    file.display(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ))
+                .into());
+            }
         }
         bail!("no answer from {url}: {}", String::from_utf8_lossy(&out.stderr).trim());
     }

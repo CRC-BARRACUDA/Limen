@@ -794,3 +794,35 @@ fn a_tls_error_and_a_timeout_are_the_website_being_away() {
     );
     let _ = held.join();
 }
+
+/// A download that arrives and cannot be written — a full disk, a folder
+/// that is not there to write to — is this machine's trouble, and is said
+/// to be: not "the website is unavailable".
+#[test]
+fn a_download_that_cannot_be_written_is_not_the_website_being_away() {
+    let (_held, web) = site();
+    let dir = tmp("no-room");
+    let version: website::Version =
+        serde_json::from_str(&version_of("nr-pack", "1.0.0", "00")).unwrap();
+    web.put(
+        &format!("{P}/modules/barracuda/nr-pack/versions/1.0.0/source"),
+        200,
+        vec![7u8; 64 * 1024],
+    );
+    // Nowhere to write it: the directory is not there.
+    let err = website::source(&version, &dir.join("gone/source.tar.gz")).unwrap_err();
+    assert!(matches!(&err, WebError::NotSaved(_)), "{err:?}");
+    let said = err.to_string();
+    assert!(
+        said.contains("the download was not saved") && !said.contains("unavailable"),
+        "{said}"
+    );
+    assert_eq!(
+        web.asked(&format!(
+            "{P}/modules/barracuda/nr-pack/versions/1.0.0/source"
+        ))
+        .len(),
+        1,
+        "asked once, and answered"
+    );
+}

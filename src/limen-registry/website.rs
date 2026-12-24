@@ -67,6 +67,10 @@ pub enum WebError {
     /// captive portal, a site that has no registry yet. Try again later;
     /// what is installed keeps running meanwhile.
     Unavailable(String),
+    /// The website answered, and what it sent could not be kept on this
+    /// machine: a full disk, a folder that cannot be written to. Not the
+    /// website's doing, and waiting for it does not help.
+    NotSaved(String),
 }
 
 impl std::fmt::Display for WebError {
@@ -76,6 +80,7 @@ impl std::fmt::Display for WebError {
             WebError::Missing { description, .. } => write!(f, "the website: {description}"),
             WebError::Busy => write!(f, "the website: too many requests, try again later"),
             WebError::Unavailable(why) => write!(f, "the website is unavailable: {why}"),
+            WebError::NotSaved(why) => write!(f, "the download was not saved: {why}"),
         }
     }
 }
@@ -110,8 +115,20 @@ struct ErrorBody {
 /// `429` is waited out once here, when the caller can wait.
 fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<http::Response> {
     let once = || {
-        http::ask(url, Ask { accept: Some("application/json"), etag, impatient: true, to_file, ..Ask::default() })
-            .map_err(|e| WebError::Unavailable(format!("{e:#}")))
+        http::ask(
+            url,
+            Ask {
+                accept: Some("application/json"),
+                etag,
+                impatient: true,
+                to_file,
+                ..Ask::default()
+            },
+        )
+        .map_err(|e| match e.downcast_ref::<http::CannotWrite>() {
+            Some(here) => WebError::NotSaved(here.0.clone()),
+            None => WebError::Unavailable(format!("{e:#}")),
+        })
     };
     let mut answer = once()?;
     if answer.status == 429 {
