@@ -5,12 +5,20 @@
 #   dist/Limen-<ver>-linux-<arch>.tar.gz          distribution tarball (GUI + CLI + LICENSE)
 #   dist/Limen-<ver>-linux-<arch>.tar.gz.sha256   its checksum
 #   dist/Limen-<ver>-linux-<arch>.tar.gz.sig      its signature, by the team's key
+#   dist/Limen-<ver>-linux-<arch>.tar.gz.release.sig
+#                                                 the signature of its release statement
 #
-# The signature is what Limen's updater checks before installing (see
-# src/limen-sign). It is made with gpg and the team's key, which has to be in
-# this machine's keyring; gpg asks for its passphrase. Without the key the
-# build is left unsigned, and says so: an unsigned build installs only after a
-# warning. LIMEN_SIGN_KEY names another key; LIMEN_SIGN=0 skips signing.
+# The release statement is the line "limen-release <ver> <file> sha256:<hex>"
+# (`limen-cli release-statement`): it says which version the file is. Its
+# signature is what Limen's updater checks before installing (see
+# src/limen-core/update.rs); an update without it is refused. The file's own
+# .sig stays for Limen 0.36.0 and for checking by hand. Upload all three with
+# the build.
+#
+# Both are made with gpg and the team's key, which has to be in this
+# machine's keyring; gpg asks for its passphrase. Without the key the build
+# is left unsigned, and says so: Limen refuses to update to an unsigned
+# build. LIMEN_SIGN_KEY names another key; LIMEN_SIGN=0 skips signing.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -57,7 +65,7 @@ if [ "${LIMEN_SIGN:-1}" = "0" ]; then
     echo ">> NOT SIGNED (LIMEN_SIGN=0)"
 elif ! command -v gpg >/dev/null 2>&1 || ! gpg --list-secret-keys "$sign_key" >/dev/null 2>&1; then
     echo ">> NOT SIGNED: the signing key $sign_key is not in this machine's keyring."
-    echo "   Limen will warn before installing this build. Do not publish it as a release."
+    echo "   Limen refuses to update to this build. Do not publish it as a release."
 else
     echo ">> signing with $sign_key"
     gpg --batch --yes --local-user "$sign_key" --detach-sign -o "$dist/$stem.tar.gz.sig" "$dist/$stem.tar.gz"
@@ -71,6 +79,18 @@ else
         echo ">> the signature does not verify against the keys built into Limen" >&2
         exit 1
     fi
+    # And the statement that this file is this version, signed the same way.
+    statement="$dist/.release-statement"
+    "$stage_cli" release-statement "$ver" "$dist/$stem.tar.gz" > "$statement"
+    gpg --batch --yes --local-user "$sign_key" --detach-sign -o "$dist/$stem.tar.gz.release.sig" "$statement"
+    if "$stage_cli" verify-signature "$statement" "$dist/$stem.tar.gz.release.sig" 2>"$quiet"; then
+        :
+    elif [ -z "${LIMEN_SIGN_KEY:-}" ]; then
+        rm -f "$statement"
+        echo ">> the release statement's signature does not verify against the keys built into Limen" >&2
+        exit 1
+    fi
+    rm -f "$statement"
 fi
 
 echo

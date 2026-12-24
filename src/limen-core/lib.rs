@@ -34,6 +34,6 @@ pub use limen_host::{optional_met, runtimes::Runtime, Launch, Logger, ModuleSpec
 pub use limen_host::supervise;
 pub use setup::{can_install, install_runtime, runtime_report, RuntimeInfo, RuntimeState};
 pub use update::{
-    apply_update, check_update, is_newer, UpdateError, notify, register_notifier, restart_app, set_update_dir,
-    UpdateInfo,
+    UpdateError, UpdateInfo, apply_update, check_update, is_newer, notify, register_notifier,
+    release_statement, release_statement_of, restart_app, set_update_dir,
 };

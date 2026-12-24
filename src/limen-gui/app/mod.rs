@@ -1469,7 +1469,7 @@ impl LimenApp {
                 Event::UpdateUnsigned { unknown_key } => {
                     self.updating = false;
                     self.busy = false;
-                    self.push_log("[update] held back: not signed by the Limen team".to_string());
+                    self.push_log("[update] refused: not signed by the Limen team".to_string());
                     self.update_unsigned = Some(unknown_key);
                 }
                 Event::Fatal(e) => {

@@ -487,12 +487,22 @@ pub struct LimenAsset {
     /// The team's detached signature of the file, base64.
     #[serde(default)]
     pub signature: Option<String>,
+    /// The team's detached signature of the file's release statement —
+    /// which version of Limen the file is — base64. Published beside the
+    /// file as `<filename>.release.sig`.
+    #[serde(default)]
+    pub release_signature: Option<String>,
 }
 
 impl LimenAsset {
     /// The file's signature, as the bytes of a signature file.
     pub fn file_signature(&self) -> Option<Vec<u8>> {
         self.signature.as_deref().and_then(unbase64)
+    }
+
+    /// The release statement's signature, as the bytes of a signature file.
+    pub fn statement_signature(&self) -> Option<Vec<u8>> {
+        self.release_signature.as_deref().and_then(unbase64)
     }
 }
 

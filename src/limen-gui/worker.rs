@@ -132,8 +132,7 @@ pub enum Command {
     /// Uninstall a registry-installed module.
     RemoveModule(String),
     /// Download and apply an available app update, then restart.
-    /// `accept_unsigned`: the user said to install a build the team did not sign.
-    ApplyUpdate { info: UpdateInfo, accept_unsigned: bool },
+    ApplyUpdate { info: UpdateInfo },
     /// Re-run the app-update check (e.g. after dev mode changed the source).
     CheckUpdate,
     /// Internal: the hourly check of the website — ask it which installed
@@ -217,7 +216,7 @@ pub enum Event {
     /// A newer app version is available.
     UpdateAvailable(UpdateInfo),
     /// The update was not applied: it is not signed by the team (or by a key
-    /// that is not the team's — which). The user may install it all the same.
+    /// that is not the team's — which). Refused: the user is told, not asked.
     UpdateUnsigned { unknown_key: Option<String> },
     /// Installed git modules that have a newer release: name → latest version.
     ModuleUpdates(HashMap<String, String>),
@@ -896,10 +895,10 @@ fn run(
                     return;
                 }
             }
-            Command::ApplyUpdate { info, accept_unsigned } => {
+            Command::ApplyUpdate { info } => {
                 let _ = evt_tx.send(Event::Status("downloading update…".into()));
                 // On success this restarts the process and never returns.
-                match apply_update(&info, accept_unsigned) {
+                match apply_update(&info) {
                     Ok(()) => {}
                     Err(limen_core::UpdateError::Unsigned { unknown_key }) => {
                         let _ = evt_tx.send(Event::UpdateUnsigned { unknown_key });

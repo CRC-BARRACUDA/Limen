@@ -178,20 +178,59 @@ fn extracts_binary_from_7z() {
 }
 
 /// The team's signature installs; a wrong one never does; none, or a
-/// stranger's, only when the user said so.
+/// stranger's, only for the developer's own build from the dev-mode
+/// directory — never for one from the website.
 #[test]
 fn what_a_signature_verdict_lets_through() {
     use limen_sign::{Signer, Verdict};
     let valid = Verdict::Valid(Signer { name: "team".into(), fingerprint: "AB".into(), signed_at: None, retired: false });
     let stranger = Verdict::UnknownSigner { key: "CAFE".into() };
-    for accept in [false, true] {
-        assert_eq!(admit(&valid, accept), Ok(()));
-        assert!(matches!(admit(&Verdict::Bad("changed".into()), accept), Err(UpdateError::Refused(_))), "never, asked or not");
+    for local in [false, true] {
+        assert_eq!(admit(&valid, local), Ok(()));
+        assert!(
+            matches!(
+                admit(&Verdict::Bad("changed".into()), local),
+                Err(UpdateError::Refused(_))
+            ),
+            "never"
+        );
     }
     assert_eq!(admit(&Verdict::Unsigned, false), Err(UpdateError::Unsigned { unknown_key: None }));
     assert_eq!(admit(&stranger, false), Err(UpdateError::Unsigned { unknown_key: Some("CAFE".into()) }));
     assert_eq!(admit(&Verdict::Unsigned, true), Ok(()));
     assert_eq!(admit(&stranger, true), Ok(()));
+}
+
+/// The line that is signed for a build, to the byte: the packaging scripts
+/// write the same one, and the website checks it at upload.
+#[test]
+fn the_release_statement_is_one_fixed_line() {
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        release_statement("1.0.0", "Limen-1.0.0-linux-x86_64.tar.gz", digest),
+        format!("limen-release 1.0.0 Limen-1.0.0-linux-x86_64.tar.gz sha256:{digest}\n")
+    );
+    // The digest in lower case, however it was given.
+    assert_eq!(
+        release_statement(
+            "1.0.0",
+            "Limen-1.0.0-windows-x86_64.exe",
+            &digest.to_uppercase()
+        ),
+        format!("limen-release 1.0.0 Limen-1.0.0-windows-x86_64.exe sha256:{digest}\n")
+    );
+    // A file is a build of a version by its name.
+    assert!(names_version("Limen-1.0.0-linux-x86_64.tar.gz", "1.0.0"));
+    assert!(names_version("limen-1.0.0-windows-x86_64.exe", "1.0.0"));
+    for (file, version) in [
+        ("Limen-0.9.0-linux-x86_64.tar.gz", "2.0.0"),
+        ("Limen-1.0.01-linux-x86_64.tar.gz", "1.0.0"),
+        ("Limen-1.0.0.tar.gz", "1.0.0"),
+        ("Other-1.0.0-linux-x86_64.tar.gz", "1.0.0"),
+        ("1.0.0", "1.0.0"),
+    ] {
+        assert!(!names_version(file, version), "{file} as {version}");
+    }
 }
 
 /// A local build's signature is found beside it.
@@ -290,38 +329,59 @@ fn the_build_comes_from_the_website_and_is_checked_before_it_is_used() {
     let archive = support::archive("Limen-9.1.0", &packed);
     let name = format!("Limen-9.1.0-{os}-{arch}.tar.gz");
     let at = format!("/site/api/v1/limen/releases/9.1.0/assets/{name}");
-    let publish = |file: &str, bytes: &[u8], said_sha256: &str, signature: Option<&[u8]>| {
-        let signature = signature
-            .map(|s| format!(r#""{}""#, base64(s)))
-            .unwrap_or("null".into());
+    let keys = support::team_keys();
+    let (team, stranger) = (support::team(), support::stranger());
+    // What the team signs for a build: that this file is this version.
+    let stated = |version: &str, file: &str, bytes: &[u8]| {
+        team.sign(release_statement(version, file, &sha256(bytes)).as_bytes())
+    };
+    // The website announces `version`, with one file: its checksum as the
+    // website gives it, the file's own signature and its statement's.
+    let publish = |version: &str,
+                   file: &str,
+                   bytes: &[u8],
+                   said_sha256: &str,
+                   signature: Option<&[u8]>,
+                   statement: Option<&[u8]>| {
+        let quoted = |s: Option<&[u8]>| {
+            s.map(|s| format!(r#""{}""#, base64(s)))
+                .unwrap_or("null".into())
+        };
         // The address the document gives for the file is not where it is
         // asked for: nothing listens there, and nothing is to ask.
         web.put(
             "/site/api/v1/limen/releases/latest",
             200,
             format!(
-                r#"{{"version":"9.1.0","notes":"","assets":[{{"filename":"{file}","os":"{os}","arch":"{arch}",
+                r#"{{"version":"{version}","notes":"","assets":[{{"filename":"{file}","os":"{os}","arch":"{arch}",
                     "url":"http://127.0.0.1:9/elsewhere/{file}","size":{},"sha256":"{said_sha256}",
-                    "signature":{signature}}}]}}"#,
-                bytes.len()
+                    "signature":{},"release_signature":{}}}]}}"#,
+                bytes.len(),
+                quoted(signature),
+                quoted(statement)
             ),
         );
         web.put(
-            &format!("/site/api/v1/limen/releases/9.1.0/assets/{file}"),
+            &format!("/site/api/v1/limen/releases/{version}/assets/{file}"),
             200,
             bytes.to_vec(),
         );
         check_update("9.0.0").expect("an update")
     };
+    let fetch = |info: &UpdateInfo| fetch_update_with(info, &exe, &keys);
+    let whole = sha256(&archive);
 
-    // Not signed: held back to be asked about, and installed only on a yes.
-    let info = publish(&name, &archive, &sha256(&archive), None);
-    assert_eq!(
-        fetch_update(&info, false, &exe),
-        Err(UpdateError::Unsigned { unknown_key: None })
+    // Signed as this version by the team, the file's own signature beside
+    // it: unpacked, and the running build not touched.
+    let info = publish(
+        "9.1.0",
+        &name,
+        &archive,
+        &whole,
+        Some(&team.sign(&archive)),
+        Some(&stated("9.1.0", &name, &archive)),
     );
-    untouched();
-    let new = fetch_update(&info, true, &exe).expect("the user said to install it");
+    let new = fetch(&info).expect("the team's build of this version");
     assert_eq!(std::fs::read_to_string(&new).unwrap(), "the new build");
     assert_ne!(new, exe, "the swap is the caller's, after this");
     untouched();
@@ -331,10 +391,145 @@ fn the_build_comes_from_the_website_and_is_checked_before_it_is_used() {
         let mode = std::fs::metadata(&new).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111, "it can be run");
     }
+    // The statement is what counts: without the file's signature, too.
+    let info = publish(
+        "9.1.0",
+        &name,
+        &archive,
+        &whole,
+        None,
+        Some(&stated("9.1.0", &name, &archive)),
+    );
+    fetch(&info).expect("the statement is enough");
+    untouched();
 
-    // Not the file the website said it was: not kept, whatever the user said.
-    let info = publish(&name, &archive, &sha256(b"another file"), None);
-    let Err(UpdateError::Failed(why)) = fetch_update(&info, true, &exe) else {
+    // No statement: refused, and nobody is asked — with no signature at
+    // all, and with the file's own signature, good as it is.
+    for file_signature in [None, Some(team.sign(&archive))] {
+        let info = publish(
+            "9.1.0",
+            &name,
+            &archive,
+            &whole,
+            file_signature.as_deref(),
+            None,
+        );
+        assert_eq!(
+            fetch(&info),
+            Err(UpdateError::Unsigned { unknown_key: None })
+        );
+        untouched();
+    }
+    // A statement signed by a key that is not the team's — the website's
+    // word that it is a release changes nothing: refused, the key named.
+    let foreign = stranger.sign(release_statement("9.1.0", &name, &whole).as_bytes());
+    let info = publish(
+        "9.1.0",
+        &name,
+        &archive,
+        &whole,
+        Some(&stranger.sign(&archive)),
+        Some(&foreign),
+    );
+    assert_eq!(
+        fetch(&info),
+        Err(UpdateError::Unsigned {
+            unknown_key: Some(stranger.fingerprint.to_string())
+        })
+    );
+    untouched();
+    // And against the keys built into Limen, the test's team is a stranger:
+    // this is the check `apply_update` makes.
+    let info = publish(
+        "9.1.0",
+        &name,
+        &archive,
+        &whole,
+        None,
+        Some(&stated("9.1.0", &name, &archive)),
+    );
+    assert!(matches!(
+        fetch_update(&info, &exe),
+        Err(UpdateError::Unsigned {
+            unknown_key: Some(_)
+        })
+    ));
+    untouched();
+
+    // An old build the team did sign, offered as a newer version. Its file
+    // and both its signatures are genuine; they are of 9.0.5.
+    let old = format!("Limen-9.0.5-{os}-{arch}.tar.gz");
+    let old_file = team.sign(&archive);
+    let old_statement = stated("9.0.5", &old, &archive);
+    // Under its own name: not a build of the version announced.
+    let info = publish(
+        "9.1.0",
+        &old,
+        &archive,
+        &whole,
+        Some(&old_file),
+        Some(&old_statement),
+    );
+    let Err(UpdateError::Refused(why)) = fetch(&info) else {
+        panic!("9.0.5 was taken for 9.1.0")
+    };
+    assert!(
+        why.contains("is not named as a build of Limen 9.1.0"),
+        "{why}"
+    );
+    untouched();
+    // Renamed to look like 9.1.0: the statement is of another line.
+    let info = publish(
+        "9.1.0",
+        &name,
+        &archive,
+        &whole,
+        Some(&old_file),
+        Some(&old_statement),
+    );
+    let Err(UpdateError::Refused(why)) = fetch(&info) else {
+        panic!("9.0.5 under another name was taken for 9.1.0")
+    };
+    assert!(why.contains("does not match"), "{why}");
+    untouched();
+
+    // The statement of another file than the one that arrived.
+    let mut other = archive.clone();
+    other.push(0);
+    let info = publish(
+        "9.1.0",
+        &name,
+        &other,
+        &sha256(&other),
+        None,
+        Some(&stated("9.1.0", &name, &archive)),
+    );
+    assert!(matches!(fetch(&info), Err(UpdateError::Refused(_))));
+    untouched();
+    // A good statement, and a file signature that is wrong, or is none.
+    for wrong in [team.sign(b"another file"), b"hello".to_vec()] {
+        let info = publish(
+            "9.1.0",
+            &name,
+            &archive,
+            &whole,
+            Some(&wrong),
+            Some(&stated("9.1.0", &name, &archive)),
+        );
+        assert!(matches!(fetch(&info), Err(UpdateError::Refused(_))));
+        untouched();
+    }
+
+    // Not the file the website said it was: not kept.
+    let info = publish(
+        "9.1.0",
+        &name,
+        &archive,
+        &sha256(b"another file"),
+        None,
+        Some(&stated("9.1.0", &name, &archive)),
+    );
+    let Err(UpdateError::Failed(why)) = fetch(&info) else {
         panic!("a download with the wrong checksum was used")
     };
     assert!(
@@ -343,39 +538,21 @@ fn the_build_comes_from_the_website_and_is_checked_before_it_is_used() {
     );
     untouched();
 
-    // A signature that is none: refused, whatever the user said.
-    let info = publish(&name, &archive, &sha256(&archive), Some(b"hello"));
-    assert!(matches!(
-        fetch_update(&info, true, &exe),
-        Err(UpdateError::Refused(_))
-    ));
-    untouched();
-
-    // Signed, by a key that is not the team's — the website's word that it
-    // is a release changes nothing: asked about, with the key named.
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../limen-registry/tests/fixtures");
-    let build = std::fs::read(fixtures.join("native-lib.bin")).unwrap();
-    let signature = std::fs::read(fixtures.join("native-lib.bin.sig")).unwrap();
-    let raw = format!("Limen-9.1.0-{os}-{arch}");
-    let info = publish(&raw, &build, &sha256(&build), Some(&signature));
-    let Err(UpdateError::Unsigned {
-        unknown_key: Some(key),
-    }) = fetch_update(&info, false, &exe)
-    else {
-        panic!("a build signed by a stranger was taken for the team's")
-    };
-    assert!(!key.is_empty());
-    untouched();
-
     // The website gone between the check and the download: no update, and
     // it is said to try again.
-    let info = publish(&name, &archive, &sha256(&archive), None);
+    let info = publish(
+        "9.1.0",
+        &name,
+        &archive,
+        &whole,
+        None,
+        Some(&stated("9.1.0", &name, &archive)),
+    );
     web.say(
         &at,
         vec![Reply::new(503, r#"{"error":"registry_unavailable"}"#)],
     );
-    let Err(UpdateError::Failed(why)) = fetch_update(&info, true, &exe) else {
+    let Err(UpdateError::Failed(why)) = fetch(&info) else {
         panic!("an update from a website that is down")
     };
     assert!(why.contains("try again later"), "{why}");

@@ -6,12 +6,21 @@
 #   dist\Limen-<ver>-windows-<arch>.7z.sha256    its checksum (sha256sum format)
 #   dist\Limen-<ver>-windows-<arch>.exe          raw GUI binary (for the in-app self-update)
 #   dist\Limen-<ver>-windows-<arch>.7z.sig       the archive's signature, by the team's key
-#   dist\Limen-<ver>-windows-<arch>.exe.sig      the raw binary's — what the self-update checks
+#   dist\Limen-<ver>-windows-<arch>.exe.sig      the raw binary's
+#   dist\Limen-<ver>-windows-<arch>.7z.release.sig
+#   dist\Limen-<ver>-windows-<arch>.exe.release.sig
+#                                                the signatures of their release statements
+#
+# A release statement is the line "limen-release <ver> <file> sha256:<hex>"
+# (`limen-cli release-statement`): it says which version the file is. Its
+# signature is what the self-update checks; an update without it is refused.
+# A file's own .sig stays for Limen 0.36.0 and for checking by hand. Upload
+# them all with the build.
 #
 # The signatures are made with gpg (Gpg4win) and the team's key, which has to
 # be in this machine's keyring; gpg asks for its passphrase. Without gpg or the
-# key the build is left unsigned, and says so: Limen installs an unsigned build
-# only after a warning. $env:LIMEN_SIGN_KEY names another key; $env:LIMEN_SIGN = '0'
+# key the build is left unsigned, and says so: Limen refuses to update to an
+# unsigned build. $env:LIMEN_SIGN_KEY names another key; $env:LIMEN_SIGN = '0'
 # skips signing.
 #
 # The in-app self-update renames a raw .exe over the running executable, so it
@@ -119,7 +128,7 @@ if ($env:LIMEN_SIGN -eq '0') {
     Write-Host ">> NOT SIGNED (LIMEN_SIGN=0)"
 } elseif (-not $haveKey) {
     Write-Host ">> NOT SIGNED: gpg, or the signing key $signKey, is not on this machine."
-    Write-Host "   Limen will warn before installing this build. Do not publish it as a release."
+    Write-Host "   Limen refuses to update to this build. Do not publish it as a release."
 } else {
     Write-Host ">> signing with $signKey"
     $cli = 'target\release\limen-cli.exe'
@@ -134,6 +143,20 @@ if ($env:LIMEN_SIGN -eq '0') {
             } else {
                 throw "the signature of $file does not verify against the keys built into Limen"
             }
+        }
+        # And the statement that this file is this version, signed the same
+        # way. Written through cmd: PowerShell would re-encode the line, and
+        # what is signed is its bytes exactly.
+        $statement = Join-Path $dist '.release-statement'
+        & cmd /c "$cli release-statement $ver `"$file`" > `"$statement`""
+        if ($LASTEXITCODE -ne 0) { throw "limen-cli could not write the release statement of $file" }
+        & gpg --batch --yes --local-user $signKey --detach-sign -o "$file.release.sig" $statement
+        if ($LASTEXITCODE -ne 0) { throw "gpg could not sign the release statement of $file" }
+        & $cli verify-signature $statement "$file.release.sig"
+        $ok = ($LASTEXITCODE -eq 0)
+        Remove-Item -Force $statement
+        if (-not $ok -and -not $env:LIMEN_SIGN_KEY) {
+            throw "the release statement's signature of $file does not verify against the keys built into Limen"
         }
     }
 }

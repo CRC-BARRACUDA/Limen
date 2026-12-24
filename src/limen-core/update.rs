@@ -13,13 +13,22 @@
 //! executable and restarts. A raw binary asset (no extension) is used directly.
 //! Uses `curl` + `tar`/`unzip`; no extra Rust dependencies.
 //!
-//! **Signed.** A release's build has a detached signature beside it — the
-//! same name with `.sig` or `.asc` — made with the team's key. What was
-//! downloaded is checked against it (`limen-sign`) before anything is
-//! unpacked: a signature that does not match refuses the update; a build with
-//! no signature, or one by a key that is not the team's, is installed only if
-//! the user says so. A build from the dev-mode update directory is the
-//! developer's own: checked if a signature is beside it, taken without one.
+//! **Signed, as the version it is.** The team signs a *statement* of each
+//! build ([`release_statement`]): one line naming the version, the file and
+//! the file's SHA-256, its signature published beside the build as
+//! `<file>.release.sig`. Limen writes the line again from the version and
+//! the file it asked for and the digest of what it downloaded, and checks
+//! the signature against that (`limen-sign`) before anything is unpacked.
+//! A signature of the file alone would say that the team made it, not which
+//! version it is: an old build, still signed, could be handed out as a new
+//! one. An update from the website without a valid statement by the team's
+//! key — no signature at all, a stranger's, or only the file's `.sig` — is
+//! refused, and nobody is asked. The file's own `.sig` is still published,
+//! for Limen 0.36.0 and for checking by hand; when it is there it has to
+//! hold too.
+//!
+//! A build from the dev-mode update directory is the developer's own:
+//! checked if a signature is beside it, taken without one.
 //!
 //! NOTE: the apply/replace/restart path is platform-sensitive and hard to verify
 //! automatically — treat it as best-effort until tested on real releases.
@@ -76,9 +85,9 @@ pub struct UpdateInfo {
 /// Why an update was not applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateError {
-    /// The build is not signed by the team — no signature, or one by a key
-    /// (`unknown_key`) that is not the team's. Applied only if the user
-    /// accepts that.
+    /// The build is not signed by the team as the version it is offered
+    /// as: its statement has no signature, or one by a key (`unknown_key`)
+    /// that is not the team's. Never applied: there is nothing to accept.
     Unsigned { unknown_key: Option<String> },
     /// The signature is wrong for what was downloaded: never applied.
     Refused(String),
@@ -89,8 +98,16 @@ pub enum UpdateError {
 impl std::fmt::Display for UpdateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UpdateError::Unsigned { unknown_key: None } => write!(f, "the update is not signed"),
-            UpdateError::Unsigned { unknown_key: Some(k) } => write!(f, "the update is signed by an unknown key ({k})"),
+            UpdateError::Unsigned { unknown_key: None } => write!(
+                f,
+                "refused: the update is not signed by the Limen team as this version (no signed release statement)"
+            ),
+            UpdateError::Unsigned {
+                unknown_key: Some(k),
+            } => write!(
+                f,
+                "refused: the update is signed by a key that is not the Limen team's ({k})"
+            ),
             UpdateError::Refused(why) => write!(f, "refused: {why}"),
             UpdateError::Failed(why) => write!(f, "{why}"),
         }
@@ -109,15 +126,61 @@ impl From<&str> for UpdateError {
     }
 }
 
-/// Whether a build with this signature verdict may be installed.
-/// `accept_unsigned`: the user said to install one the team did not sign.
+/// The line the team signs for a build of Limen: which version it is, the
+/// file's name as it is published, and the SHA-256 of the file — 64 hex
+/// digits, written in lower case here whatever was given. One line feed
+/// ends it. The packaging scripts write the same line and sign it into
+/// `<filename>.release.sig`.
+pub fn release_statement(version: &str, filename: &str, sha256: &str) -> String {
+    format!(
+        "limen-release {version} {filename} sha256:{}\n",
+        sha256.trim().to_ascii_lowercase()
+    )
+}
+
+/// [`release_statement`] for the build in `file`, as `version`: its name
+/// as it is, and the digest of its bytes. Refused when the name does not
+/// say it is that version — Limen would refuse the build for the same.
+pub fn release_statement_of(version: &str, file: &Path) -> Result<String, String> {
+    let name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{} has no file name", file.display()))?;
+    if !names_version(name, version) {
+        return Err(format!(
+            "{name} is not named as a build of Limen {version}: Limen-{version}-<os>-<arch>.<ext>"
+        ));
+    }
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(file).map_err(|e| format!("reading {}: {e}", file.display()))?;
+    Ok(release_statement(
+        version,
+        name,
+        &format!("{:x}", Sha256::digest(&bytes)),
+    ))
+}
+
+/// Whether a published file's name says it is a build of `version`:
+/// `Limen-<version>-<os>-<arch>.<ext>`, as the packaging scripts name it.
 #[doc(hidden)]
-pub fn admit(verdict: &limen_sign::Verdict, accept_unsigned: bool) -> Result<(), UpdateError> {
+pub fn names_version(filename: &str, version: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    lower
+        .strip_prefix("limen-")
+        .and_then(|rest| rest.strip_prefix(&version.to_ascii_lowercase()))
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// Whether a build with this signature verdict may be installed. `local`:
+/// it is the developer's own, from the dev-mode update directory, and is
+/// taken without a signature; one from the website never is.
+#[doc(hidden)]
+pub fn admit(verdict: &limen_sign::Verdict, local: bool) -> Result<(), UpdateError> {
     use limen_sign::Verdict;
     match verdict {
         Verdict::Valid(_) => Ok(()),
         Verdict::Bad(why) => Err(UpdateError::Refused(why.clone())),
-        Verdict::Unsigned | Verdict::UnknownSigner { .. } if accept_unsigned => Ok(()),
+        Verdict::Unsigned | Verdict::UnknownSigner { .. } if local => Ok(()),
         Verdict::Unsigned => Err(UpdateError::Unsigned { unknown_key: None }),
         Verdict::UnknownSigner { key } => Err(UpdateError::Unsigned { unknown_key: Some(key.clone()) }),
     }
@@ -258,12 +321,10 @@ fn from_website(release: limen_registry::website::LimenRelease, current: &str) -
 }
 
 /// Download the new build, check its signature, swap it in over the running
-/// executable, and restart. `accept_unsigned`: install a build the team did
-/// not sign — what the user answered to [`UpdateError::Unsigned`].
-/// Best-effort and platform-sensitive.
-pub fn apply_update(info: &UpdateInfo, accept_unsigned: bool) -> Result<(), UpdateError> {
+/// executable, and restart. Best-effort and platform-sensitive.
+pub fn apply_update(info: &UpdateInfo) -> Result<(), UpdateError> {
     let exe = std::env::current_exe().map_err(|e| format!("locating executable: {e}"))?;
-    let new_binary = fetch_update(info, accept_unsigned, &exe)?;
+    let new_binary = fetch_update(info, &exe)?;
 
     // Swap the new binary in. On Unix the running process keeps the old inode, so
     // renaming over it is safe. On Windows the running .exe can't be replaced
@@ -291,10 +352,16 @@ pub fn apply_update(info: &UpdateInfo, accept_unsigned: bool) -> Result<(), Upda
 /// an address the release's document gives — or, in dev mode, from the
 /// local update directory. Whatever stops it leaves no download behind.
 #[doc(hidden)]
-pub fn fetch_update(
+pub fn fetch_update(info: &UpdateInfo, exe: &Path) -> Result<PathBuf, UpdateError> {
+    fetch_update_with(info, exe, limen_sign::Keyring::team())
+}
+
+/// [`fetch_update`], checked against `keys` in place of the team's (tests).
+#[doc(hidden)]
+pub fn fetch_update_with(
     info: &UpdateInfo,
-    accept_unsigned: bool,
     exe: &Path,
+    keys: &limen_sign::Keyring,
 ) -> Result<PathBuf, UpdateError> {
     let asset = info
         .asset_url
@@ -309,8 +376,15 @@ pub fn fetch_update(
     // copied from the local update directory.
     let staged = exe.with_extension("update-download");
     let _ = std::fs::remove_file(&staged);
-    let remote = info.website.is_some();
     if let Some(build) = &info.website {
+        // Before a byte of it is asked for: the file is one of that version
+        // by its own name, which is what its statement is checked with.
+        if !names_version(&build.filename, &info.latest) {
+            return Err(UpdateError::Refused(format!(
+                "{} is not named as a build of Limen {}",
+                build.filename, info.latest
+            )));
+        }
         limen_registry::website::limen_asset(&info.latest, build, &staged)
             .map_err(|no| format!("{no}: the update was not downloaded; try again later"))?;
     } else {
@@ -319,13 +393,33 @@ pub fn fetch_update(
 
     // Before anything in it is unpacked or run: is it the team's?
     let checked = (|| {
-        let signature = match &info.website {
-            Some(build) => build.file_signature(),
-            None => info.signature_url.as_deref().map(fetch_signature).transpose()?,
+        let bytes =
+            std::fs::read(&staged).map_err(|e| format!("reading the downloaded update: {e}"))?;
+        let Some(build) = &info.website else {
+            // A local build is the developer's own: checked against the
+            // signature beside it, and taken without one.
+            let signature = info
+                .signature_url
+                .as_deref()
+                .map(fetch_signature)
+                .transpose()?;
+            return admit(&keys.verify(&bytes, signature.as_deref()), true);
         };
-        let build = std::fs::read(&staged).map_err(|e| format!("reading the downloaded update: {e}"))?;
-        // A local build is the developer's own: taken unsigned without asking.
-        admit(&limen_sign::verify(&build, signature.as_deref()), accept_unsigned || !remote)
+        // The website's: the team's statement that this file is this
+        // version, written again here from what was asked for and what
+        // arrived — nothing of it on the website's word.
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let line = release_statement(&info.latest, &build.filename, &digest);
+        admit(
+            &keys.verify(line.as_bytes(), build.statement_signature().as_deref()),
+            false,
+        )?;
+        // And the file's own signature, when it is published: not a wrong one.
+        match keys.verify(&bytes, build.file_signature().as_deref()) {
+            limen_sign::Verdict::Bad(why) => Err(UpdateError::Refused(why)),
+            _ => Ok(()),
+        }
     })();
     if let Err(e) = checked {
         let _ = std::fs::remove_file(&staged);

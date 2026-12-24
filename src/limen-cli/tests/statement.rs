@@ -306,3 +306,45 @@ fn the_script_signs_the_same_line_and_the_owners_with_owner() {
     let _ = run("gpgconf", &["--kill", "all"]);
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// The line signed for a build of Limen itself, as the packaging scripts
+/// take it from `limen-cli release-statement`: the version, the file's
+/// name, and the SHA-256 of its bytes.
+#[test]
+fn the_release_statement_names_the_version_the_file_and_its_digest() {
+    let dir = tmp("release");
+    let file = dir.join("Limen-1.0.0-linux-x86_64.tar.gz");
+    std::fs::write(&file, b"abc").unwrap();
+    let run = |version: &str, file: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_limen-cli"))
+            .args(["release-statement", version])
+            .arg(file)
+            .env("LIMEN_HOME", &dir)
+            .env("LIMEN_WEBSITE_URL", "http://127.0.0.1:9")
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let out = run("1.0.0", &file);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // SHA-256 of "abc".
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "limen-release 1.0.0 Limen-1.0.0-linux-x86_64.tar.gz \
+         sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
+    );
+
+    // Not as another version than its name says: Limen would refuse it.
+    let out = run("2.0.0", &file);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("is not named as a build of Limen 2.0.0"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

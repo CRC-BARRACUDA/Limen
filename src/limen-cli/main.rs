@@ -117,6 +117,12 @@ enum Command {
         #[arg(long)]
         owner: Option<String>,
     },
+    /// Print the line the team signs for FILE as a build of Limen VERSION:
+    /// the version, the file's name and its SHA-256. For releasing Limen
+    /// (see scripts/package-linux.sh): the signature of this line is
+    /// published beside the build as `<file>.release.sig`, and an update is
+    /// installed only with it.
+    ReleaseStatement { version: String, file: PathBuf },
     /// Check FILE against a detached signature with the team's keys built into
     /// this Limen, and say whose it is. Fails unless it is the team's.
     VerifySignature { file: PathBuf, signature: PathBuf },
@@ -313,6 +319,12 @@ fn main() -> Result<()> {
                         .map_err(|why| anyhow::anyhow!("--owner {owner}: {why}"))?
                 }
             };
+            // Exactly the bytes that are signed: the line, and its newline.
+            print!("{line}");
+        }
+        Command::ReleaseStatement { version, file } => {
+            let line = limen_core::release_statement_of(version, file)
+                .map_err(|why| anyhow::anyhow!(why))?;
             // Exactly the bytes that are signed: the line, and its newline.
             print!("{line}");
         }
