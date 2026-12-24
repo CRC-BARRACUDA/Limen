@@ -291,7 +291,10 @@ fn run() -> Result<()> {
         Command::List => {
             let reg = Registry::new(paths::home());
             let locked = reg.list()?;
-            if locked.is_empty() {
+            // The user's own, put into `local/` by hand: on no record, and
+            // they run.
+            let by_hand = reg.by_hand()?;
+            if locked.is_empty() && by_hand.is_empty() {
                 println!("no modules installed");
             } else {
                 // MARK: whose it is — "official" is the team's signature on
@@ -308,8 +311,41 @@ fn run() -> Result<()> {
                         e.full_name(),
                         e.version(),
                         e.source,
-                        reg.standing(e).word(),
+                        // Gone from the disk is not "modified".
+                        if reg.missing(e) {
+                            "missing"
+                        } else {
+                            reg.standing(e).word()
+                        },
                         e.origin()
+                    );
+                }
+                for (dir, name, version) in &by_hand {
+                    println!(
+                        "{:<26} {:<9} {:<7} {:<11} put into modules/local/{dir} by hand{}",
+                        format!("local/{dir}"),
+                        version,
+                        "path",
+                        "local",
+                        if name == dir {
+                            String::new()
+                        } else {
+                            format!(" (its name is {name})")
+                        }
+                    );
+                }
+                for e in locked.iter().filter(|e| reg.missing(e)) {
+                    println!(
+                        "{}: its files are gone. {}",
+                        e.full_name(),
+                        if e.source == "website" {
+                            format!("Fetch them again: limen-cli update {}", e.name)
+                        } else {
+                            format!(
+                                "Add it again, or remove it: limen-cli remove {}",
+                                e.full_name()
+                            )
+                        }
                     );
                 }
                 // Of two with one name, which runs.

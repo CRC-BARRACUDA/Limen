@@ -601,9 +601,53 @@ impl Registry {
         ))
     }
 
+    /// The user's own modules that are on no record: directories put into
+    /// `local/` by hand, each with its manifest, by directory. One whose
+    /// manifest cannot be read is not here, nor a second of one name.
+    fn put_by_hand(&self, lock: &Lockfile) -> Vec<(String, Manifest)> {
+        let local = self.modules_dir().join(LOCAL_DIR);
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&local)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|dir| dir.is_dir())
+            .collect();
+        dirs.sort();
+        let mut found: Vec<(String, Manifest)> = Vec::new();
+        for dir in dirs {
+            let (Some(dir_name), Ok(manifest)) = (
+                dir.file_name().and_then(|n| n.to_str()),
+                Manifest::from_dir(&dir),
+            ) else {
+                continue;
+            };
+            let name = &manifest.module.name;
+            if lock.named(name).any(|m| m.owner_dir() == LOCAL_DIR)
+                || found.iter().any(|(_, other)| &other.module.name == name)
+            {
+                continue;
+            }
+            found.push((dir_name.to_string(), manifest));
+        }
+        found
+    }
+
+    /// The user's own modules that are in `local/` and on no record — put
+    /// there by hand, not by `add` — as directory, name and version. They
+    /// run as the others do.
+    pub fn by_hand(&self) -> Result<Vec<(String, String, String)>> {
+        let lock = Lockfile::load(&self.lock_path())?;
+        Ok(self
+            .put_by_hand(&lock)
+            .into_iter()
+            .map(|(dir, manifest)| (dir, manifest.module.name, manifest.module.version))
+            .collect())
+    }
+
     /// Whether the module on record is not on the disk: no directory of the
     /// version that runs, or none with a manifest in it.
-    fn missing(&self, entry: &LockEntry) -> bool {
+    pub fn missing(&self, entry: &LockEntry) -> bool {
         !self
             .dir_of(entry)
             .is_some_and(|dir| dir.join("limen.toml").is_file())
@@ -1154,31 +1198,11 @@ impl Registry {
         // And the user's own that are on no record: a directory put into
         // `local/` by hand is a module that runs.
         let mut by_hand = BTreeMap::new();
-        let local = self.modules_dir().join(LOCAL_DIR);
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&local)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|dir| dir.is_dir())
-            .collect();
-        dirs.sort();
-        for dir in dirs {
-            let (Some(dir_name), Ok(manifest)) = (
-                dir.file_name().and_then(|n| n.to_str()),
-                Manifest::from_dir(&dir),
-            ) else {
-                continue;
-            };
-            let name = manifest.module.name.clone();
-            if lock.named(&name).any(|m| m.owner_dir() == LOCAL_DIR) || by_hand.contains_key(&name)
-            {
-                continue;
-            }
+        for (dir_name, manifest) in self.put_by_hand(&lock) {
             needs.extend(needs_of(&manifest));
             by_hand.insert(
-                name,
-                (manifest.module.version.clone(), dir_name.to_string()),
+                manifest.module.name.clone(),
+                (manifest.module.version.clone(), dir_name),
             );
         }
         Ok(Here {
