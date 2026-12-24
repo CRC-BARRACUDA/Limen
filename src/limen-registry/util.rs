@@ -24,6 +24,36 @@ fn is_skipped(name: &std::ffi::OsStr) -> bool {
     SKIP_DIRS.iter().any(|s| name == *s)
 }
 
+/// The first thing in `dir`, at any depth, that [`digest_dir`] passes over:
+/// a directory (or a link) by one of the names in [`SKIP_DIRS`], as its path
+/// from `dir`. `None`: every file there is in the digest.
+///
+/// What a signature is over is the digest. On the developer's machine the
+/// directories it leaves out hold nothing that is the module's; in an
+/// archive from somewhere else they would be files nobody signed, unpacked
+/// and used beside the ones that were.
+pub(crate) fn outside_the_digest(dir: &Path) -> Result<Option<String>> {
+    fn look(base: &Path, dir: &Path) -> Result<Option<String>> {
+        for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let entry = entry?;
+            let path = entry.path();
+            // As it is on the disk: a link is not followed.
+            let kind = entry.file_type()?;
+            if is_skipped(&entry.file_name()) && !kind.is_file() {
+                let rel = path.strip_prefix(base).unwrap_or(&path);
+                return Ok(Some(rel.to_string_lossy().replace('\\', "/")));
+            }
+            if kind.is_dir()
+                && let Some(found) = look(base, &path)?
+            {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+    look(dir, dir)
+}
+
 /// Recursively copy `src` into `dst`, skipping build/cache dirs ([`SKIP_DIRS`]).
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;

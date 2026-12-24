@@ -1338,6 +1338,21 @@ impl Registry {
             None => None,
         };
 
+        // The library is the file the website publishes for this machine,
+        // with a signature of its own: never one that came in the archive,
+        // where it would be loaded in that one's place.
+        if native
+            && from_website.is_some()
+            && let Some(library) = library_in(&tempdir, &manifest.module.entry)
+        {
+            let _ = std::fs::remove_dir_all(&tempdir);
+            bail!(
+                "{name} {version} was not installed: its archive holds a library ({library}). A \
+                 native module's library comes from the website as a file of its own, with its \
+                 own signature, and never in the archive"
+            );
+        }
+
         // A native module's library for this machine, so that the user needs
         // no toolchain. With none published the module still installs, as
         // source, and must be built.
@@ -1629,6 +1644,20 @@ impl Registry {
         })?;
         crate::source::unpack_archive(&archive, dest)
             .with_context(|| format!("unpacking {name} {version}"))?;
+        // Everything in it has to be in the digest the signature is over:
+        // an archive with more than that is not unpacked into a module.
+        let extra = crate::util::outside_the_digest(dest);
+        if !matches!(extra, Ok(None)) {
+            let _ = std::fs::remove_dir_all(dest);
+        }
+        if let Some(extra) =
+            extra.with_context(|| format!("reading what {name} {version} holds"))?
+        {
+            bail!(
+                "{name} {version} was not installed: its archive holds {extra}/, which a signature \
+                 does not cover. Nothing of it was kept"
+            );
+        }
         Ok(FromWebsite { version: found })
     }
 
@@ -1666,6 +1695,25 @@ impl Registry {
         let _ = std::fs::remove_dir_all(&dir);
         Ok(dir)
     }
+}
+
+/// A file in the module's directory `dir` that the host would load as the
+/// library of a native module with this `entry`: the entry's own name, or
+/// any library by its suffix, on whichever system.
+fn library_in(dir: &Path, entry: &str) -> Option<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names.into_iter().find(|name| {
+        let lower = name.to_lowercase();
+        name == entry
+            || [".so", ".dll", ".dylib"]
+                .iter()
+                .any(|suffix| lower.ends_with(suffix))
+    })
 }
 
 /// Put the fetched module in `from` at `to`: renamed, or — across file

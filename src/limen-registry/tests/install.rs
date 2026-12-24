@@ -1495,3 +1495,115 @@ fn only_the_teams_form_of_the_statement_is_accepted() {
         .output();
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn an_archive_with_files_the_signature_leaves_out_is_refused() {
+    let (_held, web) = site();
+    let slug = "CRC-BARRACUDA/limen-web-signed";
+    web.catalogue(&[("signed-demo", slug, "1.2.3")]);
+    // The team's signature, over the honest files, and one file more: in a
+    // directory the digest passes over, so the signature still holds.
+    for (extra, held) in [
+        ("__pycache__/main.cpython-315.pyc", "__pycache__/"),
+        ("tools/scanner", "tools/"),
+        ("target/release/libsigned_demo.so", "target/"),
+        ("node_modules/dep/index.js", "node_modules/"),
+        (".git/hooks/post-checkout", ".git/"),
+        ("lib/__pycache__/helper.cpython-315.pyc", "lib/__pycache__/"),
+    ] {
+        let dir = tmp("more");
+        copy(&fixture("signed-module"), &dir);
+        let file = dir.join(extra);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"not signed").unwrap();
+        // What makes this an attack: the digest does not see the file.
+        assert_eq!(
+            digest_dir(&dir).unwrap(),
+            digest_dir(&fixture("signed-module")).unwrap(),
+            "{extra}"
+        );
+        web.publish("signed-demo", slug, "1.2.3", &dir, Some(&signature()), &[]);
+
+        // Refused whatever the user said about unsigned modules.
+        for accept in [false, true] {
+            let reg = registry().accept_unsigned(accept);
+            let err = format!("{:#}", reg.add("signed-demo").unwrap_err());
+            assert!(
+                err.contains(&format!("holds {held}, which a signature does not cover")),
+                "{extra}: {err}"
+            );
+            assert!(reg.list().unwrap().is_empty(), "{extra}");
+            assert!(
+                !reg.modules_dir().join("barracuda").exists(),
+                "{extra}: nothing of it is where modules are"
+            );
+            let left: Vec<_> = std::fs::read_dir(reg.modules_dir().parent().unwrap().join(".tmp"))
+                .map(|d| d.flatten().map(|e| e.file_name()).collect())
+                .unwrap_or_default();
+            assert!(left.is_empty(), "{extra}: left behind {left:?}");
+        }
+    }
+
+    // The honest archive, to be sure the refusals above were for the file.
+    web.publish(
+        "signed-demo",
+        slug,
+        "1.2.3",
+        &fixture("signed-module"),
+        Some(&signature()),
+        &[],
+    );
+    assert_eq!(
+        registry().add("signed-demo").unwrap().installed[0].signed_by(),
+        "test team"
+    );
+}
+
+#[test]
+fn a_native_modules_library_never_comes_in_the_archive() {
+    let (_held, web) = site();
+    let slug = "someone/limen-web-native";
+    let manifest = "[module]\nname = \"nat\"\nversion = \"1.0.0\"\nlanguage = \"native\"\nabi = \"native\"\nentry = \"nat\"\n";
+    web.catalogue(&[("nat", slug, "1.0.0")]);
+    // The website withholds the library, and the archive brings one: under
+    // the name the host looks for, under any library's name, or as the
+    // entry itself.
+    let expected = format!(
+        "{}nat{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    for library in [
+        expected.as_str(),
+        "nat-1.0.0-any.so",
+        "NAT.DLL",
+        "other.dylib",
+        "nat",
+    ] {
+        let dir = tmp("native");
+        std::fs::write(dir.join("limen.toml"), manifest).unwrap();
+        std::fs::write(dir.join(library), b"not the team's library").unwrap();
+        web.publish("nat", slug, "1.0.0", &dir, None, &[]);
+
+        let reg = registry().accept_unsigned(true);
+        let err = format!("{:#}", reg.add("nat").unwrap_err());
+        assert!(
+            err.contains(&format!("its archive holds a library ({library})")),
+            "{library}: {err}"
+        );
+        assert!(reg.list().unwrap().is_empty(), "{library}");
+        assert!(!reg.modules_dir().join("barracuda").exists(), "{library}");
+    }
+
+    // Without one it installs as before, as source.
+    let dir = tmp("native");
+    std::fs::write(dir.join("limen.toml"), manifest).unwrap();
+    web.publish("nat", slug, "1.0.0", &dir, None, &[]);
+    let reg = registry().accept_unsigned(true);
+    reg.add("nat").unwrap();
+    assert!(
+        reg.modules_dir()
+            .join("barracuda/nat/1.0.0/limen.toml")
+            .is_file()
+    );
+}
