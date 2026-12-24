@@ -2382,3 +2382,20 @@ fn an_update_says_of_a_module_the_website_does_not_list_that_it_does_not() {
     );
     assert_eq!(reg.list().unwrap().len(), 2);
 }
+
+/// `add` with no name is told so, not taken for a repository or a module
+/// called nothing.
+#[test]
+fn add_of_nothing_says_that_nothing_was_named() {
+    let (_held, web) = site();
+    let reg = registry();
+    let asked = web.requests("").len();
+    for nothing in ["", "  ", "@1.0.0"] {
+        let err = format!("{:#}", reg.add(nothing).unwrap_err());
+        assert!(
+            err.contains("no module was named") && err.contains("limen-cli add ./dir"),
+            "{nothing:?}: {err}"
+        );
+    }
+    assert_eq!(web.requests("").len(), asked, "nobody was asked");
+}

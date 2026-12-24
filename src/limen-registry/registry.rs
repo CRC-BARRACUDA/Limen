@@ -462,6 +462,14 @@ impl Registry {
     /// error names the catalogue's module that lives there, if the website
     /// knows one.
     pub fn add(&self, reference: &str) -> Result<InstallReport> {
+        // Nothing named, or a version of nothing.
+        let reference = reference.trim();
+        if reference.is_empty() || reference.starts_with('@') {
+            bail!(
+                "no module was named. A module of the team's is added by its name \
+                 (limen-cli add sysinfo), your own from its directory (limen-cli add ./dir)"
+            );
+        }
         if let Some((name, version)) = crate::source::catalogue_name(reference) {
             return self.add_by_name(name, version);
         }
