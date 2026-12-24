@@ -1827,6 +1827,29 @@ impl Registry {
             .filter(|v| need.allows(v))
             .collect();
         if mine.is_empty() {
+            // One that would do, were this another Limen: said with the
+            // Limen it needs, the newest such first.
+            let mut other_limen: Vec<(semver::Version, &str, String)> = offered
+                .versions
+                .iter()
+                .filter(|v| need.allows(&v.version))
+                .filter_map(|v| {
+                    Some((
+                        limen_proto::read_version(&v.version).ok()?,
+                        v.version.as_str(),
+                        limen_proto::needs_another_limen(v.limen.as_deref())?,
+                    ))
+                })
+                .collect();
+            other_limen.sort_by(|a, b| b.0.cmp(&a.0));
+            if let Some((_, version, why)) = other_limen.first() {
+                bail!(
+                    "{}, and the website has no such version of {on} for this Limen ({}): \
+                     {on} {version} {why}. Update Limen first",
+                    need.said(),
+                    has()
+                );
+            }
             bail!(
                 "{}, and the website has no such version of {on} ({})",
                 need.said(),

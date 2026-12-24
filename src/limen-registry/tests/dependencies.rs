@@ -180,6 +180,18 @@ fn nothing_is_installed_when_the_website_has_no_version_that_will_do() {
     assert_eq!(
         said,
         "d3-panel 1.0.0 needs d3-base >=0.2, and the website has no such version of d3-base \
+         for this Limen (it has 0.1.0, 0.2.0, 1 of them not for this Limen): d3-base 0.2.0 \
+         needs Limen >=2.0.0; this is Limen 1.0.0. Update Limen first"
+    );
+    // None that would do on any Limen: said as it was.
+    published(
+        web,
+        "d3-strict",
+        &[("1.0.0", "[dependencies]\nd3-base = \">=0.3\"\n", None)],
+    );
+    assert_eq!(
+        error(reg.add("d3-strict")),
+        "d3-strict 1.0.0 needs d3-base >=0.3, and the website has no such version of d3-base \
          (it has 0.1.0, 0.2.0, 1 of them not for this Limen)"
     );
     assert!(installed(&reg).is_empty(), "nor the module that asked");
