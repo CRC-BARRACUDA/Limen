@@ -174,3 +174,56 @@ fn a_module_for_another_limen_is_not_loaded_and_says_which_it_needs() {
     );
     limen_proto::set_limen_version(None);
 }
+
+/// A native module's library is looked for in its build output only when
+/// the module is the user's own. In one Limen installed, `target/` is in no
+/// digest and under no signature: what is there is not loaded.
+#[test]
+fn a_library_in_target_is_loaded_only_for_the_users_own_module() {
+    let home = std::env::temp_dir().join(format!("limen-host-target-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let lib = format!(
+        "{}nat{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    // A module with a library in its build output and none beside its manifest.
+    let built = |dir: PathBuf, profile: &str| {
+        let out = dir.join("target").join(profile);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(dir.join("limen.toml"), "").unwrap();
+        std::fs::write(out.join(&lib), b"built here").unwrap();
+        dir
+    };
+
+    // Installed by Limen: the team's, and an older Limen's from a repository.
+    for (place, profile) in [
+        ("modules/barracuda/nat/1.0.0", "release"),
+        ("modules/barracuda/nat/1.0.0", "debug"),
+        ("modules/github/nat/1.0.0", "release"),
+    ] {
+        let dir = built(home.join(place), profile);
+        let err = native_library(&dir, "nat", &home).unwrap_err().to_string();
+        assert!(
+            err.contains("is not loaded from a module Limen installed"),
+            "{place} {profile}: {err}"
+        );
+        // The file the website published is beside the manifest: that one.
+        std::fs::write(dir.join(&lib), b"published").unwrap();
+        let found = native_library(&dir, "nat", &home).unwrap();
+        assert_eq!(PathBuf::from(found), dir.join(&lib), "{place} {profile}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The user's own: in `local/`, and anywhere outside Limen's modules.
+    for place in ["modules/local/nat", "work/nat"] {
+        let dir = built(home.join(place), "release");
+        let found = native_library(&dir, "nat", &home).unwrap();
+        assert_eq!(
+            PathBuf::from(found),
+            dir.join("target/release").join(&lib),
+            "{place}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}

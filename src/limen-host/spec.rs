@@ -168,9 +168,11 @@ pub(crate) fn build_launch(dir: &Path, manifest: &Manifest) -> Result<Launch> {
         );
     }
     match (manifest.module.language, manifest.module.abi) {
-        (Language::Native, Abi::Native) => {
-            Ok(Launch::Native(resolve_native_lib(dir, &manifest.module.entry)?))
-        }
+        (Language::Native, Abi::Native) => Ok(Launch::Native(native_library(
+            dir,
+            &manifest.module.entry,
+            &crate::sdk::limen_home(),
+        )?)),
         (Language::Native, _) => {
             // A compiled binary that speaks RPC over stdio.
             Ok(Launch::Binary(resolve_native(dir, &manifest.module.entry)?))
@@ -186,10 +188,38 @@ pub(crate) fn build_launch(dir: &Path, manifest: &Manifest) -> Result<Launch> {
     }
 }
 
+/// Whether the module in `dir` is one Limen installed, `home` being Limen's
+/// folder: under `<home>/modules/`, and not in `local/` there, which holds
+/// the user's own. Anything outside `<home>/modules/` — a search directory
+/// of the user's, a module being written — is the user's own too.
+pub(crate) fn installed_by_limen(dir: &Path, home: &Path) -> bool {
+    let whole = |p: &Path| {
+        p.canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(abspath(p.to_path_buf())))
+    };
+    let modules = whole(&home.join("modules"));
+    match whole(dir).strip_prefix(&modules) {
+        Ok(inside) => inside
+            .components()
+            .next()
+            .is_some_and(|owner| owner.as_os_str() != "local"),
+        Err(_) => false,
+    }
+}
+
 /// Locate a native module's **dynamic library**, trying the platform's
-/// `lib<name>.so` / `<name>.dll` conventions next to the manifest, then next to
-/// the host binary (where Cargo drops build artifacts).
-pub(crate) fn resolve_native_lib(dir: &Path, entry: &str) -> Result<String> {
+/// `lib<name>.so` / `<name>.dll` conventions next to the manifest, then — for
+/// the user's own modules only — in the module's build output, then next to
+/// the host binary.
+///
+/// A module Limen installed has its library beside its manifest: the file
+/// the website published for this machine, checked against its signature
+/// and on record in the lockfile's digest. Its `target/` is in no digest
+/// and under no signature, so a library found there would be loaded as the
+/// team's without being it: it is not looked for. `home` is Limen's folder,
+/// by which the two are told apart ([`installed_by_limen`]).
+#[doc(hidden)]
+pub fn native_library(dir: &Path, entry: &str, home: &Path) -> Result<String> {
     let candidates = [
         entry.to_string(),
         format!(
@@ -201,13 +231,14 @@ pub(crate) fn resolve_native_lib(dir: &Path, entry: &str) -> Result<String> {
     ];
 
     // A module is an independent crate: its `cargo build` puts the library in
-    // its own target/. Search (in order) the module dir, its build output, then
-    // next to the host binary (a prebuilt/release-asset install lands here).
-    let mut bases: Vec<PathBuf> = vec![
-        dir.to_path_buf(),
-        dir.join("target").join("debug"),
-        dir.join("target").join("release"),
-    ];
+    // its own target/. Search (in order) the module dir, its build output —
+    // the user's own modules only — then next to the host binary.
+    let installed = installed_by_limen(dir, home);
+    let mut bases: Vec<PathBuf> = vec![dir.to_path_buf()];
+    if !installed {
+        bases.push(dir.join("target").join("debug"));
+        bases.push(dir.join("target").join("release"));
+    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent() {
             bases.push(exe_dir.to_path_buf());
@@ -245,6 +276,14 @@ pub(crate) fn resolve_native_lib(dir: &Path, entry: &str) -> Result<String> {
         }
     }
 
+    if installed {
+        bail!(
+            "could not find the native library for {entry:?} beside the module's manifest: the \
+             website has none for this machine, or it was removed. A library built in the module's \
+             target/ is not loaded from a module Limen installed; to build it yourself, add the \
+             sources as your own module (limen-cli add ./dir). (looked in {bases:?})"
+        );
+    }
     bail!("could not find native library for {entry:?} — did you `cargo build` the module? (looked in {bases:?})")
 }
 

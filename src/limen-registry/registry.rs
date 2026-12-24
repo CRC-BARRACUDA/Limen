@@ -1437,8 +1437,9 @@ impl Registry {
                     signature = signature.map(|source| crate::signing::both(source, verdict));
                 }
                 Err(e) => eprintln!(
-                    "[registry] {name}: no prebuilt library for {}/{} ({e:#}); \
-                     installed as source — build it with `cargo build`",
+                    "[registry] {name}: no library for {}/{} ({e:#}); installed, but it \
+                     will not load on this machine. To build it yourself, add its sources as \
+                     your own module: limen-cli add ./dir",
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 ),
