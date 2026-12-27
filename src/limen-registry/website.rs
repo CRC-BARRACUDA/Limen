@@ -324,6 +324,90 @@ impl Member<'_> {
     }
 }
 
+/// One version of a module, as a member of this workspace is shown it:
+/// [`version`], with the workspace's private versions among those there
+/// are. `latest` is the newest this workspace is shown.
+pub fn version_in(
+    member: &Member,
+    owner: &str,
+    name: &str,
+    version: &str,
+) -> Result<Version, MemberError> {
+    plain("module", owner)?;
+    plain("module", name)?;
+    plain("version", version)?;
+    let found: Version = member.get(&["modules", owner, name, "versions", version])?;
+    if found.name != name
+        || found.owner.slug() != Some(owner)
+        || (version != "latest" && found.version != version)
+    {
+        return Err(WebError::Unavailable(format!(
+            "asked for {owner}/{name} {version}, answered with {}/{} {}",
+            found.owner.slug().unwrap_or("?"),
+            found.name,
+            found.version
+        ))
+        .into());
+    }
+    plain("version", &found.version)?;
+    Ok(found)
+}
+
+/// Download a version's source archive to `dest`, as a member: the file
+/// is under the workspace, and asked for with the sign-in.
+pub fn source_in(member: &Member, of: &Version, dest: &Path) -> Result<(), MemberError> {
+    member.download(of, &["source"], &of.source.sha256, dest)
+}
+
+/// Download one of a version's libraries to `dest`, as a member.
+pub fn asset_in(
+    member: &Member,
+    of: &Version,
+    which: &Asset,
+    dest: &Path,
+) -> Result<(), MemberError> {
+    plain("asset", &which.filename)?;
+    member.download(of, &["assets", &which.filename], &which.sha256, dest)
+}
+
+impl Member<'_> {
+    /// A file of the version `of` into `dest`, and nothing left there
+    /// unless it is the file the website described ([`download`]). The
+    /// address is this client's own, built from the names.
+    fn download(
+        &self,
+        of: &Version,
+        file: &[&str],
+        sha256: &str,
+        dest: &Path,
+    ) -> Result<(), MemberError> {
+        let owner = of.owner.slug().ok_or_else(|| WebError::Missing {
+            code: "module_not_found".into(),
+            description: format!("{} has no owner to ask for it by", of.name),
+        })?;
+        let mut parts = vec![
+            self.workspace,
+            "modules",
+            owner,
+            &of.name,
+            "versions",
+            &of.version,
+        ];
+        parts.extend_from_slice(file);
+        member_as_to(&parts, self.who, Some(dest))?;
+        let got = file_sha256(dest)
+            .map_err(|e| WebError::Unavailable(format!("reading the download: {e}")))?;
+        if !got.eq_ignore_ascii_case(sha256.trim()) {
+            let _ = std::fs::remove_file(dest);
+            return Err(WebError::Unavailable(
+                "a download is not the file it was said to be".into(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
 /// The modules a member of this workspace is shown: the public catalogue,
 /// and the workspace's private versions — its own, and those passed on to
 /// it. Asked each time and kept nowhere: what one user may see is not left

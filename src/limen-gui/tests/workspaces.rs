@@ -251,6 +251,79 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
         "Development",
     ))));
 
+    // In the workspace the private module is installed — asked first, as
+    // any organization's — shown as having an update when there is one,
+    // and updated.
+    use limen_sign::testing::Signer;
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    let publish = |version: &str| {
+        let dir = support::tmp(&format!("gui-ws-tree-{version}"));
+        support::copy(&support::module("secret-probe", version), &dir);
+        let signature = support::signed_as(&key, "org1", &dir);
+        web.publish_in(
+            "id-dev",
+            &org1,
+            "secret-probe",
+            version,
+            &dir,
+            Some(&signature),
+            "private",
+        );
+        web.listed_in(
+            "id-dev",
+            &[
+                entry(TEAM, "sysinfo", "1.0.0", "public"),
+                entry(&org1.owner(), "secret-probe", version, "private"),
+            ],
+        );
+    };
+    publish("0.3.0");
+    let ended = |worker: &Worker, word: &str| {
+        wait(worker, |e| match e {
+            Event::Status(status) if status.contains(word) => Some(status),
+            _ => None,
+        })
+    };
+    let has = || {
+        let lock = limen_registry::Lockfile::load(&home.join("limen.lock")).unwrap_or_default();
+        lock.by_id("org1/secret-probe")
+            .map(|e| e.version().to_string())
+    };
+    worker.send(Command::AddModule {
+        name: "org1/secret-probe".into(),
+    });
+    let question = wait(&worker, |e| match e {
+        Event::OrganizationQuestion { question, .. } => Some(question),
+        _ => None,
+    });
+    assert!(question.first && has().is_none());
+    ended(&worker, "install");
+    worker.send(Command::AddAgreed {
+        name: "org1/secret-probe".into(),
+        agreed: limen_registry::Agreement {
+            workspace_id: org1.id.clone(),
+            fingerprints: vec![key.fingerprint.to_string()],
+        },
+    });
+    assert_eq!(ended(&worker, "install"), "installed 1 module(s)");
+    assert_eq!(has().as_deref(), Some("0.3.0"));
+    publish("0.4.0");
+    worker.send(Command::CheckModules);
+    let updates = wait(&worker, |e| match e {
+        Event::ModuleUpdates(map) if !map.is_empty() => Some(map),
+        _ => None,
+    });
+    assert_eq!(
+        updates.get("org1/secret-probe").map(String::as_str),
+        Some("0.4.0")
+    );
+    worker.send(Command::UpdateModule {
+        name: "org1/secret-probe".into(),
+    });
+    assert_eq!(ended(&worker, "updat"), "updated 1 module(s)");
+    assert_eq!(has().as_deref(), Some("0.4.0"));
+
     // Somebody else signed in: the token in memory was the last user's,
     // and is not used for them.
     worker.send(Command::SignInChanged);

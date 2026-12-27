@@ -37,6 +37,15 @@ impl Member {
     }
 }
 
+impl Member {
+    /// `registry`, working in this workspace as the one signed in: an
+    /// organization's module is installed and updated from what the
+    /// workspace's members are shown.
+    pub fn working(&self, registry: limen_registry::Registry) -> limen_registry::Registry {
+        registry.in_workspace(&self.workspace.id, self.session.clone())
+    }
+}
+
 /// The sign-in made in Limen's window, from the keychain: `None` when
 /// signing in is not set up for this platform. Nothing is asked of anybody
 /// until a token is.

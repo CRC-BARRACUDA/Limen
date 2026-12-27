@@ -88,6 +88,15 @@ fn website_away(e: &anyhow::Error) -> bool {
     })
 }
 
+/// A member's refusal as an error: what the website said to anybody —
+/// away, busy, no such thing — stays what it is, to be told by.
+fn as_member(no: crate::website::MemberError) -> anyhow::Error {
+    match no {
+        crate::website::MemberError::Web(no) => anyhow::Error::from(no),
+        no => anyhow::Error::from(no),
+    }
+}
+
 /// Which version an install takes.
 #[derive(Debug, Clone)]
 enum Pin {
@@ -519,6 +528,10 @@ pub struct Registry {
     /// Who is signed in, when somebody is: a workspace with no public
     /// module shows its keys to its members only.
     who: Option<std::sync::Arc<dyn crate::website::SignedIn + Send + Sync>>,
+    /// The workspace this registry works in, by its id, when it works in
+    /// one: an organization's module is then asked for as a member of it
+    /// (`who`), and is what that workspace is shown.
+    workspace: Option<String>,
     /// What the user said yes to, for this install.
     agreed: Vec<crate::signing::Agreement>,
     /// This registry's own directory under `.tmp`: see [`Registry::temp_root`].
@@ -536,6 +549,7 @@ impl Registry {
             home: home.into(),
             keys: None,
             who: None,
+            workspace: None,
             agreed: Vec::new(),
             temp,
         }
@@ -549,6 +563,89 @@ impl Registry {
     ) -> Self {
         self.who = Some(who);
         self
+    }
+
+    /// Work in the workspace with this id, as `who`: organizations'
+    /// modules are installed and updated from what its members are shown —
+    /// its private versions among them. The team's modules are asked for
+    /// as anybody asks, with no sign-in.
+    pub fn in_workspace(
+        mut self,
+        id: &str,
+        who: std::sync::Arc<dyn crate::website::SignedIn + Send + Sync>,
+    ) -> Self {
+        self.workspace = Some(id.to_string());
+        self.who = Some(who);
+        self
+    }
+
+    /// The workspace this registry works in, to ask the website as one of
+    /// its members.
+    fn member(&self) -> Option<crate::website::Member<'_>> {
+        Some(crate::website::Member {
+            workspace: self.workspace.as_deref()?,
+            who: self.who.as_deref()?,
+        })
+    }
+
+    /// A version of an organization's module: what the current workspace
+    /// is shown of it, or — with no workspace — what anybody is.
+    fn version_of(
+        &self,
+        owner: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<crate::website::Version> {
+        use crate::website::{self, MemberError, Wait, WebError};
+        let full = format!("{owner}/{name}");
+        let asked = match self.member() {
+            Some(member) => website::version_in(&member, owner, name, version),
+            None => website::version(owner, name, version, Wait::Yes).map_err(MemberError::Web),
+        };
+        match asked {
+            Ok(found) => Ok(found),
+            Err(MemberError::Web(WebError::Missing { code, .. })) => {
+                let whom = match self.member() {
+                    Some(_) => " for the current workspace",
+                    None => "",
+                };
+                if code == "version_not_found" && version != "latest" {
+                    bail!("the website has no version {version} of {full}{whom}")
+                }
+                bail!("no such module on the website{whom}: {full}")
+            }
+            Err(MemberError::Web(no)) => Err(anyhow::Error::from(no)
+                .context(format!("{full} was not installed; try again later"))),
+            Err(no) => {
+                Err(as_member(no).context(format!("{full} is asked for in the current workspace")))
+            }
+        }
+    }
+
+    /// The installed modules of organizations that the current workspace
+    /// is shown a newer version of: what each goes by → that version.
+    /// `None` with no workspace, or when the website did not say.
+    pub fn workspace_updates(&self) -> Option<std::collections::HashMap<String, String>> {
+        let member = self.member()?;
+        let listed = crate::website::catalogue_in(&member).ok()?;
+        let lock = Lockfile::load(&self.lock_path()).ok()?;
+        let mut updates = std::collections::HashMap::new();
+        for entry in &lock.modules {
+            let Some(slug) = entry.organization() else {
+                continue;
+            };
+            let theirs = listed
+                .iter()
+                .find(|m| m.name == entry.name && m.owner.slug() == Some(slug.as_str()));
+            if let Some(theirs) = theirs
+                && !theirs.owner.is_team()
+                && is_newer(&theirs.version, entry.version())
+                && limen_proto::needs_another_limen(theirs.limen.as_deref()).is_none()
+            {
+                updates.insert(entry.id(), theirs.version.clone());
+            }
+        }
+        Some(updates)
     }
 
     /// The user's answer to an [`crate::OrganizationQuestion`]: an install
@@ -733,9 +830,10 @@ impl Registry {
                 );
             }
             if !owner.eq_ignore_ascii_case(crate::release::TEAM_ORG) {
-                // Not by a Limen that is given out: see
+                // In a workspace, what its members are shown. With none:
+                // not by a Limen that is given out, see
                 // `organizations_installable`.
-                if crate::website::organizations_installable() {
+                if self.member().is_some() || crate::website::organizations_installable() {
                     return self.add_of(owner, name, version);
                 }
                 bail!("{}", crate::source::no_other_publishers(owner, name));
@@ -846,23 +944,8 @@ impl Registry {
     /// and only once the user has agreed to that organization and
     /// confirmed that key ([`crate::OrganizationQuestion`]).
     fn add_of(&self, owner: &str, name: &str, version: Option<&str>) -> Result<InstallReport> {
-        use crate::website::{self, Owner, Wait, WebError};
-        let asked = version.unwrap_or("latest");
-        let found = match website::version(owner, name, asked, Wait::Yes) {
-            Ok(found) => found,
-            Err(WebError::Missing { code, .. })
-                if code == "version_not_found" && version.is_some() =>
-            {
-                bail!("the website has no version {asked} of {owner}/{name}")
-            }
-            Err(WebError::Missing { .. }) => {
-                bail!("no such module on the website: {owner}/{name}")
-            }
-            Err(no) => {
-                return Err(anyhow::Error::from(no)
-                    .context(format!("{owner}/{name} was not installed; try again later")));
-            }
-        };
+        use crate::website::Owner;
+        let found = self.version_of(owner, name, version.unwrap_or("latest"))?;
         // Whose the website says it is, is who it was asked of: the
         // directory it goes to and the statement it is checked over both
         // carry that name.
@@ -1412,13 +1495,70 @@ impl Registry {
                 continue;
             }
             // An organization's module is not the team's of its name: it is
-            // never brought "up to date" from the team's catalogue, and
-            // this Limen has nowhere else to ask.
-            if entry.organization().is_some() {
-                report.notes.push(format!(
-                    "{}: an organization's module; updating it needs a newer Limen. It stays as it is",
-                    entry.full_name()
-                ));
+            // never brought "up to date" from the team's catalogue. It is
+            // what the current workspace is shown of it.
+            if let Some(slug) = entry.organization() {
+                let full = entry.full_name();
+                let Some(member) = self.member() else {
+                    report.notes.push(format!(
+                        "{full}: an organization's module, updated in a workspace of yours; none \
+                         is the current one. It stays as it is"
+                    ));
+                    continue;
+                };
+                use crate::website::{MemberError, WebError};
+                let found = match crate::website::version_in(&member, &slug, &entry.name, "latest")
+                {
+                    Ok(found) => found,
+                    Err(MemberError::Web(WebError::Missing { .. })) => {
+                        report.notes.push(format!(
+                            "{full}: the current workspace is not shown it; it stays as it is, \
+                             and is not updated"
+                        ));
+                        continue;
+                    }
+                    Err(no) => {
+                        let e = as_member(no);
+                        away = website_away(&e);
+                        report.refused.push((full, e));
+                        continue;
+                    }
+                };
+                let gone = self.missing(entry);
+                if !is_newer(&found.version, entry.version()) && !gone {
+                    report.notes.push(format!("{full}: nothing newer released"));
+                    continue;
+                }
+                if let Some(why) = limen_proto::needs_another_limen(found.limen.as_deref()) {
+                    report.notes.push(format!(
+                        "{full}: not updated: {} {} {why}. Update Limen first",
+                        found.name, found.version
+                    ));
+                    continue;
+                }
+                let spec = SourceSpec::Website {
+                    name: entry.name.clone(),
+                };
+                let pin = Pin::Website {
+                    owner: Some(slug),
+                    name: entry.name.clone(),
+                    // Its files are gone and nothing is newer: the version
+                    // on record again.
+                    version: match is_newer(&found.version, entry.version()) {
+                        true => found.version,
+                        false => entry.version().to_string(),
+                    },
+                };
+                match self.install_from(spec, Some(pin), &catalogue) {
+                    Ok(sub) => {
+                        report.installed.extend(sub.installed);
+                        report.notes.extend(sub.notes);
+                    }
+                    Err(e) => {
+                        away = website_away(&e);
+                        report.refused.push((full, e));
+                    }
+                }
                 continue;
             }
             // In dev mode a `--update-modules-dir` override installs from a
@@ -2417,13 +2557,18 @@ impl Registry {
         dest: &Path,
     ) -> Result<FromWebsite> {
         use crate::website::{self, Wait};
-        let found = website::version(
-            owner.unwrap_or(website::TEAM_SLUG),
-            name,
-            version,
-            Wait::Yes,
-        )
-        .map_err(|no| anyhow::Error::from(no).context(format!("asking for {name} {version}")))?;
+        // The team's as anybody asks; an organization's as the current
+        // workspace is shown it, when there is one.
+        let member = owner.and(self.member());
+        let found = match owner {
+            Some(asked) => self.version_of(asked, name, version)?,
+            None => {
+                let asked = website::version(website::TEAM_SLUG, name, version, Wait::Yes);
+                asked.map_err(|no| {
+                    anyhow::Error::from(no).context(format!("asking for {name} {version}"))
+                })?
+            }
+        };
         match owner {
             // The team's, asked for as the team's.
             None => {
@@ -2436,7 +2581,7 @@ impl Registry {
             Some(asked) => {
                 let theirs =
                     matches!(&found.owner, website::Owner::Workspace { slug, .. } if slug == asked);
-                if !theirs || !website::organizations_installable() {
+                if !theirs || !(member.is_some() || website::organizations_installable()) {
                     bail!("{}", crate::source::no_other_publishers(asked, name));
                 }
             }
@@ -2449,9 +2594,11 @@ impl Registry {
             ".{}.download.tar.gz",
             dest.file_name().and_then(|s| s.to_str()).unwrap_or("module")
         ));
-        website::source(&found, &archive).map_err(|no| {
-            anyhow::Error::from(no).context(format!("downloading {name} {version}"))
-        })?;
+        let downloaded = match &member {
+            Some(member) => website::source_in(member, &found, &archive).map_err(as_member),
+            None => website::source(&found, &archive).map_err(anyhow::Error::from),
+        };
+        downloaded.map_err(|no| no.context(format!("downloading {name} {version}")))?;
         crate::source::unpack_archive(&archive, dest)
             .with_context(|| format!("unpacking {name} {version}"))?;
         // Everything in it has to be in the digest the signature is over:
@@ -2493,7 +2640,13 @@ impl Registry {
             .or_else(|| ours.iter().find(|a| is_archive(&a.filename.to_lowercase())))
             .ok_or_else(|| anyhow::anyhow!("the website has no library for this machine"))?;
         let staged = native_staging(dir);
-        crate::website::asset(version, asset, &staged)?;
+        // An organization's, in a workspace: the file is under it too.
+        match (version.owner.is_team(), self.member()) {
+            (false, Some(member)) => {
+                crate::website::asset_in(&member, version, asset, &staged).map_err(as_member)?
+            }
+            _ => crate::website::asset(version, asset, &staged)?,
+        }
         place_native(
             &staged,
             &asset.filename,
@@ -2541,7 +2694,7 @@ impl Registry {
             .as_ref()
             .map(|who| who.as_ref() as &dyn crate::website::SignedIn);
         let list = crate::website::keys(id, who, crate::website::Wait::Yes).map_err(|no| {
-            anyhow::Error::from(no).context(format!(
+            as_member(no).context(format!(
                 "{module} {version} was not installed: the signing keys of {owner} could not be fetched"
             ))
         })?;

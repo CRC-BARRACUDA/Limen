@@ -405,6 +405,52 @@ fn member_now(
     Some(limen_core::workspace::Member { workspace, session })
 }
 
+/// The workspace the worker works in, with the sign-in, and what its
+/// members were last shown as newer than what is installed. That is kept
+/// here, in memory, and not on the disk: it names private modules.
+#[derive(Clone, Default)]
+struct InWorkspace {
+    member: Option<limen_core::workspace::Member>,
+    newer: std::sync::Arc<std::sync::Mutex<HashMap<String, String>>>,
+}
+
+impl InWorkspace {
+    /// Another workspace, or another user: what the last one was shown is
+    /// not this one's.
+    fn now(&mut self, member: Option<limen_core::workspace::Member>) {
+        self.member = member;
+        self.newer = Default::default();
+    }
+
+    /// The registry of Limen's home, working in the workspace when there
+    /// is one.
+    fn registry(&self) -> Registry {
+        let registry = Registry::new(paths::home());
+        match &self.member {
+            Some(member) => member.working(registry),
+            None => registry,
+        }
+    }
+
+    /// Which of the installed modules of organizations (`refs`) the
+    /// workspace is shown a newer version of. `ask`: ask the website; else
+    /// what it said last, less what was updated since.
+    fn updates(&self, refs: &[(String, String, String)], ask: bool) -> HashMap<String, String> {
+        let mut newer = self.newer.lock().unwrap_or_else(|e| e.into_inner());
+        if ask && let Some(found) = self.registry().workspace_updates() {
+            *newer = found;
+        }
+        newer
+            .iter()
+            .filter(|(id, to)| {
+                refs.iter()
+                    .any(|(name, _, has)| name == *id && limen_proto::is_newer(to, has))
+            })
+            .map(|(id, to)| (id.clone(), to.clone()))
+            .collect()
+    }
+}
+
 /// What to say of an install that did not go through. Refused as not signed
 /// by the team: the GUI is told, to show which; anything else is a failure.
 fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sender<Event>) -> String {
@@ -554,7 +600,16 @@ fn update_check_refs(snap: &ModuleSnapshot) -> Vec<(String, String, String)> {
 /// when the user asks. Otherwise the catalogue as it was last read is gone
 /// by, with no request: what changed is what is installed here, which the
 /// website has nothing new to say about.
-fn spawn_update_check(refs: Vec<(String, String, String)>, ask: bool, evt_tx: Sender<Event>) {
+///
+/// In a workspace, an organization's module is compared with what that
+/// workspace is shown of it (`here`).
+fn spawn_update_check(
+    refs: Vec<(String, String, String)>,
+    ask: bool,
+    here: &InWorkspace,
+    evt_tx: Sender<Event>,
+) {
+    let here = here.clone();
     if refs.is_empty() {
         // Nothing left to check is an answer too: without it the last list
         // stays, and a module no longer installed from git keeps its update.
@@ -569,15 +624,17 @@ fn spawn_update_check(refs: Vec<(String, String, String)>, ask: bool, evt_tx: Se
         // The same answer says which of an older Limen's installs are the
         // website's modules: their entries are put right from it.
         if !ask {
-            if let Some(updates) = limen_registry::known_updates(&refs) {
+            if let Some(mut updates) = limen_registry::known_updates(&refs) {
+                updates.extend(here.updates(&refs, false));
                 let _ = evt_tx.send(Event::ModuleUpdates(updates));
             }
             return;
         }
-        if let Some((updates, converted)) = Registry::new(paths::home()).check_updates(&refs) {
+        if let Some((mut updates, converted)) = Registry::new(paths::home()).check_updates(&refs) {
             if !converted.is_empty() {
                 let _ = evt_tx.send(Event::Converted(converted));
             }
+            updates.extend(here.updates(&refs, true));
             let _ = evt_tx.send(Event::ModuleUpdates(updates));
         }
     });
@@ -727,7 +784,12 @@ fn which_copies_run(engine: &Engine, evt_tx: &Sender<Event>) {
 }
 
 /// Restart the engine after the installed set changed.
-fn reload(engine: &mut Engine, dirs: &[PathBuf], evt_tx: &Sender<Event>) -> bool {
+fn reload(
+    engine: &mut Engine,
+    dirs: &[PathBuf],
+    here: &InWorkspace,
+    evt_tx: &Sender<Event>,
+) -> bool {
     engine.shutdown();
     // Discovery (reads manifests off disk) is cheap; (re)starting modules —
     // spawning interpreters, dlopen-ing native libs, running each `initialize` —
@@ -754,7 +816,7 @@ fn reload(engine: &mut Engine, dirs: &[PathBuf], evt_tx: &Sender<Event>) -> bool
     }
     *engine = e;
     let snap = snapshot(engine);
-    spawn_update_check(update_check_refs(&snap), false, evt_tx.clone());
+    spawn_update_check(update_check_refs(&snap), false, here, evt_tx.clone());
     let _ = evt_tx.send(Event::Modules(snap));
     true
 }
@@ -771,6 +833,8 @@ fn run(
     // another.
     let mut session: Option<std::sync::Arc<limen_core::account::Session>> = None;
     let mut workspace = limen_core::workspace::current();
+    let mut here = InWorkspace::default();
+    here.now(member_now(&workspace, &mut session));
     // Before any module is loaded: what an older Limen installed is moved
     // to where this one keeps it.
     prepare_modules(&evt_tx);
@@ -782,7 +846,7 @@ fn run(
         }
     };
     let snap = snapshot(&engine);
-    spawn_update_check(update_check_refs(&snap), true, evt_tx.clone());
+    spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
     let _ = evt_tx.send(Event::Ready(snap));
     // Bundle a portable interpreter for any already-installed scripted module
     // that's running on a system one, so the app becomes self-contained.
@@ -798,27 +862,33 @@ fn run(
         match cmd {
             Command::Refresh => {
                 let snap = snapshot(&engine);
-                spawn_update_check(update_check_refs(&snap), false, evt_tx.clone());
+                spawn_update_check(update_check_refs(&snap), false, &here, evt_tx.clone());
                 let _ = evt_tx.send(Event::Modules(snap));
             }
             Command::Reload => {
                 // Rebuild the engine from disk (Event::Modules is sent inside).
-                reload(&mut engine, &dirs, &evt_tx);
+                reload(&mut engine, &dirs, &here, &evt_tx);
             }
             Command::RetryMigration => {
                 // Stopped, so that no running module holds a file that is to
                 // be renamed; started again from wherever they are now.
                 engine.shutdown();
                 prepare_modules(&evt_tx);
-                if !reload(&mut engine, &dirs, &evt_tx) {
+                if !reload(&mut engine, &dirs, &here, &evt_tx) {
                     return;
                 }
             }
             Command::SignInChanged => {
                 session = None;
+                here.now(member_now(&workspace, &mut session));
             }
             Command::Workspace(to) => {
                 workspace = to;
+                here.now(member_now(&workspace, &mut session));
+                // What this workspace is shown as newer, and not the last
+                // one's.
+                let snap = snapshot(&engine);
+                spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
             }
             Command::ListWorkspaces => {
                 let evt = evt_tx.clone();
@@ -837,7 +907,7 @@ fn run(
                 // Off-thread so the worker stays responsive: the website's
                 // catalogue is the whole list in one answer.
                 let evt = evt_tx.clone();
-                let member = member_now(&workspace, &mut session);
+                let member = here.member.clone();
                 thread::spawn(move || {
                     // In a workspace: what its members are shown — its
                     // private modules among them. Asked as a member, or the
@@ -904,8 +974,10 @@ fn run(
                 // needs the live engine — is marshaled back via `FinishAdd`.
                 let cmd_tx = cmd_tx.clone();
                 let evt = evt_tx.clone();
+                // In the workspace, when there is one: an organization's
+                // module is what its members are shown.
+                let registry = here.registry();
                 thread::spawn(move || {
-                    let registry = Registry::new(paths::home());
                     // What the user said yes to, when they were asked.
                     let registry = match agreed {
                         Some(agreed) => registry.agreeing(agreed),
@@ -933,8 +1005,9 @@ fn run(
                 // source, then reload on the worker via FinishAdd.
                 let cmd_tx = cmd_tx.clone();
                 let evt = evt_tx.clone();
+                let registry = here.registry();
                 thread::spawn(move || {
-                    let (status, ok) = match Registry::new(paths::home())
+                    let (status, ok) = match registry
                         .update(Some(&name))
                         .and_then(limen_registry::InstallReport::or_refusal)
                     {
@@ -994,7 +1067,7 @@ fn run(
                     error.get_or_insert(format!("{e:#}"));
                 }
                 let snap = snapshot(&engine);
-                spawn_update_check(update_check_refs(&snap), false, evt_tx.clone());
+                spawn_update_check(update_check_refs(&snap), false, &here, evt_tx.clone());
                 let _ = evt_tx.send(Event::Modules(snap));
                 // A module that could not start for want of an interpreter is
                 // not there yet. Get the interpreter, start it, and only then
@@ -1018,7 +1091,7 @@ fn run(
                     continue;
                 }
                 // Start the newly-installed module(s).
-                if !reload(&mut engine, &dirs, &evt_tx) {
+                if !reload(&mut engine, &dirs, &here, &evt_tx) {
                     return;
                 }
                 // Ensure a portable interpreter is bundled for any scripted module
@@ -1041,7 +1114,7 @@ fn run(
                     });
                     continue;
                 }
-                if !reload(&mut engine, &dirs, &evt_tx) {
+                if !reload(&mut engine, &dirs, &here, &evt_tx) {
                     return;
                 }
             }
@@ -1054,7 +1127,7 @@ fn run(
                     Err(e) => format!("remove failed: {e:#}"),
                 };
                 let _ = evt_tx.send(Event::Status(msg));
-                if !reload(&mut engine, &dirs, &evt_tx) {
+                if !reload(&mut engine, &dirs, &here, &evt_tx) {
                     return;
                 }
             }
@@ -1073,7 +1146,7 @@ fn run(
             }
             Command::CheckModules => {
                 let snap = snapshot(&engine);
-                spawn_update_check(update_check_refs(&snap), true, evt_tx.clone());
+                spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
             }
             Command::CheckUpdate => {
                 let evt_tx = evt_tx.clone();

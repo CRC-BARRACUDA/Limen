@@ -196,6 +196,22 @@ enum Command {
     Demo,
 }
 
+/// The registry of Limen's home, working in the workspace of this run: the
+/// one named with `--workspace`, else the current one, else none. In a
+/// workspace an organization's module is installed and updated from what
+/// its members are shown; the team's are asked for as anybody asks.
+///
+/// Nobody is asked here unless the workspace was named for this run: the
+/// sign-in is used when an organization's module is asked for.
+fn registry_of(named: Option<&str>) -> Result<Registry> {
+    let registry = Registry::new(paths::home());
+    let config = limen_core::config::Config::load().unwrap_or_default();
+    Ok(match limen_core::workspace::member(&config, named)? {
+        Some(member) => member.working(registry),
+        None => registry,
+    })
+}
+
 /// Tell the registry where the website is: the one place modules come
 /// from. Settings that cannot be read are the defaults.
 fn set_the_website() {
@@ -311,7 +327,7 @@ fn run() -> Result<()> {
         } => {
             no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
-            let reg = Registry::new(paths::home());
+            let reg = registry_of(cli.workspace.as_deref())?;
             let report = match reg.add(reference) {
                 // An organization's module, and the user has not said yes
                 // to that organization or to that key: asked here, and
@@ -319,7 +335,9 @@ fn run() -> Result<()> {
                 Err(e) => match e.downcast_ref::<limen_registry::OrganizationQuestion>() {
                     Some(question) => {
                         let agreed = agree_to(question, reference, trust_key)?;
-                        Registry::new(paths::home()).agreeing(agreed).add(reference)
+                        registry_of(cli.workspace.as_deref())?
+                            .agreeing(agreed)
+                            .add(reference)
                     }
                     None => Err(e),
                 },
@@ -470,7 +488,7 @@ fn run() -> Result<()> {
         Command::Update { name, allow_unsigned } => {
             no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
-            let reg = Registry::new(paths::home());
+            let reg = registry_of(cli.workspace.as_deref())?;
             let report = reg.update(name.as_deref())?;
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {

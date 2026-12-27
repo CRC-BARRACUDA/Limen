@@ -58,6 +58,8 @@ impl Stand {
             .env("LIMEN_PLATFORM_URL", &self.api)
             .env("LIMEN_PLATFORM_CLIENT_ID", "limen-test")
             .env("LIMEN_WEBSITE_URL", &self.site)
+            .env_remove("LIMEN_ORGANIZATIONS")
+            .stdin(std::process::Stdio::null())
             .current_dir(&self.home)
             .output()
             .unwrap();
@@ -199,4 +201,128 @@ fn choosing_a_workspace_keeps_the_other_settings() {
     assert_eq!(now["language"], "uk");
     assert_eq!(now["favorites"], serde_json::json!(["sysinfo"]));
     assert_eq!(now["providers"]["sysinfo"], "org1/sysinfo");
+}
+
+/// A member installs a private module of the workspace and updates it, in
+/// the current workspace or the one named for the run. With no workspace,
+/// or signed out, it is not to be had — and an installed one stays.
+#[test]
+fn a_private_module_is_installed_and_updated_in_the_workspace() {
+    use limen_registry::Lockfile;
+    use limen_sign::testing::Signer;
+    use support::{Org, copy, entry, module, signed_as, tmp};
+    let web = support::server();
+    let mut stand = Stand::new(web, "member");
+    // The website the helpers publish on, and everything under a
+    // workspace of it only for somebody signed in.
+    stand.site = web.site_api();
+    web.put("/site/api/v1/workspaces", 200, MINE);
+    web.members_only("/site/api/v1/workspaces/", "*");
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    let publish = |version: &str| {
+        let dir = tmp(&format!("cli-ws-tree-{version}"));
+        copy(&module("vault-probe", version), &dir);
+        let signature = signed_as(&key, "org1", &dir);
+        web.publish_in(
+            "id-dev",
+            &org1,
+            "vault-probe",
+            version,
+            &dir,
+            Some(&signature),
+            "private",
+        );
+        web.listed_in(
+            "id-dev",
+            &[entry(&org1.owner(), "vault-probe", version, "private")],
+        );
+    };
+    publish("0.3.0");
+    let version = || {
+        let lock = Lockfile::load(&stand.home.join("limen.lock")).unwrap_or_default();
+        lock.by_id("org1/vault-probe")
+            .map(|e| e.version().to_string())
+    };
+    let add = ["add", "org1/vault-probe", "--trust-key", key.fingerprint];
+
+    // No workspace: this Limen installs no organization's module.
+    let (out, said) = stand.limen(&add);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("not supported in this version of Limen yet"),
+        "{said}"
+    );
+    assert_eq!(version(), None);
+
+    // In the one named for the run: installed. The setting is as it was.
+    let named = [&["--workspace", "dev"], &add[..]].concat();
+    let (out, said) = stand.limen(&named);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("org1/vault-probe v0.3.0"), "{said}");
+    assert_eq!(version().as_deref(), Some("0.3.0"));
+    assert_eq!(stand.setting(), serde_json::Value::Null);
+    // A workspace of theirs that is not shown it: no such module there.
+    web.put(
+        "/site/api/v1/workspaces/id-b1/modules/org1/other/versions/latest",
+        404,
+        r#"{"error":"module_not_found","error_description":"no such module"}"#,
+    );
+    let (out, said) = stand.limen(&["--workspace", "branch-1", "add", "org1/other"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("no such module on the website for the current workspace: org1/other"),
+        "{said}"
+    );
+
+    // A newer version. With no workspace it is not looked for.
+    publish("0.4.0");
+    let (out, said) = stand.limen(&["update"]);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("updated 0 module(s)") && said.contains("none is the current one"),
+        "{said}"
+    );
+    assert_eq!(version().as_deref(), Some("0.3.0"));
+
+    // Signed out, in the workspace: said, and it stays as it is.
+    let (out, _) = stand.limen(&["workspace", "use", "dev"]);
+    assert!(out.status.success());
+    let signed_in = std::fs::read(&stand.keychain).unwrap();
+    std::fs::write(&stand.keychain, "{}").unwrap();
+    let (out, said) = stand.limen(&["update"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("org1/vault-probe") && said.to_lowercase().contains("sign in"),
+        "{said}"
+    );
+    assert_eq!(version().as_deref(), Some("0.3.0"));
+    std::fs::write(&stand.keychain, signed_in).unwrap();
+
+    // Signed in, in the current workspace: updated.
+    let (out, said) = stand.limen(&["update"]);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("updated 1 module(s)") && said.contains("org1/vault-probe v0.4.0"),
+        "{said}"
+    );
+    assert_eq!(version().as_deref(), Some("0.4.0"));
+    // The sign-in went to the website's workspaces, and nowhere else on it.
+    let signed: Vec<String> = web
+        .requests("/site/")
+        .into_iter()
+        .filter(|head| head.contains("Authorization:"))
+        .map(|head| head.lines().next().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        signed.iter().any(|l| l.contains("/versions/0.4.0/source ")),
+        "{signed:?}"
+    );
+    assert!(
+        signed
+            .iter()
+            .all(|l| l.starts_with("GET /site/api/v1/workspaces")),
+        "{signed:?}"
+    );
 }
