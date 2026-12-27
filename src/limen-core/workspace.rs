@@ -1,0 +1,115 @@
+//! The workspace Limen works in: which of the user's workspaces decides the
+//! modules that are offered — its private ones among them — and the
+//! versions of them.
+//!
+//! It is a setting, one for the window and `limen-cli` both: the workspace's
+//! id, with its short name and its name as they were when it was chosen.
+//! "No workspace" is a choice too, and the one a new Limen starts with:
+//! then it is the team's modules, as for somebody who is not signed in.
+//!
+//! The workspace is not part of what a module is. `org1/sysinfo` is one
+//! module whichever workspace it came through; the workspace says which
+//! versions of it this user is shown.
+
+use std::sync::Arc;
+
+use anyhow::{Result, bail};
+use limen_registry::{MemberError, SignedIn, website};
+
+use crate::Config;
+use crate::account::{Platform, Session};
+pub use crate::config::CurrentWorkspace;
+
+/// A workspace to ask the website in, and the sign-in to ask with.
+#[derive(Clone)]
+pub struct Member {
+    pub workspace: CurrentWorkspace,
+    pub session: Arc<Session>,
+}
+
+/// The sign-in made in Limen's window, from the keychain: `None` when
+/// signing in is not set up for this platform. Nothing is asked of anybody
+/// until a token is.
+pub fn session(config: &Config) -> Option<Arc<Session>> {
+    Platform::from_config(config).map(|p| Arc::new(Session::from_keychain(p)))
+}
+
+/// The current workspace, as the settings have it. Nobody is asked.
+pub fn current() -> Option<CurrentWorkspace> {
+    Config::load().ok()?.workspace
+}
+
+/// Make `to` the current workspace — `None`: no workspace — for the window
+/// and `limen-cli` both. The other settings are as they were.
+pub fn set_current(to: Option<&CurrentWorkspace>) -> Result<()> {
+    let mut config = Config::load()?;
+    if config.workspace.as_ref() != to {
+        config.workspace = to.cloned();
+        config.save()?;
+    }
+    Ok(())
+}
+
+/// The user's workspace with this short name, as the website has it now.
+/// One they do not belong to is an error that names those they do: it is
+/// never taken on trust from what was typed.
+pub fn by_slug(who: &dyn SignedIn, slug: &str) -> Result<CurrentWorkspace> {
+    let mine = match website::workspaces(who) {
+        Ok(mine) => mine,
+        Err(no) => return Err(not_listed(no)),
+    };
+    match mine.iter().find(|w| w.slug == slug) {
+        Some(found) => Ok(CurrentWorkspace {
+            id: found.id.clone(),
+            slug: found.slug.clone(),
+            name: found.name.clone(),
+        }),
+        None if mine.is_empty() => {
+            bail!("{slug} is not a workspace of yours: you belong to no workspace that uses Limen")
+        }
+        None => bail!(
+            "{slug} is not a workspace of yours that uses Limen. Yours: {}",
+            mine.iter()
+                .map(|w| w.slug.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Why the website did not list the user's workspaces, in the words for
+/// one who asked from a terminal.
+pub fn not_listed(no: MemberError) -> anyhow::Error {
+    use limen_registry::WebError;
+    match no {
+        MemberError::NotSignedIn(why) => anyhow::anyhow!(
+            "limen-cli has no sign-in of its own and uses the one made in Limen's window: \
+             {why}. Nothing was asked of the website"
+        ),
+        MemberError::Web(WebError::Unavailable(why)) => anyhow::anyhow!(
+            "the website is unavailable: {why}. Nothing was changed, and the sign-in is \
+             as it was; try again later"
+        ),
+        no => anyhow::anyhow!("{no}"),
+    }
+}
+
+/// The workspace this run works in, with the sign-in to ask in it: the one
+/// `named` for this run — looked up among the user's own on the website —
+/// or else the current one of the settings. `None`: no workspace.
+pub fn member(config: &Config, named: Option<&str>) -> Result<Option<Member>> {
+    let Some(session) = session(config) else {
+        return match named {
+            Some(slug) => bail!(
+                "--workspace {slug}: signing in is not set up for this platform (Limen has no \
+                 client id for it), so there is no workspace to work in"
+            ),
+            None => Ok(None),
+        };
+    };
+    let workspace = match named {
+        Some(slug) => Some(by_slug(session.as_ref(), slug)?),
+        None => config.workspace.clone(),
+    };
+    Ok(workspace.map(|workspace| Member { workspace, session }))
+}

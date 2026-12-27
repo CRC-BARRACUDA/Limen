@@ -30,8 +30,27 @@ struct Cli {
     #[arg(long, global = true)]
     allow_untrusted: bool,
 
+    /// Work in this workspace of yours for this run, by its short name, in
+    /// place of the current one. The setting is not changed.
+    #[arg(long, global = true, value_name = "WORKSPACE")]
+    workspace: Option<String>,
+
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum WorkspaceCommand {
+    /// Make a workspace of yours the current one, for limen-cli and Limen's
+    /// window both: its modules are offered, its private ones among them.
+    Use {
+        /// Its short name, as `limen-cli workspace` lists it.
+        #[arg(conflicts_with = "none")]
+        slug: Option<String>,
+        /// No workspace: the team's modules only.
+        #[arg(long)]
+        none: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -105,9 +124,13 @@ enum Command {
     /// address, and whether it answers now.
     Source,
     /// List the workspaces you belong to that use Limen, as the website
-    /// has them. It is asked with the sign-in made in Limen's window, taken
-    /// from the system keychain: limen-cli has no sign-in of its own.
-    Workspace,
+    /// has them, and which is the current one. `workspace use <WORKSPACE>`
+    /// changes it. It is asked with the sign-in made in Limen's window,
+    /// taken from the system keychain: limen-cli has no sign-in of its own.
+    Workspace {
+        #[command(subcommand)]
+        what: Option<WorkspaceCommand>,
+    },
     /// List the organizations whose modules you agreed to receive, with
     /// the signing keys you confirmed. `organizations forget <name>` takes
     /// an agreement back.
@@ -533,39 +556,96 @@ fn run() -> Result<()> {
                 println!("(to remove one: limen-cli remove {})", gone.modules[0]);
             }
         }
-        Command::Workspace => {
-            use limen_registry::{MemberError, WebError};
+        Command::Workspace { what: None } => {
             set_the_website();
             let config = Config::load().unwrap_or_default();
-            let Some(platform) = limen_core::account::Platform::from_config(&config) else {
+            let Some(session) = limen_core::workspace::session(&config) else {
                 bail!(
                     "signing in is not set up for this platform: Limen has no client id for it \
                      (platform_client_id in the settings). Nothing was asked"
                 );
             };
-            let session = limen_core::account::Session::from_keychain(platform);
-            match limen_registry::website::workspaces(&session) {
-                Ok(list) if list.is_empty() => {
-                    println!("you belong to no workspace that uses Limen");
+            let list = limen_registry::website::workspaces(session.as_ref())
+                .map_err(limen_core::workspace::not_listed)?;
+            // The one this run works in: named for it, or the setting's.
+            let current = match &cli.workspace {
+                Some(slug) => list.iter().find(|w| &w.slug == slug).map(|w| w.id.clone()),
+                None => config.workspace.as_ref().map(|w| w.id.clone()),
+            };
+            if list.is_empty() {
+                println!("you belong to no workspace that uses Limen");
+            } else {
+                println!("  {:<24} {:<8} NAME", "WORKSPACE", "ROLE");
+            }
+            for workspace in &list {
+                println!(
+                    "{} {:<24} {:<8} {}",
+                    if current.as_deref() == Some(workspace.id.as_str()) {
+                        "*"
+                    } else {
+                        " "
+                    },
+                    workspace.slug,
+                    workspace.role,
+                    workspace.name
+                );
+            }
+            let among = |id: &str| list.iter().find(|w| w.id == id);
+            match (&cli.workspace, &config.workspace) {
+                (Some(slug), _) if current.is_none() => {
+                    bail!("--workspace {slug}: not a workspace of yours that uses Limen")
                 }
-                Ok(list) => {
-                    println!("{:<24} {:<8} NAME", "WORKSPACE", "ROLE");
-                    for workspace in list {
-                        println!(
-                            "{:<24} {:<8} {}",
-                            workspace.slug, workspace.role, workspace.name
+                (Some(slug), _) => println!("this run works in {slug} (--workspace)"),
+                (None, None) => println!(
+                    "no workspace is current: the team's modules only. To choose one: \
+                     limen-cli workspace use <WORKSPACE>"
+                ),
+                (None, Some(kept)) => match among(&kept.id) {
+                    Some(now) => println!("the current workspace is {} ({})", now.name, now.slug),
+                    None => println!(
+                        "the current workspace, {} ({}), is not among them: you are no longer \
+                         a member of it, or it no longer uses Limen. To choose another: \
+                         limen-cli workspace use <WORKSPACE>",
+                        kept.name, kept.slug
+                    ),
+                },
+            }
+        }
+        Command::Workspace {
+            what: Some(WorkspaceCommand::Use { slug, none }),
+        } => {
+            if cli.workspace.is_some() {
+                bail!(
+                    "--workspace is for one run; `workspace use` changes the setting. \
+                     Give one of the two"
+                );
+            }
+            match (slug, none) {
+                // Nobody is asked: there is nothing to look up.
+                (None, true) => {
+                    limen_core::workspace::set_current(None)?;
+                    println!("no workspace is current now: the team's modules only");
+                }
+                (Some(slug), false) => {
+                    set_the_website();
+                    let config = Config::load().unwrap_or_default();
+                    let Some(session) = limen_core::workspace::session(&config) else {
+                        bail!(
+                            "signing in is not set up for this platform: Limen has no client \
+                             id for it (platform_client_id in the settings). Nothing was asked"
                         );
-                    }
+                    };
+                    let found = limen_core::workspace::by_slug(session.as_ref(), slug)?;
+                    limen_core::workspace::set_current(Some(&found))?;
+                    println!(
+                        "the current workspace is now {} ({}), for Limen's window too",
+                        found.name, found.slug
+                    );
                 }
-                Err(MemberError::NotSignedIn(why)) => bail!(
-                    "limen-cli has no sign-in of its own and uses the one made in Limen's window: \
-                     {why}. Nothing was asked of the website"
+                _ => bail!(
+                    "say which: limen-cli workspace use <WORKSPACE>, or \
+                     limen-cli workspace use --none for no workspace"
                 ),
-                Err(MemberError::Web(WebError::Unavailable(why))) => bail!(
-                    "the website is unavailable: {why}. Nothing was changed, and the sign-in is \
-                     as it was; try again later"
-                ),
-                Err(no) => bail!("{no}"),
             }
         }
         Command::Prefer { name: None } => {

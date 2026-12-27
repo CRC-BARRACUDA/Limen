@@ -34,6 +34,7 @@ mod brand;
 mod dialogs;
 mod optional;
 mod organization;
+mod workspace;
 // Nothing to re-export: it holds the `eframe::App` impl and no names of its
 // own.
 mod frame;
@@ -49,6 +50,7 @@ pub use organization::*;
 pub(crate) use pages::*;
 pub use search::*;
 pub use tabs::*;
+pub use workspace::*;
 
 /// A path a file dialog returned: `(widget id, chosen path)`.
 pub(crate) type FilePick = (String, String);
@@ -73,6 +75,14 @@ pub struct LimenApp {
     /// closes; `organization_open` is whether it is up.
     pub(crate) organization: Option<(String, limen_registry::OrganizationQuestion, Asking)>,
     pub(crate) organization_open: bool,
+    /// The workspace Limen works in, as the settings have it; `None`: no
+    /// workspace.
+    pub(crate) workspace: Option<limen_core::workspace::CurrentWorkspace>,
+    /// The signed-in user's workspaces, as the website last listed them.
+    pub(crate) workspaces: Vec<limen_registry::website::Workspace>,
+    /// Whose they were asked for, by account id: `None` while nobody is
+    /// signed in.
+    pub(crate) workspaces_for: Option<String>,
     /// The organizations agreed to, as the Settings page shows them: read
     /// at the start, and again whenever the installed modules change.
     pub(crate) organizations: limen_registry::OrganizationsShown,
@@ -404,6 +414,9 @@ impl LimenApp {
             standing: HashMap::new(),
             organization: None,
             organization_open: false,
+            workspace: limen_core::workspace::current(),
+            workspaces: Vec::new(),
+            workspaces_for: None,
             organizations: organizations_now(),
             pending_withdraw: None,
             withdraw_title: String::new(),
@@ -1297,6 +1310,14 @@ impl LimenApp {
                     // A reload follows a completed install/remove — clear the spinner.
                     self.installing = None;
                     self.status = format!("{} module(s) loaded", self.modules.len());
+                }
+                Event::Workspaces(Ok(list)) => {
+                    self.workspaces = list;
+                }
+                Event::Workspaces(Err(no)) => {
+                    // The switcher keeps what it has: the current one, and
+                    // "no workspace".
+                    self.push_log(format!("[workspace] the workspaces were not listed: {no}"));
                 }
                 Event::OrganizationQuestion { asked, question } => {
                     self.push_log(format!("[modules] {question}"));

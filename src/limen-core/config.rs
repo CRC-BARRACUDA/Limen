@@ -141,6 +141,24 @@ pub struct Config {
     /// A choice of a module that is no longer there is simply not used.
     #[serde(default)]
     pub providers: BTreeMap<String, String>,
+
+    /// The workspace Limen works in — the window and `limen-cli` both: it
+    /// decides which modules are offered, its private ones among them, and
+    /// which versions. Absent = no workspace: the team's modules, as for
+    /// somebody who is not signed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<CurrentWorkspace>,
+}
+
+/// A workspace as the settings keep it: the id it is asked for by, and its
+/// short name and its name as they were when it was chosen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWorkspace {
+    pub id: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 impl Default for Config {
@@ -166,6 +184,7 @@ impl Default for Config {
             gpg_user_id: None,
             gpg_path: None,
             providers: BTreeMap::new(),
+            workspace: None,
         }
     }
 }

@@ -105,6 +105,7 @@ impl eframe::App for LimenApp {
         self.drain_events(now_t);
         self.drain_file_picks();
         self.account.poll();
+        self.follow_sign_in();
         // A polling chain that asked for a pause between its steps: take the
         // next step when it is due, and ask to be drawn again when it is.
         // Without the pause the chain asks as fast as the module can answer,
@@ -212,6 +213,9 @@ impl eframe::App for LimenApp {
         let mut alerts_changed = false;
         let mut lang_changed = false;
         let mut account_action: Option<account::AccountAction> = None;
+        // A workspace picked in the switcher; the inner `None` is "no
+        // workspace".
+        let mut workspace_pick: Option<Option<limen_core::workspace::CurrentWorkspace>> = None;
         let mut dev_applied = false;
 
         // Custom-decoration resize grips along the window edges/corners.
@@ -398,6 +402,16 @@ impl eframe::App for LimenApp {
                                         ui.separator();
                                         ui.add_space(6.0);
                                         account::account_chip(ui, &self.account, &mut account_action);
+                                    }
+                                    // The workspace, left of the account.
+                                    if self.has_workspaces() {
+                                        ui.add_space(6.0);
+                                        let pick = workspace_switcher(
+                                            ui,
+                                            &self.workspaces,
+                                            self.workspace.as_ref(),
+                                        );
+                                        workspace_pick = workspace_pick.take().or(pick);
                                     }
                             });
                         }
@@ -687,6 +701,14 @@ impl eframe::App for LimenApp {
                         account::account_chip(ui, &self.account, &mut account_action);
                     }
                 });
+                if self.has_workspaces() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        let pick =
+                            workspace_switcher(ui, &self.workspaces, self.workspace.as_ref());
+                        workspace_pick = workspace_pick.take().or(pick);
+                    });
+                }
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
@@ -1059,6 +1081,9 @@ impl eframe::App for LimenApp {
         }
         if let Some(a) = account_action {
             self.account.act(a);
+        }
+        if let Some(to) = workspace_pick {
+            self.choose_workspace(to);
         }
         if lang_changed {
             self.save_language();

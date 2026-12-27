@@ -111,6 +111,12 @@ pub enum Command {
         method: String,
         params: Value,
     },
+    /// Ask the website which workspaces the signed-in user belongs to:
+    /// answered with [`Event::Workspaces`].
+    ListWorkspaces,
+    /// Somebody signed in, or out: what the worker holds of the sign-in
+    /// was the last user's, and is let go of.
+    SignInChanged,
     /// Install the website's module `name` (and its dependencies), as its
     /// card has it.
     AddModule { name: String },
@@ -192,6 +198,9 @@ pub enum Event {
     ModulesUnsigned {
         modules: Vec<limen_registry::UnsignedModule>,
     },
+    /// The signed-in user's workspaces that use Limen, as the website has
+    /// them — or why it did not say.
+    Workspaces(Result<Vec<limen_registry::website::Workspace>, limen_registry::MemberError>),
     /// An install stopped at a question: the module is an organization's,
     /// signed by a key of its own, and the user has not agreed to that
     /// organization or not confirmed that key. Nothing was installed.
@@ -361,6 +370,19 @@ fn start_engine(dirs: &[PathBuf], evt_tx: &Sender<Event>) -> Result<Engine, Stri
     }));
     engine.start().map_err(|e| format!("{e:#}"))?;
     Ok(engine)
+}
+
+/// The sign-in to ask the website with as a member: the one the keychain
+/// holds, made in this window. One is kept for as long as the same user is
+/// signed in, so that a token is not fetched for every question.
+fn the_session(
+    slot: &mut Option<std::sync::Arc<limen_core::account::Session>>,
+) -> Option<std::sync::Arc<limen_core::account::Session>> {
+    if slot.is_none() {
+        let config = limen_core::Config::load().unwrap_or_default();
+        *slot = limen_core::workspace::session(&config);
+    }
+    slot.clone()
 }
 
 /// What to say of an install that did not go through. Refused as not signed
@@ -724,6 +746,8 @@ fn run(
     cmd_tx: Sender<Command>,
     bundle_at_start: bool,
 ) {
+    // The sign-in to ask the website with as a member, once it is needed.
+    let mut session: Option<std::sync::Arc<limen_core::account::Session>> = None;
     // Before any module is loaded: what an older Limen installed is moved
     // to where this one keeps it.
     prepare_modules(&evt_tx);
@@ -766,6 +790,22 @@ fn run(
                 if !reload(&mut engine, &dirs, &evt_tx) {
                     return;
                 }
+            }
+            Command::SignInChanged => {
+                session = None;
+            }
+            Command::ListWorkspaces => {
+                let evt = evt_tx.clone();
+                let who = the_session(&mut session);
+                thread::spawn(move || {
+                    let listed = match who {
+                        Some(who) => limen_registry::website::workspaces(who.as_ref()),
+                        None => Err(limen_registry::MemberError::NotSignedIn(
+                            "signing in is not set up for this platform".into(),
+                        )),
+                    };
+                    let _ = evt.send(Event::Workspaces(listed));
+                });
             }
             Command::ListRemote => {
                 // Off-thread so the worker stays responsive: the website's

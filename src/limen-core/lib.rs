@@ -21,6 +21,7 @@ pub mod security_key;
 pub mod setup;
 pub mod update;
 pub mod vault;
+pub mod workspace;
 
 pub use config::Config;
 pub use engine::Engine;

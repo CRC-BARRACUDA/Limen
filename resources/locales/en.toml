@@ -215,6 +215,11 @@ unsigned_none = "no signature"
 unsigned_unknown = "signed by an unknown key ({key})"
 unsigned_hint = "Limen installs from the website only what the Limen team signed. A module of your own is not installed from there: put it into modules/local/, or add it from its folder with `limen-cli add ./dir`."
 
+# The workspace switcher of the header.
+[workspace]
+none = "No workspace"
+hint = "The workspace Limen works in. Its modules are offered, its private ones among them."
+
 # The question before an organization's module is installed. It is not the
 # routine "install?": the fingerprints are what the user is asked to look at,
 # and "no" is the answer unless they pick the other.

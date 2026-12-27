@@ -1,0 +1,195 @@
+//! The window's workspace switcher: what it shows, what a pick means, and
+//! the worker asking the website for the user's workspaces with the
+//! window's sign-in — and with nobody's once they sign out.
+//!
+//! The worker's test is alone in pointing `LIMEN_HOME`, the keychain's
+//! stand-in file (debug builds only) and the platform somewhere else for
+//! the whole process; the others read none of them.
+
+use std::time::Duration;
+
+use limen_core::workspace::CurrentWorkspace;
+use limen_gui::app::{picked, switcher};
+use limen_gui::i18n;
+use limen_gui::worker::{Command, Event, Worker};
+use limen_registry::MemberError;
+use limen_registry::website::Workspace;
+
+#[path = "../../limen-core/tests/support/platform.rs"]
+mod platform;
+#[path = "../../limen-registry/tests/support/mod.rs"]
+mod support;
+
+fn workspace(id: &str, slug: &str, name: &str) -> Workspace {
+    serde_json::from_value(
+        serde_json::json!({"id": id, "slug": slug, "name": name, "role": "member"}),
+    )
+    .unwrap()
+}
+
+fn current(id: &str, slug: &str, name: &str) -> CurrentWorkspace {
+    CurrentWorkspace {
+        id: id.into(),
+        slug: slug.into(),
+        name: name.into(),
+    }
+}
+
+#[test]
+fn the_switcher_lists_the_workspaces_with_no_workspace_first() {
+    i18n::set_locale(i18n::Lang::En);
+    let list = [
+        workspace("id-dev", "dev", "Development"),
+        workspace("id-b1", "branch-1", "Branch"),
+        workspace("id-b2", "branch-2", "Branch"),
+        workspace("id-odd", "odd", "No workspace"),
+    ];
+    let shown = switcher(&list, None);
+    // Two of one name, and one named as "no workspace" is: told apart by
+    // the short name.
+    assert_eq!(
+        shown.options,
+        [
+            "No workspace",
+            "Development",
+            "Branch (branch-1)",
+            "Branch (branch-2)",
+            "No workspace (odd)"
+        ]
+    );
+    assert_eq!(shown.value, "No workspace");
+    // The current one is what it says, by its id — whatever it was called
+    // when it was chosen.
+    let shown = switcher(&list, Some(&current("id-b2", "old-slug", "Old name")));
+    assert_eq!(shown.value, "Branch (branch-2)");
+    // One that is no longer listed is still what it says, and no option.
+    let gone = current("id-gone", "gone", "Gone");
+    let shown = switcher(&list, Some(&gone));
+    assert_eq!(shown.value, "Gone");
+    assert!(!shown.options.contains(&shown.value));
+    assert_eq!(switcher(&[], Some(&gone)).options, ["No workspace"]);
+
+    // A pick is the workspace of that option, with its id.
+    assert_eq!(picked(&list, "No workspace"), Some(None));
+    assert_eq!(
+        picked(&list, "Development"),
+        Some(Some(current("id-dev", "dev", "Development")))
+    );
+    assert_eq!(
+        picked(&list, "Branch (branch-2)"),
+        Some(Some(current("id-b2", "branch-2", "Branch")))
+    );
+    assert_eq!(
+        picked(&list, "No workspace (odd)").unwrap().unwrap().id,
+        "id-odd"
+    );
+    assert_eq!(picked(&list, "Gone"), None);
+    assert_eq!(
+        picked(&list, "Branch"),
+        None,
+        "which of the two is not guessed"
+    );
+
+    i18n::set_locale(i18n::Lang::Uk);
+    let uk = switcher(&list, None);
+    assert_ne!(uk.options[0], "workspace.none");
+    assert_ne!(uk.options[0], "No workspace");
+    assert_ne!(i18n::t("workspace.hint"), "workspace.hint");
+    i18n::set_locale(i18n::Lang::En);
+}
+
+fn wait<T>(worker: &Worker, mut want: impl FnMut(Event) -> Option<T>) -> T {
+    loop {
+        let evt = worker
+            .rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the worker answers");
+        if let Event::Fatal(e) = &evt {
+            panic!("the engine stopped: {e}");
+        }
+        if let Some(found) = want(evt) {
+            return found;
+        }
+    }
+}
+
+fn listed(worker: &Worker) -> Result<Vec<Workspace>, MemberError> {
+    worker.send(Command::ListWorkspaces);
+    wait(worker, |e| match e {
+        Event::Workspaces(answer) => Some(answer),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
+    let home = std::env::temp_dir().join(format!("limen-gui-workspaces-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("modules")).unwrap();
+    let (api, state) = platform::rotating_platform("rt-0");
+    let keychain = home.join("keychain.json");
+    std::fs::write(&keychain, serde_json::json!({ &api: "rt-0" }).to_string()).unwrap();
+    // The only test in this binary that reads them.
+    unsafe {
+        std::env::set_var("LIMEN_HOME", &home);
+        std::env::set_var("LIMEN_KEYCHAIN_FILE", &keychain);
+        std::env::set_var("LIMEN_PLATFORM_URL", &api);
+        std::env::set_var("LIMEN_PLATFORM_CLIENT_ID", "limen-test");
+    }
+    limen_registry::set_registry_cache_dir(home.clone());
+    let (_held, web) = support::site();
+    web.put(
+        "/site/api/v1/workspaces",
+        200,
+        r#"{"workspaces":[{"id":"id-dev","name":"Development","slug":"dev","role":"admin"}]}"#,
+    );
+    let worker = Worker::spawn_bare(vec![home.join("modules")]);
+    wait(&worker, |e| matches!(e, Event::Ready(_)).then_some(()));
+    let bearers = || -> Vec<String> {
+        web.requests("/site/api/v1/workspaces")
+            .iter()
+            .filter(|head| head.starts_with("GET /site/api/v1/workspaces HTTP"))
+            .filter_map(|head| {
+                head.lines()
+                    .find_map(|l| l.strip_prefix("Authorization: Bearer "))
+                    .map(|t| t.trim().to_string())
+            })
+            .collect()
+    };
+    let before = bearers().len();
+
+    // Listed, with the sign-in the keychain holds; and again with the
+    // same token: one sign-in is kept, not one fetched per question.
+    let list = listed(&worker).expect("listed");
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (list[0].slug.as_str(), list[0].name.as_str()),
+        ("dev", "Development")
+    );
+    listed(&worker).expect("listed again");
+    let used = bearers()[before..].to_vec();
+    assert_eq!(used.len(), 2);
+    assert_eq!(used[0], used[1]);
+    assert_eq!(state.lock().unwrap().given, 1, "one refresh");
+
+    // Somebody else signed in: the token in memory was the last user's,
+    // and is not used for them.
+    worker.send(Command::SignInChanged);
+    listed(&worker).expect("listed for the next user");
+    let used = bearers()[before..].to_vec();
+    assert_ne!(used[2], used[0], "a token of the new sign-in");
+
+    // Signed out — the keychain holds nothing: said as that, and the
+    // website is not asked.
+    std::fs::write(&keychain, "{}").unwrap();
+    worker.send(Command::SignInChanged);
+    let asked = bearers().len();
+    let no = listed(&worker).unwrap_err();
+    assert!(matches!(no, MemberError::NotSignedIn(_)), "{no:?}");
+    assert_eq!(bearers().len(), asked);
+    assert!(
+        state.lock().unwrap().refused.is_empty(),
+        "no spent token was sent"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
