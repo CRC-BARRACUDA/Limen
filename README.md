@@ -171,9 +171,12 @@ limen-cli run <cap> <method>   invoke a capability method (--params JSON, --targ
 limen-cli add <ref>            install a module + deps (its name[@ver], or a local path)
 limen-cli list                 list installed modules from the lockfile
 limen-cli source               show where modules come from: the Limen website, and whether it answers
+limen-cli workspace            list the workspaces you belong to, with the sign-in made in the window
+                               (limen-cli has none of its own; it reads the system keychain)
 limen-cli update [name]        bring modules to their newest release (all, or one by name);
                                what is not newer, and your own copies, stay as they are
-limen-cli remove <name>        uninstall a module
+limen-cli remove <name>        uninstall a module (sysinfo is the team's; org1/sysinfo an organization's)
+limen-cli prefer [name]        when two modules provide one capability: show which runs, or choose it
 limen-cli permissions          show every module's declared permissions and trust status
 limen-cli trust <name>         approve a module (pins its current content digest)
 limen-cli untrust <name>       revoke approval
