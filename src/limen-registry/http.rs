@@ -23,12 +23,12 @@ pub(crate) struct Response {
     pub etag: Option<String>,
 }
 
-/// How a request is made: who it is authenticated as, and what else it says.
+/// How a request is made, and what it says. It is never authenticated: a
+/// request that carries the user's sign-in is [`ask_signed_in`]'s, and no
+/// other can be given a token.
 #[derive(Default)]
 pub(crate) struct Ask<'a> {
     pub accept: Option<&'a str>,
-    /// A token to send, when the server wants one.
-    pub token: Option<&'a str>,
     /// Send `If-None-Match`: a `304` then answers "what you have is current".
     pub etag: Option<&'a str>,
     /// Give up on a server that does not answer, so that a caller with
@@ -181,7 +181,7 @@ fn ask_once(url: &str, how: &Ask) -> Result<(Response, Option<String>)> {
             ),
         };
     }
-    with_headers(&mut cmd, how.accept, how.token);
+    with_headers(&mut cmd, how.accept);
     if let Some(etag) = how.etag {
         cmd.arg("-H").arg(format!("If-None-Match: {etag}"));
     }
@@ -215,12 +215,28 @@ fn ask_once(url: &str, how: &Ask) -> Result<(Response, Option<String>)> {
         }
         bail!("no answer from {url}: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    let at = out
-        .stdout
+    let (mut answer, onward) = answered(out.stdout, url)?;
+    // What went to the file in place of what was asked for — an error's
+    // body — is the answer's body, and the file is not left to be taken for
+    // a download.
+    if let Some(file) = how.to_file
+        && !(200..300).contains(&answer.status)
+    {
+        if std::fs::metadata(file).is_ok_and(|m| m.len() <= MAX_ERROR_BODY) {
+            answer.body = std::fs::read(file).unwrap_or_default();
+        }
+        let _ = std::fs::remove_file(file);
+    }
+    Ok((answer, onward))
+}
+
+/// What curl wrote, read as the answer and — last — where a redirect leads.
+fn answered(stdout: Vec<u8>, url: &str) -> Result<(Response, Option<String>)> {
+    let at = stdout
         .windows(META.len())
         .rposition(|w| w == META)
         .with_context(|| format!("no answer from {url}"))?;
-    let meta = String::from_utf8_lossy(&out.stdout[at + META.len()..]).into_owned();
+    let meta = String::from_utf8_lossy(&stdout[at + META.len()..]).into_owned();
     let (status, headers) = meta.trim().split_once(' ').unwrap_or((meta.trim(), ""));
     let status: u16 = status.parse().with_context(|| format!("no answer from {url}"))?;
     let mut fields = headers.splitn(3, '|');
@@ -233,19 +249,8 @@ fn ask_once(url: &str, how: &Ask) -> Result<(Response, Option<String>)> {
         .map(String::from);
     let retry_after = retry_after.trim().parse().ok();
     let etag = Some(etag.trim()).filter(|e| e.starts_with('"') || e.starts_with("W/")).map(String::from);
-    let mut body = out.stdout;
+    let mut body = stdout;
     body.truncate(at);
-    // What went to the file in place of what was asked for — an error's
-    // body — is the answer's body, and the file is not left to be taken for
-    // a download.
-    if let Some(file) = how.to_file
-        && !(200..300).contains(&status)
-    {
-        if std::fs::metadata(file).is_ok_and(|m| m.len() <= MAX_ERROR_BODY) {
-            body = std::fs::read(file).unwrap_or_default();
-        }
-        let _ = std::fs::remove_file(file);
-    }
     Ok((
         Response {
             status,
@@ -257,16 +262,83 @@ fn ask_once(url: &str, how: &Ask) -> Result<(Response, Option<String>)> {
     ))
 }
 
-/// The headers every request carries: who we are, what we accept, and who we
-/// are authenticated as.
-fn with_headers(cmd: &mut Command, accept: Option<&str>, token: Option<&str>) {
+/// The headers every request carries: who we are and what we accept. Never
+/// who the user is.
+fn with_headers(cmd: &mut Command, accept: Option<&str>) {
     cmd.args(["-H", "User-Agent: limen"]);
     if let Some(a) = accept {
         cmd.arg("-H").arg(format!("Accept: {a}"));
     }
-    if let Some(t) = token {
-        cmd.arg("-H").arg(format!("Authorization: Bearer {t}"));
+}
+
+/// A curl config value: in double quotes, with `\` and `"` escaped.
+fn quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The one request that carries the user's sign-in: a GET of `url` with
+/// `token` as its bearer, the answer read whatever its status.
+///
+/// The token is handed to curl on its standard input, never as an argument:
+/// it is in no process list. And the request goes where it was sent and no
+/// further: a redirect is not followed — not to another site, and not to
+/// another address of this one — and is an error, so the token is never
+/// sent on by what an answer says. Which addresses may be asked this way
+/// is the caller's to keep narrow: the website's `/workspaces…` only.
+pub(crate) fn ask_signed_in(url: &str, token: &str) -> Result<Response> {
+    use std::io::Write;
+    use std::process::Stdio;
+    // One line of the config is one header: a token that is not one line
+    // is not a token, and is not let write lines of its own.
+    if token.is_empty() || token.chars().any(|c| c.is_control() || c == ' ') {
+        bail!("the sign-in's token is not one a request can carry: nothing was asked");
     }
+    let config = format!(
+        "url = {}\nheader = \"User-Agent: limen\"\nheader = \"Accept: application/json\"\nheader = {}\n",
+        quoted(url),
+        quoted(&format!("Authorization: Bearer {token}"))
+    );
+    let mut child = Command::new("curl")
+        .args(["-sS", "--globoff", "--proto", "=http,https"])
+        .args(["--connect-timeout", "10", "--max-time"])
+        .arg(
+            PATIENCE
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .to_string(),
+        )
+        .arg("-w")
+        .arg("\n@@LIMEN_META@@ %{http_code} %header{retry-after}|%header{etag}|%{redirect_url}")
+        .args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .no_console()
+        .spawn()
+        .context("running curl (is it installed and on PATH?)")?;
+    child
+        .stdin
+        .take()
+        .context("curl's stdin")?
+        .write_all(config.as_bytes())
+        .context("handing curl its request")?;
+    let out = child.wait_with_output().context("waiting for curl")?;
+    if !out.status.success() {
+        bail!(
+            "no answer from {url}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let (answer, onward) = answered(out.stdout, url)?;
+    if matches!(answer.status, 300..=399) && answer.status != 304 {
+        bail!(
+            "{url} sends the request on{}, and a request that carries the sign-in is never \
+             sent on: not followed",
+            onward
+                .map(|to| format!(" to {}", host_of(&to)))
+                .unwrap_or_default()
+        );
+    }
+    Ok(answer)
 }
 
 #[cfg(test)]

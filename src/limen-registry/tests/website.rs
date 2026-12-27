@@ -826,3 +826,150 @@ fn a_download_that_cannot_be_written_is_not_the_website_being_away() {
         "asked once, and answered"
     );
 }
+
+/// Every request this test binary's public questions made: none of them
+/// said who the user is.
+fn no_public_request_carried_a_token(web: &support::Fake) {
+    let public: Vec<String> = web
+        .requests("")
+        .into_iter()
+        .filter(|head| {
+            !head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .contains("/workspaces")
+        })
+        .collect();
+    assert!(!public.is_empty());
+    for head in public {
+        assert!(!head.to_lowercase().contains("authorization"), "{head}");
+        assert!(!head.contains("tok-of-the-user"), "{head}");
+    }
+}
+
+#[test]
+fn the_sign_in_goes_to_workspaces_on_the_website_and_nowhere_else() {
+    let (_held, web) = site();
+    limen_registry::set_registry_cache_dir(tmp("member"));
+    let token = "tok-of-the-user";
+    web.put(&format!("{P}/workspaces"), 200, r#"{"workspaces":[]}"#);
+    web.put(
+        &format!("{P}/workspaces/w-1/modules"),
+        200,
+        r#"{"modules":[]}"#,
+    );
+
+    // As a member: the token goes with the request, as a bearer.
+    assert_eq!(
+        website::member(&[], token).unwrap(),
+        br#"{"workspaces":[]}"#
+    );
+    assert_eq!(
+        website::member(&["w-1", "modules"], token).unwrap(),
+        br#"{"modules":[]}"#
+    );
+    let asked = web.requests("/workspaces");
+    assert!(asked.len() >= 2);
+    for head in &asked {
+        assert!(
+            head.contains("Authorization: Bearer tok-of-the-user\r\n"),
+            "{head}"
+        );
+    }
+
+    // What is not a plain name is no part of an address: it cannot lead
+    // out of `/workspaces`, and nothing is asked.
+    let before = web.requests("").len();
+    for under in [
+        &[".."][..],
+        &["..", "modules"],
+        &["w-1/../../modules"],
+        &["w-1?next=http://elsewhere.test"],
+        &["w-1", ""],
+        &["http://elsewhere.test"],
+        &["w 1"],
+    ] {
+        assert!(website::member(under, token).is_err(), "{under:?}");
+    }
+    // A token that is not one line of one word is not sent.
+    for bad in ["", "two words", "a\nheader = \"X-Evil: 1\"", "a\r\nb"] {
+        assert!(
+            matches!(website::member(&[], bad), Err(WebError::Unavailable(_))),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(web.requests("").len(), before, "nothing was asked");
+
+    // Everything else Limen asks the website — the catalogue, a module's
+    // version, a download, Limen's own release — says nothing of the user.
+    web.put(&format!("{P}/modules"), 200, r#"{"modules":[]}"#);
+    website::catalogue(Wait::No).unwrap();
+    web.put(
+        &format!("{P}/modules/{B}/probe/versions/latest"),
+        200,
+        version_of("probe", "1.0.0", HELLO),
+    );
+    let version = website::version(B, "probe", "latest", Wait::No).unwrap();
+    web.put(
+        &format!("{P}/modules/{B}/probe/versions/1.0.0/source"),
+        200,
+        "hello",
+    );
+    website::source(&version, &tmp("member-dl").join("source")).unwrap();
+    let _ = website::limen_release("latest", Wait::No);
+    let _ = website::module(B, "probe", Wait::No);
+    for path in ["/modules", "/versions/latest", "/source", "/releases"] {
+        assert!(!web.requests(path).is_empty(), "{path} was asked");
+    }
+    no_public_request_carried_a_token(web);
+}
+
+#[test]
+fn a_redirect_is_never_followed_with_the_sign_in() {
+    let (_held, web) = site();
+    let token = "tok-of-the-user";
+    // Another site, listening: it must never hear from Limen.
+    let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    elsewhere.set_nonblocking(true).unwrap();
+    let other_site = format!("http://{}/steal", elsewhere.local_addr().unwrap());
+    // Another address of the website itself: not followed either.
+    let same_site = format!("{}{P}/workspaces/w-2/kept-elsewhere", web.base);
+    web.put(&format!("{P}/workspaces/w-2/kept-elsewhere"), 200, "{}");
+
+    for (code, to) in [
+        (302, &other_site),
+        (307, &other_site),
+        (301, &same_site),
+        (308, &same_site),
+    ] {
+        web.say(
+            &format!("{P}/workspaces/w-2/modules"),
+            vec![Reply::new(code, "").header("Location", to)],
+        );
+        let no = website::member(&["w-2", "modules"], token).unwrap_err();
+        assert!(
+            matches!(&no, WebError::Unavailable(why) if why.contains("never sent on")),
+            "{code} to {to}: {no}"
+        );
+    }
+    assert!(
+        web.requests("kept-elsewhere").is_empty(),
+        "the website's other address was not asked"
+    );
+    assert!(
+        elsewhere.accept().is_err(),
+        "nobody connected to the other site"
+    );
+    // The public requests still follow the website to its own addresses,
+    // as they did: and they have no token to carry there.
+    limen_registry::set_registry_cache_dir(tmp("member-redirect"));
+    web.say(
+        &format!("{P}/modules"),
+        vec![Reply::new(302, "").header("Location", &format!("{}{P}/modules-moved", web.base))],
+    );
+    web.put(&format!("{P}/modules-moved"), 200, r#"{"modules":[]}"#);
+    website::catalogue(Wait::No).unwrap();
+    assert!(!web.requests("modules-moved").is_empty());
+    no_public_request_carried_a_token(web);
+}

@@ -122,7 +122,6 @@ fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<h
                 etag,
                 impatient: true,
                 to_file,
-                ..Ask::default()
             },
         )
         .map_err(|e| match e.downcast_ref::<http::CannotWrite>() {
@@ -142,6 +141,12 @@ fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<h
             _ => return Err(WebError::Busy),
         }
     }
+    by_status(answer)
+}
+
+/// An answer by its status: a success is the answer, and anything else is
+/// which failure it is.
+fn by_status(answer: http::Response) -> R<http::Response> {
     match answer.status {
         200..=299 | 304 => Ok(answer),
         429 => Err(WebError::Busy),
@@ -186,6 +191,44 @@ fn plain(what: &str, value: &str) -> R<()> {
     } else {
         Err(WebError::Missing { code: format!("{what}_not_found"), description: format!("{value:?} is not a {what}'s name") })
     }
+}
+
+// --------------------------------------------------------------------------- //
+// What a signed-in member asks.
+// --------------------------------------------------------------------------- //
+
+/// Where a signed-in member's questions go, under the website's API root:
+/// the workspaces they belong to, and what is under each. The user's token
+/// is sent here and to no other address.
+const MEMBER: &str = "/workspaces";
+
+/// The address of a member's request: the website's `/workspaces`, and
+/// `under` it — a workspace's id, `modules`, a name — each part a plain
+/// name. It is built here from the website's own address, never taken from
+/// an answer, so there is no way to say "send the token there".
+fn member_address(under: &[&str]) -> R<String> {
+    let mut address = format!("{}{MEMBER}", base()?);
+    for part in under {
+        plain("workspace", part)?;
+        address.push('/');
+        address.push_str(part);
+    }
+    Ok(address)
+}
+
+/// Ask the website as the signed-in user: `GET /workspaces` and `under` it,
+/// with `token`. The body of a success.
+///
+/// This is the only request that carries the token. It goes to the website
+/// and to `/workspaces…` there, and it is not sent on: a redirect is an
+/// error, whether it leads to another site or to another address of this
+/// one. Every other request — the catalogue, a module, a download, Limen's
+/// own releases — carries none.
+pub fn member(under: &[&str], token: &str) -> R<Vec<u8>> {
+    let address = member_address(under)?;
+    let answer = http::ask_signed_in(&address, token)
+        .map_err(|e| WebError::Unavailable(format!("{e:#}")))?;
+    Ok(by_status(answer)?.body)
 }
 
 // --------------------------------------------------------------------------- //
