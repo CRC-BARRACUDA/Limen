@@ -177,7 +177,17 @@ pub(crate) fn license_dialog(ctx: &egui::Context, open: bool) -> ui::Overlay {
 /// means the text is a panic payload with a file and a line in it — useful to
 /// whoever maintains the module, noise to whoever is using it. So it is here,
 /// behind one button, rather than on the screen.
-pub(crate) fn panic_dialog(ctx: &egui::Context, open: bool, reason: Option<&Inactive>) -> ui::Overlay {
+///
+/// `choose`: the module does not run because another provides the same
+/// capability. The pop-up then offers to run this one in its place; whether
+/// that was pressed is the `bool`.
+pub(crate) fn panic_dialog(
+    ctx: &egui::Context,
+    open: bool,
+    reason: Option<&Inactive>,
+    choose: bool,
+) -> (ui::Overlay, bool) {
+    let mut chosen = false;
     let (title, help, text) = match reason {
         Some(r) => (i18n::t("module.panic_title"), i18n::t(r.help_key()), r.detail()),
         None => (String::new(), String::new(), ""),
@@ -189,8 +199,17 @@ pub(crate) fn panic_dialog(ctx: &egui::Context, open: bool, reason: Option<&Inac
         close: true,
         ..Default::default()
     };
-    ui::overlay(ctx, egui::Id::new("limen_module_panic"), open, &opts, |ui| {
+    let id = egui::Id::new("limen_module_panic");
+    let out = ui::overlay(ctx, id, open, &opts, |ui| {
         ui.label(&help);
+        if choose {
+            ui.add_space(8.0);
+            ui.label(i18n::t("module.prefer_help"));
+            ui.add_space(6.0);
+            if ui::primary_button(ui, &i18n::t("module.prefer"), egui::Vec2::ZERO).clicked() {
+                chosen = true;
+            }
+        }
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
@@ -207,5 +226,6 @@ pub(crate) fn panic_dialog(ctx: &egui::Context, open: bool, reason: Option<&Inac
                         .code_editor(),
                 );
             });
-    })
+    });
+    (out, chosen)
 }

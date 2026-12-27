@@ -241,3 +241,122 @@ fn an_owner_or_a_name_that_is_not_one_plain_word_is_not_loaded() {
         ("sysinfo", None, "sysinfo")
     );
 }
+
+/// A module called `sysinfo` in `dir` that provides `sysinfo` and says
+/// whose it is.
+fn fork(dir: &Path, whose: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("limen.toml"),
+        "[module]\nname = \"sysinfo\"\nversion = \"0.3.0\"\nlanguage = \"python\"\n\
+         entry = \"main.py\"\n\n[provides]\ncapabilities = [\"sysinfo\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.py"),
+        format!(
+            "from limen_sdk import Module\n\
+             m = Module(\"sysinfo\", capabilities=[\"sysinfo\"])\n\
+             @m.method(\"whose\")\n\
+             def whose(params, host):\n\
+             \x20   return {{\"whose\": \"{whose}\"}}\n\
+             m.run()\n"
+        ),
+    )
+    .unwrap();
+    dir.to_path_buf()
+}
+
+fn chosen(of: &[(&str, &str)]) -> BTreeMap<String, String> {
+    of.iter()
+        .map(|(c, m)| (c.to_string(), m.to_string()))
+        .collect()
+}
+
+/// Two modules provide one capability — the team's and an organization's
+/// fork that kept it. One runs: the team's until the user says otherwise,
+/// the one they chose from then on; the other is listed with why it does
+/// not run and how to change that.
+#[test]
+fn of_two_that_provide_one_capability_the_one_chosen_runs() {
+    let root = std::env::temp_dir().join(format!("limen-host-owners-fork-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dirs = vec![
+        (
+            fork(&root.join("barracuda/sysinfo/0.3.0"), "the team's"),
+            None,
+        ),
+        (
+            fork(&root.join("org1/sysinfo/0.3.0"), "org1's"),
+            Some("org1".to_string()),
+        ),
+    ];
+    let whose = |host: &Host| -> Option<String> {
+        if !host.missing_runtimes().is_empty() {
+            return None;
+        }
+        let said = host.invoke("sysinfo", "whose", json!({})).unwrap();
+        Some(said["whose"].as_str().unwrap().to_string())
+    };
+    let quiet = |host: &mut Host| host.set_logger(Arc::new(|_: &str| {}));
+
+    // No choice made: the team's, and the fork says how to be the one.
+    let mut host = Host::load_of(&dirs).unwrap();
+    quiet(&mut host);
+    let aside = host.failed_modules();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    let why = &aside["org1/sysinfo"];
+    assert!(
+        why.contains("capability sysinfo is already provided by **sysinfo**")
+            && why.contains("limen-cli prefer org1/sysinfo"),
+        "{why}"
+    );
+    host.start().unwrap();
+    let Some(runs) = whose(&host) else { return };
+    assert_eq!(runs, "the team's");
+    host.shutdown();
+
+    // The organization's chosen: it runs, and the team's is the one aside.
+    let mut host = Host::load_chosen(&dirs, chosen(&[("sysinfo", "org1/sysinfo")])).unwrap();
+    quiet(&mut host);
+    let aside = host.failed_modules();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(
+        aside["sysinfo"].contains("already provided by **org1/sysinfo**")
+            && aside["sysinfo"].contains("limen-cli prefer sysinfo"),
+        "{aside:?}"
+    );
+    host.start().unwrap();
+    assert_eq!(whose(&host).as_deref(), Some("org1's"));
+
+    // The choice changed while it runs: nothing is stopped for it by a
+    // refresh that restarts nothing…
+    host.set_chosen(chosen(&[("sysinfo", "sysinfo")]));
+    host.refresh_of(&dirs, &[]).unwrap();
+    assert_eq!(whose(&host).as_deref(), Some("org1's"));
+    assert!(host.failed_modules().contains_key("sysinfo"));
+    // …and one that restarts them makes it so.
+    host.refresh_of(&dirs, &["sysinfo".to_string(), "org1/sysinfo".to_string()])
+        .unwrap();
+    assert_eq!(whose(&host).as_deref(), Some("the team's"));
+    assert!(
+        host.failed_modules().contains_key("org1/sysinfo"),
+        "{:?}",
+        host.failed_modules()
+    );
+    host.shutdown();
+
+    // A choice of a module that is not here, or of one that does not
+    // provide the capability, chooses nothing: the team's runs.
+    for choice in [("sysinfo", "org2/sysinfo"), ("other", "org1/sysinfo")] {
+        let mut host = Host::load_chosen(&dirs, chosen(&[choice])).unwrap();
+        quiet(&mut host);
+        assert!(
+            host.failed_modules().contains_key("org1/sysinfo"),
+            "{choice:?}"
+        );
+        host.start().unwrap();
+        assert_eq!(whose(&host).as_deref(), Some("the team's"), "{choice:?}");
+        host.shutdown();
+    }
+}

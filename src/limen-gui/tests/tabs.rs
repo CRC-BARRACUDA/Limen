@@ -600,3 +600,32 @@ fn only_a_screen_that_says_how_is_asked_for_again() {
     assert_eq!(r.method, "section");
     assert_eq!(r.args.get("key"), Some(&serde_json::json!("system")), "as it stands");
 }
+
+/// The window offers to run a module in place of another only where it was
+/// put aside for one that provides the same capability: not to the one that
+/// runs, and not to a module that failed for another reason.
+#[test]
+fn a_module_put_aside_for_another_can_be_chosen() {
+    let contested = vec![
+        (
+            "sysinfo".to_string(),
+            vec![
+                "sysinfo".to_string(),
+                "org1/sysinfo".to_string(),
+                "org2/sysinfo".to_string(),
+            ],
+        ),
+        (
+            "sysinfo.extra".to_string(),
+            vec!["org1/sysinfo".to_string(), "org2/sysinfo".to_string()],
+        ),
+    ];
+    assert_eq!(put_aside_for(&contested, "org1/sysinfo"), ["sysinfo"]);
+    assert_eq!(
+        put_aside_for(&contested, "org2/sysinfo"),
+        ["sysinfo", "sysinfo.extra"]
+    );
+    assert!(put_aside_for(&contested, "sysinfo").is_empty(), "it runs");
+    assert!(put_aside_for(&contested, "devices").is_empty());
+    assert!(put_aside_for(&[], "org1/sysinfo").is_empty());
+}

@@ -177,6 +177,11 @@ pub struct LimenApp {
     /// What the detail pop-up is showing — the tab's own reason, or the one
     /// named by a card in the manager.
     pub(crate) panic_shown: Option<Inactive>,
+    /// The module it is showing that for.
+    pub(crate) panic_for: Option<String>,
+    /// The capabilities several modules provide, each with those modules:
+    /// the one that runs first ([`limen_core::Engine::contested`]).
+    pub(crate) contested: Vec<(String, Vec<String>)>,
     /// The detail pop-up is open / still animating away.
     pub(crate) panic_open: bool,
     pub(crate) panic_alive: bool,
@@ -424,6 +429,8 @@ impl LimenApp {
             view_error: None,
             inactive: None,
             panic_shown: None,
+            panic_for: None,
+            contested: Vec::new(),
             panic_open: false,
             panic_alive: false,
             consent_showing: None,
@@ -749,6 +756,28 @@ impl LimenApp {
                 return;
             }
             self.chain(a);
+        }
+    }
+
+    /// The user chose `module` to run, of the modules that provide
+    /// `capabilities`: kept in the settings, and the modules are started
+    /// again so that it is the one that does.
+    pub(crate) fn prefer_module(&mut self, module: &str, capabilities: &[String]) {
+        if let Ok(mut cfg) = limen_core::Config::load() {
+            for capability in capabilities {
+                cfg.providers.insert(capability.clone(), module.to_string());
+            }
+            if let Err(e) = cfg.save() {
+                self.push_log(format!(
+                    "[modules] the choice of {module} was not saved: {e:#}"
+                ));
+                return;
+            }
+            self.push_log(format!(
+                "[modules] {module} runs from now on, for {}",
+                capabilities.join(", ")
+            ));
+            self.worker.send(Command::Reload);
         }
     }
 
@@ -1132,6 +1161,7 @@ impl LimenApp {
                     self.git_meta = snap.git_meta;
                     self.standing = snap.standing;
                     self.failed = snap.failed;
+                    self.contested = snap.contested;
                     // Trust was digested on the worker thread — just take the result.
                     self.trusted = snap.trusted.into_iter().collect();
                     self.loaded = snap.loaded.into_iter().collect();

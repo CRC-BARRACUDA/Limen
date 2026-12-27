@@ -38,6 +38,9 @@ pub struct Host {
     /// The copies of a module that are not run, because another of the same
     /// name came before them in the directories given.
     in_place: Vec<InPlace>,
+    /// Where several modules provide one capability, the one the user chose
+    /// to run: capability → module.
+    chosen: std::collections::BTreeMap<String, String>,
 }
 
 /// Two copies of one module: the one that runs, and one that does not.
@@ -67,7 +70,19 @@ impl Host {
     /// module goes by owner and name ([`ModuleSpec::name`]), so it stands
     /// beside the team's module of the same name and shares nothing with it.
     pub fn load_of(dirs: &[(PathBuf, Option<String>)]) -> Result<Self> {
-        let (specs, unreadable, in_place) = discover(dirs);
+        Self::load_chosen(dirs, Default::default())
+    }
+
+    /// [`Host::load_of`], with the user's choice among modules that provide
+    /// one capability (`chosen`: capability → module). Only one of them can
+    /// run: the one chosen, or — with no choice made — the first in `dirs`.
+    /// The others are listed with why they do not run.
+    pub fn load_chosen(
+        dirs: &[(PathBuf, Option<String>)],
+        chosen: std::collections::BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let (mut specs, unreadable, in_place) = discover(dirs);
+        put_chosen_first(&mut specs, &chosen, |_| false);
         let (order, mut failed) = resolve_order(&specs);
         failed.extend(unreadable);
         Ok(Self {
@@ -78,7 +93,15 @@ impl Host {
             missing_runtimes: Vec::new(),
             failed,
             in_place,
+            chosen,
         })
+    }
+
+    /// The user's choice among modules that provide one capability, for the
+    /// next [`Host::refresh`]: see [`Host::load_chosen`]. A module that is
+    /// running is not stopped for it unless the refresh restarts it.
+    pub fn set_chosen(&mut self, chosen: std::collections::BTreeMap<String, String>) {
+        self.chosen = chosen;
     }
 
     /// The copies that are not run because another of the name is: which
@@ -233,6 +256,10 @@ impl Host {
             }
         }
 
+        // The user's choice between two that provide one capability — but a
+        // module that goes on running is not put aside for it.
+        let stays = |s: &ModuleSpec| self.is_running(&s.name) && !restart.contains(&s.name);
+        put_chosen_first(&mut specs, &self.chosen, stays);
         let (order, mut failed) = resolve_order(&specs);
         failed.extend(unreadable);
 

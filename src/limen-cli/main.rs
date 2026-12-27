@@ -98,6 +98,15 @@ enum Command {
     /// Uninstall a module, by its name or — when there are several of one
     /// name — its full name: `barracuda/sysinfo`, `local/sysinfo`.
     Remove { name: String },
+    /// Where several installed modules provide one capability — the team's
+    /// module and an organization's fork of it — only one of them runs.
+    /// With no name: which those are, and which runs. With a module's name:
+    /// that one runs from now on. The choice is kept in the settings, and
+    /// is changed by naming the other.
+    Prefer {
+        /// e.g. `org1/sysinfo`; a name alone is the team's module.
+        name: Option<String>,
+    },
     /// Show each module's declared permissions and trust status.
     Permissions,
     /// Approve a module to run (pins to its current content digest).
@@ -415,6 +424,59 @@ fn run() -> Result<()> {
             } else {
                 println!("{name} was not installed");
             }
+        }
+        Command::Prefer { name: None } => {
+            let engine = load(&dirs)?;
+            let contested = engine.contested();
+            if contested.is_empty() {
+                println!("no capability is provided by two modules: there is nothing to choose");
+            }
+            for (capability, modules) in contested {
+                let (runs, aside) = (&modules[0], &modules[1..]);
+                println!(
+                    "{capability}: {runs} runs, in place of {}",
+                    aside.join(", ")
+                );
+                for module in aside {
+                    println!("  to run {module} in its place: limen-cli prefer {module}");
+                }
+            }
+        }
+        Command::Prefer { name: Some(name) } => {
+            let engine = load(&dirs)?;
+            // What it goes by: a name alone is the team's module, an
+            // organization's is named in full.
+            let name = limen_registry::goes_by(name);
+            let spec = engine
+                .modules()
+                .iter()
+                .find(|m| m.name == name)
+                .ok_or_else(|| anyhow!("module {name} not found in the search paths"))?;
+            let mine: Vec<(String, Vec<String>)> = engine
+                .contested()
+                .into_iter()
+                .filter(|(capability, _)| spec.capabilities.contains(capability))
+                .collect();
+            if mine.is_empty() {
+                println!(
+                    "{name}: no other module provides what it does; there is nothing to choose"
+                );
+                return Ok(());
+            }
+            let mut config = Config::load()?;
+            for (capability, modules) in &mine {
+                config.providers.insert(capability.clone(), name.clone());
+                let others: Vec<&str> = modules
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|m| *m != name)
+                    .collect();
+                println!(
+                    "{capability}: {name} runs from now on, in place of {}",
+                    others.join(", ")
+                );
+            }
+            config.save()?;
         }
         Command::ModuleStatement { dir, owner } => {
             let manifest = limen_proto::Manifest::from_dir(dir).with_context(|| format!("reading the manifest in {}", dir.display()))?;

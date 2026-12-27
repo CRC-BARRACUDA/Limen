@@ -631,9 +631,15 @@ pub fn loadable(home: &Path) -> Loadable {
             }
         }
     }
-    loadable.dirs.sort();
     owned.retain(|(dir, _)| loadable.dirs.contains(dir));
     owned.sort();
+    // The team's and the user's own first, then the organizations': where
+    // two provide one capability and the user has not chosen, it is not
+    // the alphabet that puts an organization's module before the team's.
+    let of_organization = |dir: &PathBuf| owned.iter().any(|(there, _)| there == dir);
+    loadable
+        .dirs
+        .sort_by(|a, b| (of_organization(a), a).cmp(&(of_organization(b), b)));
     loadable.owned = owned;
     loadable
 }

@@ -44,6 +44,9 @@ pub struct ModuleSnapshot {
     /// repository an older Limen installed it from (empty for the website's
     /// own, which is its name) and its version.
     pub update_refs: Vec<(String, String, String)>,
+    /// The capabilities several modules provide, each with those modules:
+    /// the one that runs first, then the ones put aside for it.
+    pub contested: Vec<(String, Vec<String>)>,
 }
 
 /// Why the website gave nothing: what the Modules page says in the user's
@@ -454,6 +457,7 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
         trusted,
         update_refs,
         loaded: engine.capabilities(),
+        contested: engine.contested(),
     }
 }
 

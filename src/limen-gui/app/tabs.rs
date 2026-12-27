@@ -193,6 +193,18 @@ pub fn inactive_for(failed: &HashMap<String, String>, module: &str) -> Option<In
     failed.get(module).map(|e| Inactive::FailedStart(e.clone()))
 }
 
+/// The capabilities `module` provides and does not run for, because another
+/// module that provides them runs: what choosing it would give it.
+/// `contested` is [`limen_core::Engine::contested`]: for each such
+/// capability, the module that runs and then the ones put aside.
+pub fn put_aside_for(contested: &[(String, Vec<String>)], module: &str) -> Vec<String> {
+    contested
+        .iter()
+        .filter(|(_, modules)| modules.iter().skip(1).any(|m| m == module))
+        .map(|(capability, _)| capability.clone())
+        .collect()
+}
+
 impl Inactive {
     /// The line above the detail in the pop-up. The screen itself says the same
     /// thing either way — what differs is the explanation behind the button.

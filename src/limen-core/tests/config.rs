@@ -182,3 +182,68 @@ fn a_stored_github_token_is_erased_from_the_settings() {
         }
     });
 }
+
+/// Which of two modules that provide one capability runs is the user's
+/// choice: it comes back as it went in, and the loader reads it without
+/// writing the file.
+#[test]
+fn the_choice_of_a_provider_is_kept_and_read_without_a_write() {
+    in_temp_home("providers", || {
+        let path = limen_core::paths::settings_path();
+        // No file: nothing chosen, and none is made by asking.
+        assert!(Config::chosen_providers().is_empty());
+        assert!(!path.exists());
+
+        let cfg = Config {
+            providers: BTreeMap::from([("sysinfo".to_string(), "org1/sysinfo".to_string())]),
+            ..Config::default()
+        };
+        cfg.save().expect("save");
+        assert_eq!(Config::load().expect("load").providers, cfg.providers);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(Config::chosen_providers(), cfg.providers);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "reading wrote nothing"
+        );
+
+        // A file that is not settings chooses nothing, and stays as it is.
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(Config::chosen_providers().is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+    });
+}
+
+/// The settings 0.36.0 and 1.0.0-rc.1 left have no choice in them: nothing
+/// is chosen, so the team's module runs as it did, and what was there stays.
+#[test]
+fn settings_of_0_36_0_and_of_1_0_0_rc_1_choose_no_provider() {
+    for (tag, version) in [("old-0360", "0.36.0"), ("old-rc1", "1.0.0-rc.1")] {
+        in_temp_home(tag, || {
+            let path = limen_core::paths::settings_path();
+            std::fs::write(
+                &path,
+                format!(r#"{{"version": "{version}", "favorites": ["sysinfo"], "kept": 7}}"#),
+            )
+            .unwrap();
+            // The loader, before anything upgraded the file.
+            assert!(Config::chosen_providers().is_empty(), "{version}");
+            let cfg = Config::load().expect("load");
+            assert!(cfg.providers.is_empty(), "{version}");
+            assert_eq!(cfg.favorites, ["sysinfo"]);
+            // A file of another version has the field written in, empty;
+            // one this version wrote is left as it is. The rest is kept.
+            let raw: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            if version == limen_core::config::VERSION {
+                assert!(raw.get("providers").is_none(), "{version}: not rewritten");
+            } else {
+                assert_eq!(raw["providers"], serde_json::json!({}), "{version}");
+            }
+            assert_eq!(raw["kept"], 7);
+            assert_eq!(raw["favorites"], serde_json::json!(["sysinfo"]));
+            assert!(Config::chosen_providers().is_empty());
+        });
+    }
+}

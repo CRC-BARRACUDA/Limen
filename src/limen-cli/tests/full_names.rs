@@ -199,3 +199,132 @@ fn an_approval_is_of_the_module_named_and_not_of_its_namesake() {
     );
     assert_eq!(approved(&home), ["org1/sysinfo"]);
 }
+
+/// Make the module in `dir` answer `whose` on the capability `sysinfo`.
+fn answers(dir: &Path, whose: &str) {
+    let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+    let manifest = manifest.replace("[permissions]\nsubprocess = true\n", "");
+    std::fs::write(dir.join("limen.toml"), manifest).unwrap();
+    std::fs::write(
+        dir.join("main.py"),
+        format!(
+            "from limen_sdk import Module\n\
+             m = Module(\"sysinfo\", capabilities=[\"sysinfo\"])\n\
+             @m.method(\"whose\")\n\
+             def whose(params, host):\n\
+             \x20   return {{\"whose\": \"{whose}\"}}\n\
+             m.run()\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// The team's `sysinfo` and an organization's fork that kept its
+/// capability: one of them runs, the user says which, and it is remembered.
+#[test]
+fn the_user_picks_which_of_two_providers_runs() {
+    let home = tmp("prefer");
+    let teams = install(&home, None, "sysinfo", "1.0.0", "sysinfo");
+    let org1 = install(&home, Some("org1"), "sysinfo", "7.0.0", "sysinfo");
+    answers(&teams, "the team's");
+    answers(&org1, "org1's");
+    let whose = || {
+        let (out, said) = limen(&home, &["run", "sysinfo", "whose"]);
+        assert!(out.status.success(), "{said}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let settings = || std::fs::read_to_string(home.join("settings.json")).unwrap_or_default();
+
+    // Nothing chosen: the team's runs, and it is said which does not and
+    // how to change it. Looking chooses nothing.
+    let (out, said) = limen(&home, &["prefer"]);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("sysinfo: sysinfo runs, in place of org1/sysinfo")
+            && said.contains("to run org1/sysinfo in its place: limen-cli prefer org1/sysinfo"),
+        "{said}"
+    );
+    assert_eq!(settings(), "", "nothing was written");
+    let first = whose();
+    if !first.contains("whose") {
+        // No Python on this machine to start the modules with.
+        return;
+    }
+    assert!(first.contains("the team's"), "{first}");
+    // The one put aside is named among those not loaded, with the command.
+    let (_, said) = limen(&home, &["modules"]);
+    assert!(
+        said.contains("org1/sysinfo: capability sysinfo is already provided by **sysinfo**")
+            && said.contains("limen-cli prefer org1/sysinfo"),
+        "{said}"
+    );
+
+    // The organization's chosen: it runs, in this run and the next.
+    let (out, said) = limen(&home, &["prefer", "org1/sysinfo"]);
+    assert!(
+        out.status.success()
+            && said.contains("sysinfo: org1/sysinfo runs from now on, in place of sysinfo"),
+        "{said}"
+    );
+    assert!(
+        settings().contains("\"sysinfo\": \"org1/sysinfo\""),
+        "{}",
+        settings()
+    );
+    assert!(whose().contains("org1's"));
+    assert!(whose().contains("org1's"));
+    let (_, said) = limen(&home, &["prefer"]);
+    assert!(
+        said.contains("sysinfo: org1/sysinfo runs, in place of sysinfo"),
+        "{said}"
+    );
+
+    // And changed back: a name alone is the team's, as is its full name.
+    let (out, said) = limen(&home, &["prefer", "barracuda/sysinfo"]);
+    assert!(
+        out.status.success()
+            && said.contains("sysinfo: sysinfo runs from now on, in place of org1/sysinfo"),
+        "{said}"
+    );
+    assert!(whose().contains("the team's"));
+
+    // A module nobody shares a capability with has nothing to choose, and
+    // one that is not there is said to be that; neither changes the choice.
+    let before = settings();
+    install(&home, Some("org1"), "alone", "1.0.0", "alone");
+    let (out, said) = limen(&home, &["prefer", "org1/alone"]);
+    assert!(
+        out.status.success() && said.contains("there is nothing to choose"),
+        "{said}"
+    );
+    let (out, said) = limen(&home, &["prefer", "org2/sysinfo"]);
+    assert!(
+        !out.status.success() && said.contains("org2/sysinfo not found"),
+        "{said}"
+    );
+    assert_eq!(settings(), before);
+    let (out, said) = limen(&home, &["remove", "org1/alone"]);
+    assert!(out.status.success(), "{said}");
+
+    // The chosen one removed: the other runs, with nothing to be asked.
+    let (out, said) = limen(&home, &["prefer", "org1/sysinfo"]);
+    assert!(out.status.success(), "{said}");
+    let (out, said) = limen(&home, &["remove", "org1/sysinfo"]);
+    assert!(out.status.success(), "{said}");
+    assert!(whose().contains("the team's"));
+}
+
+/// With nothing chosen the team's module is the one that runs — also when
+/// the organization's short name comes before `barracuda` in the alphabet.
+#[test]
+fn with_no_choice_the_teams_runs_whatever_the_organization_is_called() {
+    let home = tmp("prefer-order");
+    install(&home, Some("acme"), "sysinfo", "7.0.0", "sysinfo");
+    install(&home, None, "sysinfo", "1.0.0", "sysinfo");
+    let (out, said) = limen(&home, &["prefer"]);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("sysinfo: sysinfo runs, in place of acme/sysinfo"),
+        "{said}"
+    );
+}

@@ -164,6 +164,8 @@ failed_start = "This module never started. Limen is fine; the module is not load
 inactive = "Panic error"
 show_panic = "Check panic message"
 panic_title = "Panic error"
+prefer = "Run this module in its place"
+prefer_help = "Another installed module provides the same capability, and only one of them can run. Choose this one and Limen starts the modules again; the choice is kept, and is changed the same way from the other module."
 panic_help = "This module stopped part-way through a call. Limen kept running, but the module is out of service until it is restarted."
 
 [dev]

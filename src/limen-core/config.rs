@@ -133,6 +133,14 @@ pub struct Config {
     /// GnuPG, say. The path of the program itself. Absent = the installed one.
     #[serde(default)]
     pub gpg_path: Option<String>,
+
+    /// Where several installed modules provide one capability — the team's
+    /// `sysinfo` and an organization's fork of it — which of them runs:
+    /// capability → the module, by what it goes by (`sysinfo`,
+    /// `org1/sysinfo`). Only one can; with no choice made the team's does.
+    /// A choice of a module that is no longer there is simply not used.
+    #[serde(default)]
+    pub providers: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -157,6 +165,7 @@ impl Default for Config {
             gpg_key: None,
             gpg_user_id: None,
             gpg_path: None,
+            providers: BTreeMap::new(),
         }
     }
 }
@@ -233,6 +242,30 @@ impl Config {
             let _ = write(&raw);
         }
         Ok(cfg)
+    }
+
+    /// [`Config::providers`] as the file has them now, read without the
+    /// file being touched: for the loader, which looks at the settings on
+    /// every start and must never be what rewrites them. A file that is
+    /// not there, or cannot be read, chooses nothing.
+    pub fn chosen_providers() -> BTreeMap<String, String> {
+        let Ok(text) = std::fs::read_to_string(paths::settings_path()) else {
+            return BTreeMap::new();
+        };
+        let Ok(raw) = serde_json::from_str::<Value>(&text) else {
+            return BTreeMap::new();
+        };
+        raw.get("providers")
+            .and_then(Value::as_object)
+            .map(|chosen| {
+                chosen
+                    .iter()
+                    .filter_map(|(capability, module)| {
+                        Some((capability.clone(), module.as_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Write settings back to `~/.limen/settings.json`, stamped with this

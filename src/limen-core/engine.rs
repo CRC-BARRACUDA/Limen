@@ -27,7 +27,7 @@ impl Engine {
         let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home())?;
         // Zero modules is fine — a fresh or portable install may have none yet.
         // The app starts empty rather than failing.
-        let host = Host::load_of(&module_dirs)?;
+        let host = Host::load_chosen(&module_dirs, chosen_providers())?;
         Ok(Self {
             host,
             started: false,
@@ -55,6 +55,7 @@ impl Engine {
     pub fn refresh(&mut self, search_dirs: &[PathBuf], restart: &[String]) -> Result<()> {
         let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home())?;
         self.own_notes = own_notes;
+        self.host.set_chosen(chosen_providers());
         self.host
             .refresh_of(&module_dirs, restart)
             .context("starting modules")
@@ -87,6 +88,30 @@ impl Engine {
             _ => runs.cwd == dir,
         };
         (!same).then(|| shown(&runs.cwd, &crate::paths::home()))
+    }
+
+    /// The capabilities that several of the modules here provide, each with
+    /// those modules: the one that runs first, then the ones it runs in
+    /// place of. Only one can provide a capability; which is the user's to
+    /// choose ([`crate::Config::providers`]).
+    pub fn contested(&self) -> Vec<(String, Vec<String>)> {
+        let mut by_capability: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        // The one that was not put aside first.
+        let aside = self.failed_modules();
+        let mut modules: Vec<&ModuleSpec> = self.modules().iter().collect();
+        modules.sort_by_key(|m| aside.contains_key(&m.name));
+        for module in modules {
+            for capability in &module.capabilities {
+                by_capability
+                    .entry(capability.clone())
+                    .or_default()
+                    .push(module.name.clone());
+            }
+        }
+        by_capability
+            .into_iter()
+            .filter(|(_, modules)| modules.len() > 1)
+            .collect()
     }
 
     /// Every capability a running module provides.
@@ -131,6 +156,12 @@ impl Engine {
     pub fn shutdown(&mut self) {
         self.host.shutdown();
     }
+}
+
+/// The user's choice among modules that provide one capability, from the
+/// settings ([`crate::Config::providers`]).
+fn chosen_providers() -> std::collections::BTreeMap<String, String> {
+    crate::Config::chosen_providers()
 }
 
 /// Expand search roots into concrete module directories (those with a

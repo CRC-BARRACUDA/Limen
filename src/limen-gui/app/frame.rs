@@ -1090,11 +1090,16 @@ impl eframe::App for LimenApp {
         }
         if show_panic {
             self.panic_shown = self.inactive.clone();
+            self.panic_for = match self.active_tab() {
+                Some(Tab::Module(name)) => Some(name),
+                _ => None,
+            };
             self.panic_open = true;
         }
         // From the manager, where the module is named rather than open.
         if let Some(name) = check_panic {
             self.panic_shown = inactive_modules.get(&name).cloned();
+            self.panic_for = Some(name);
             self.panic_open = true;
         }
         // Why the module is out of service. A pop-up rather than the screen: a
@@ -1103,7 +1108,20 @@ impl eframe::App for LimenApp {
         // one line, that there is nothing here to use.
         if self.panic_open || self.panic_alive {
             let reason = self.panic_shown.clone();
-            let out = panic_dialog(ctx, self.panic_open, reason.as_ref());
+            // Put aside for another module that provides the same
+            // capability: the user may choose this one.
+            let aside = match (&reason, &self.panic_for) {
+                (Some(Inactive::FailedStart(_)), Some(module)) => {
+                    put_aside_for(&self.contested, module)
+                }
+                _ => Vec::new(),
+            };
+            let (out, chosen) =
+                panic_dialog(ctx, self.panic_open, reason.as_ref(), !aside.is_empty());
+            if chosen && let Some(module) = self.panic_for.clone() {
+                self.prefer_module(&module, &aside);
+                self.panic_open = false;
+            }
             if out.close || out.back {
                 self.panic_open = false;
             }

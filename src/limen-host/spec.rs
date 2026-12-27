@@ -377,11 +377,38 @@ pub(crate) fn resolve_native(dir: &Path, entry: &str) -> Result<String> {
 /// `failed` map and excluded from the order, rather than failing the whole engine.
 /// The returned specs include the failed modules (appended, unordered) so the GUI
 /// still lists them and shows the reason in their tab.
+/// Where two modules provide one capability, put the one the user chose
+/// for it (`chosen`: capability → module) before the others, so that it is
+/// the one [`resolve_order`] keeps. A choice of a module that is not here,
+/// or does not provide the capability, changes nothing. `fixed` says which
+/// modules stay where they are — one that is running is not put aside for
+/// a choice made since.
+pub(crate) fn put_chosen_first(
+    specs: &mut Vec<ModuleSpec>,
+    chosen: &BTreeMap<String, String>,
+    fixed: impl Fn(&ModuleSpec) -> bool,
+) {
+    for (capability, module) in chosen {
+        let provides = |s: &ModuleSpec| s.capabilities.iter().any(|c| c == capability);
+        let Some(first) = specs.iter().position(provides) else {
+            continue;
+        };
+        let Some(wanted) = specs.iter().position(|s| &s.name == module && provides(s)) else {
+            continue;
+        };
+        if wanted > first && !fixed(&specs[first]) {
+            let spec = specs.remove(wanted);
+            specs.insert(first, spec);
+        }
+    }
+}
+
 pub(crate) fn resolve_order(specs: &[ModuleSpec]) -> (Vec<ModuleSpec>, HashMap<String, String>) {
     let mut failed: HashMap<String, String> = HashMap::new();
 
     // capability -> index of the module providing it. A duplicate provider is a
-    // conflict: keep the first, fail the later one.
+    // conflict: keep the first, fail the later one — and say how the user
+    // makes it the one that runs.
     let mut provider: HashMap<&str, usize> = HashMap::new();
     for (i, spec) in specs.iter().enumerate() {
         for cap in &spec.capabilities {
@@ -389,7 +416,11 @@ pub(crate) fn resolve_order(specs: &[ModuleSpec]) -> (Vec<ModuleSpec>, HashMap<S
                 Some(prev) => {
                     failed.insert(
                         spec.name.clone(),
-                        format!("capability {cap} is already provided by **{}**", specs[*prev].name),
+                        format!(
+                            "capability {cap} is already provided by **{}**, and one module provides it \
+                             at a time. To run this one in its place: limen-cli prefer {}",
+                            specs[*prev].name, spec.name
+                        ),
                     );
                 }
                 None => {
