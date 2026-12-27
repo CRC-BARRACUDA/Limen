@@ -455,6 +455,33 @@ pub fn read_version(version: &str) -> Result<semver::Version, String> {
         .map_err(|e| format!("{version:?} is not a version ({e})"))
 }
 
+/// Whether the version `latest` is above `current`, as versions are
+/// ordered: a release is above its own pre-releases (1.0.0 above
+/// 1.0.0-rc.2, and that above 1.0.0-rc.1), and build metadata says nothing.
+/// One that cannot be read as a version is compared by its numbers alone.
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    match (read_version(latest), read_version(current)) {
+        (Ok(latest), Ok(current)) => latest.cmp_precedence(&current) == std::cmp::Ordering::Greater,
+        _ => {
+            let numbers = |s: &str| -> (u64, u64, u64) {
+                let mut it = s.trim().trim_start_matches('v').split('.').map(|p| {
+                    p.chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect::<String>()
+                        .parse()
+                        .unwrap_or(0)
+                });
+                (
+                    it.next().unwrap_or(0),
+                    it.next().unwrap_or(0),
+                    it.next().unwrap_or(0),
+                )
+            };
+            numbers(latest) > numbers(current)
+        }
+    }
+}
+
 /// The `[optional]` table: what a module can use but does not need.
 ///
 /// `capabilities` is the runtime half, as in `[requires]`: a capability and the

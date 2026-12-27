@@ -50,9 +50,19 @@ fn version_comparison_edge_cases() {
     assert!(!is_newer("1.2.0", "1.2"));
     // Components past patch are ignored.
     assert!(is_newer("1.2.4", "1.2.3.99"));
-    // Pre-release-ish suffixes: only the leading digits count.
+    // A pre-release is above the release before it, and below its own.
     assert!(is_newer("1.2.3-rc1", "1.2.2"));
     assert!(!is_newer("1.2.3-rc1", "1.2.3"));
+    // The release is offered to its release candidate; the candidate is
+    // not offered to the release; a later candidate is to an earlier one.
+    assert!(is_newer("1.0.0", "1.0.0-rc.1"));
+    assert!(!is_newer("1.0.0-rc.1", "1.0.0"));
+    assert!(is_newer("1.0.0-rc.2", "1.0.0-rc.1"));
+    assert!(is_newer("1.0.0-rc.10", "1.0.0-rc.9"));
+    assert!(!is_newer("1.0.0-rc.1", "1.0.0-rc.1"));
+    assert!(is_newer("1.0.0-rc.1", "0.36.0"));
+    assert!(is_newer("1.0.1", "1.0.0-rc.1"));
+    assert!(!is_newer("1.0.0+build.2", "1.0.0+build.1"));
     // Major dominates minor/patch.
     assert!(is_newer("2.0.0", "1.99.99"));
     // `v` prefix on either/both sides is normalized.
@@ -222,7 +232,28 @@ fn the_release_statement_is_one_fixed_line() {
     // A file is a build of a version by its name.
     assert!(names_version("Limen-1.0.0-linux-x86_64.tar.gz", "1.0.0"));
     assert!(names_version("limen-1.0.0-windows-x86_64.exe", "1.0.0"));
+    // A pre-release's version is all of it — and its file is no build of
+    // the release it leads up to.
+    assert!(names_version(
+        "Limen-1.0.0-rc.1-linux-x86_64.tar.gz",
+        "1.0.0-rc.1"
+    ));
+    assert!(names_version(
+        "Limen-1.0.0-rc.1-windows-x86_64.exe",
+        "1.0.0-rc.1"
+    ));
+    assert!(names_version(
+        "Limen-1.0.0-rc.1-windows-x86_64.zip",
+        "1.0.0-rc.1"
+    ));
+    assert_eq!(
+        release_statement("1.0.0-rc.1", "Limen-1.0.0-rc.1-linux-x86_64.tar.gz", digest),
+        format!("limen-release 1.0.0-rc.1 Limen-1.0.0-rc.1-linux-x86_64.tar.gz sha256:{digest}\n")
+    );
     for (file, version) in [
+        ("Limen-1.0.0-rc.1-linux-x86_64.tar.gz", "1.0.0"),
+        ("Limen-1.0.0-linux-x86_64.tar.gz", "1.0.0-rc.1"),
+        ("Limen-1.0.0-rc.1-linux-x86_64.tar.gz", "1.0.0-rc.2"),
         ("Limen-0.9.0-linux-x86_64.tar.gz", "2.0.0"),
         ("Limen-1.0.01-linux-x86_64.tar.gz", "1.0.0"),
         ("Limen-1.0.0.tar.gz", "1.0.0"),
@@ -277,6 +308,29 @@ fn limens_own_update_asks_the_website_and_nobody_else() {
     // The same version, or an older one: not an update, whoever offers it.
     assert!(check_update("9.1.0").is_none());
     assert!(check_update("9.2.0").is_none(), "a website offering an older build");
+
+    // A release candidate is offered the release, and a later candidate;
+    // the release is not offered a candidate of itself.
+    web.put(latest, 200, release("1.0.0"));
+    let info = check_update("1.0.0-rc.1").expect("the release, to its candidate");
+    assert_eq!(info.latest, "1.0.0");
+    web.put(latest, 200, release("1.0.0-rc.2"));
+    let info = check_update("1.0.0-rc.1").expect("the next candidate");
+    assert_eq!(
+        info.website.as_ref().unwrap().filename,
+        format!("Limen-1.0.0-rc.2-{os}-{arch}.tar.gz")
+    );
+    web.put(latest, 200, release("1.0.0-rc.1"));
+    assert!(
+        check_update("1.0.0").is_none(),
+        "a candidate offered to its release"
+    );
+    assert!(check_update("1.0.0-rc.1").is_none());
+    assert!(
+        check_update("0.36.0").is_some(),
+        "the candidate, to the version before"
+    );
+    web.put(latest, 200, release("9.1.0"));
 
     // No release there, or too many requests: nothing.
     web.say(latest, vec![Reply::new(404, r#"{"error":"release_not_found"}"#)]);

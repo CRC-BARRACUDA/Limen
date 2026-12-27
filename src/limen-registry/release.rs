@@ -104,15 +104,10 @@ pub(crate) fn updates_and(
     Some(updates)
 }
 
-/// Whether version `latest` is above `current`, by their `major.minor.patch`.
+/// Whether version `latest` is above `current`: a release is above its own
+/// pre-releases ([`limen_proto::is_newer`]).
 pub(crate) fn is_newer(latest: &str, current: &str) -> bool {
-    fn parts(s: &str) -> (u32, u32, u32) {
-        let mut it = s.trim().trim_start_matches('v').split('.').map(|p| {
-            p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)
-        });
-        (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
-    }
-    parts(latest) > parts(current)
+    limen_proto::is_newer(latest, current)
 }
 
 /// The filename the host expects for the loadable library, e.g.

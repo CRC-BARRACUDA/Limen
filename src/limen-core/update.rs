@@ -160,15 +160,26 @@ pub fn release_statement_of(version: &str, file: &Path) -> Result<String, String
     ))
 }
 
+/// The version a published file's name says it is a build of:
+/// `Limen-<version>-<os>-<arch>.<ext>`, as the packaging scripts name it.
+/// The version is all of what stands before the system's name — a
+/// pre-release's `1.0.0-rc.1` whole, so that such a file is not taken for a
+/// build of `1.0.0`.
+fn version_named(filename: &str) -> Option<String> {
+    let lower = filename.to_ascii_lowercase();
+    let rest = lower.strip_prefix("limen-")?;
+    let at = ["-linux-", "-windows-", "-macos-", "-darwin-"]
+        .iter()
+        .filter_map(|os| rest.find(os))
+        .min()?;
+    (at > 0).then(|| rest[..at].to_string())
+}
+
 /// Whether a published file's name says it is a build of `version`:
 /// `Limen-<version>-<os>-<arch>.<ext>`, as the packaging scripts name it.
 #[doc(hidden)]
 pub fn names_version(filename: &str, version: &str) -> bool {
-    let lower = filename.to_ascii_lowercase();
-    lower
-        .strip_prefix("limen-")
-        .and_then(|rest| rest.strip_prefix(&version.to_ascii_lowercase()))
-        .is_some_and(|rest| rest.starts_with('-'))
+    version_named(filename).is_some_and(|named| named.eq_ignore_ascii_case(version))
 }
 
 /// Whether a build with this signature verdict may be installed. `local`:
@@ -191,17 +202,10 @@ fn fetch_signature(at: &str) -> Result<Vec<u8>, String> {
     std::fs::read(at).map_err(|e| format!("reading the update's signature: {e}"))
 }
 
-/// Parse `1.2.3` / `v1.2.3` into a comparable `(major, minor, patch)`.
-fn version_tuple(s: &str) -> (u32, u32, u32) {
-    let mut it = s.trim().trim_start_matches('v').split('.').map(|p| {
-        p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)
-    });
-    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
-}
-
-/// Whether `latest` is a newer version than `current`.
+/// Whether `latest` is a newer version than `current`: 1.0.0 is newer than
+/// 1.0.0-rc.1, which is not newer than 1.0.0 ([`limen_proto::is_newer`]).
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    version_tuple(latest) > version_tuple(current)
+    limen_proto::is_newer(latest, current)
 }
 
 /// The expected substrings in a release asset name for this platform's binary.
@@ -250,7 +254,7 @@ pub fn select_asset(assets: &[(String, String)]) -> Option<String> {
 #[doc(hidden)]
 pub fn check_update_local(dir: &Path, current: &str) -> Option<UpdateInfo> {
     let (os, arch) = platform_needle();
-    let mut best: Option<((u32, u32, u32), String, String)> = None;
+    let mut best: Option<(String, String)> = None;
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let fname = entry.file_name().to_string_lossy().to_lowercase();
         if !fname.starts_with("limen-")
@@ -260,16 +264,24 @@ pub fn check_update_local(dir: &Path, current: &str) -> Option<UpdateInfo> {
         {
             continue;
         }
-        let ver = fname.trim_start_matches("limen-").split('-').next().unwrap_or("");
+        // The version whole, a pre-release's too; a name with no system in
+        // it, as an older script made, by what stands before the next `-`.
+        let ver = version_named(&fname).unwrap_or_else(|| {
+            fname
+                .trim_start_matches("limen-")
+                .split('-')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        });
         if ver.is_empty() {
             continue;
         }
-        let vt = version_tuple(ver);
-        if best.as_ref().is_none_or(|(b, _, _)| vt > *b) {
-            best = Some((vt, ver.to_string(), entry.path().to_string_lossy().into_owned()));
+        if best.as_ref().is_none_or(|(b, _)| is_newer(&ver, b)) {
+            best = Some((ver, entry.path().to_string_lossy().into_owned()));
         }
     }
-    let (_, latest, path) = best?;
+    let (latest, path) = best?;
     if !is_newer(&latest, current) {
         return None;
     }
