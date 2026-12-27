@@ -31,6 +31,7 @@ pub use http::set_patience;
 mod listing;
 mod lockfile;
 mod migrate;
+mod native;
 mod organizations;
 mod registry;
 mod release;

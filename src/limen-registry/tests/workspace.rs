@@ -383,3 +383,159 @@ fn the_teams_modules_are_installed_without_the_sign_in_in_a_workspace_too() {
     assert!(!web.requests("ws-plain").is_empty());
     assert_eq!(with_a_token(web, "ws-plain"), Vec::<String>::new());
 }
+
+/// An organization's public version is scripts only, by what its files
+/// are and not by what its manifest says; a private version, shown to a
+/// member, may be native. Refused before anybody is asked anything.
+#[test]
+fn an_organizations_public_version_holds_no_native_code_whatever_it_says() {
+    let (_held, web) = site();
+    let home = tmp("ws-native");
+    set_registry_cache_dir(home.clone());
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    // Its keys are anybody's to see: it has public versions.
+    web.open_to_anybody();
+    web.members_only("/site/api/v1/workspaces/id-dev/", "member-token");
+    const NATIVE: &str = "[module]\nname = \"probe\"\nversion = \"1.0.0\"\nlanguage = \"native\"\nabi = \"native\"\nentry = \"probe\"\n";
+    // A module of scripts by its manifest, with this file in it.
+    let with = |tag: &str, file: &str, bytes: &[u8]| {
+        let dir = tree("probe", "1.0.0", tag);
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), bytes).unwrap();
+        dir
+    };
+    let scripts = tree("probe", "1.0.0", "scripts");
+    let elf = with(
+        "elf",
+        "vendor/helper.dat",
+        b"\x7fELF\x02\x01\x01 and the rest of a library",
+    );
+    let named = with("named", "vendor/libhelper.so", b"not even a library");
+    let says = with("says", "limen.toml", NATIVE.as_bytes());
+    let nothing_installed = || {
+        assert!(!home.join("modules/org1").exists());
+        assert!(
+            Lockfile::load(&home.join("limen.lock"))
+                .unwrap_or_default()
+                .modules
+                .is_empty()
+        );
+        assert!(!home.join("organizations.json").exists());
+    };
+    // Nothing is agreed to: a refusal for native code comes before the
+    // question about the organization.
+    let anybody = || Registry::new(&home).with_keys(team_keys());
+    let member = || anybody().in_workspace(DEV, Arc::new(Bearer("member-token")));
+
+    // To anybody (the public address, as a later Limen will ask).
+    website::let_organizations_through(true);
+    for (dir, why) in [
+        (&elf, "it holds vendor/helper.dat, native code (ELF)"),
+        (
+            &named,
+            "it holds vendor/libhelper.so, a library by its name",
+        ),
+        (&says, "its manifest says it is a native module"),
+    ] {
+        web.publish_of(
+            &org1,
+            "probe",
+            "1.0.0",
+            dir,
+            Some(&signed_as(&key, "org1", dir)),
+        );
+        let no = anybody().add("org1/probe").unwrap_err();
+        let said = format!("{no:#}");
+        assert!(
+            no.downcast_ref::<OrganizationQuestion>().is_none(),
+            "{said}"
+        );
+        assert!(
+            said.contains("org1/probe 1.0.0 was not installed: public modules from organizations cannot contain native code")
+                && said.contains(why),
+            "{said}"
+        );
+        nothing_installed();
+    }
+    // Scripts, and the website has a library published for it.
+    web.publish_of(
+        &org1,
+        "probe",
+        "1.0.0",
+        &scripts,
+        Some(&signed_as(&key, "org1", &scripts)),
+    );
+    let at = "/site/api/v1/modules/org1/probe/versions/latest";
+    let document = web.document(at);
+    let with_library = document.replace(
+        r#""assets":[]"#,
+        r#""assets":[{"os":"linux","arch":"x86_64","filename":"libprobe.so","size":1,"sha256":"00"}]"#,
+    );
+    assert_ne!(document, with_library);
+    let exact = "/site/api/v1/modules/org1/probe/versions/1.0.0";
+    web.put(at, 200, with_library.clone());
+    web.put(exact, 200, with_library);
+    let no = anybody().add("org1/probe").unwrap_err();
+    assert!(
+        format!("{no:#}").contains("the website has a library for it, libprobe.so"),
+        "{no:#}"
+    );
+    nothing_installed();
+    // The same module with no library and no native code: asked about.
+    web.put(at, 200, document.clone());
+    web.put(exact, 200, document);
+    let asked = anybody().add("org1/probe").unwrap_err();
+    assert!(
+        asked.downcast_ref::<OrganizationQuestion>().is_some(),
+        "{asked:#}"
+    );
+    website::let_organizations_through(false);
+
+    // To a member: a public version is as public there, and "private"
+    // said of it is believed of the workspace's own address only.
+    let publish_in = |dir: &std::path::Path, visibility: &str| {
+        web.publish_in(
+            DEV,
+            &org1,
+            "probe",
+            "1.0.0",
+            dir,
+            Some(&signed_as(&key, "org1", dir)),
+            visibility,
+        );
+    };
+    publish_in(&elf, "public");
+    let no = member().add("org1/probe").unwrap_err();
+    assert!(
+        format!("{no:#}").contains("cannot contain native code"),
+        "{no:#}"
+    );
+    nothing_installed();
+    // A private version may hold it: the question, and then installed.
+    publish_in(&elf, "private");
+    let asked = member().add("org1/probe").unwrap_err();
+    assert!(
+        asked.downcast_ref::<OrganizationQuestion>().is_some(),
+        "{asked:#}"
+    );
+    let agreed = || {
+        member().agreeing(Agreement {
+            workspace_id: org1.id.clone(),
+            fingerprints: vec![key.fingerprint.to_string()],
+        })
+    };
+    agreed().add("org1/probe").unwrap();
+    assert!(
+        home.join("modules/org1/probe/1.0.0/vendor/helper.dat")
+            .exists()
+    );
+    // And may be a native module: installed (the website here has no
+    // library for this machine; it is installed as its sources).
+    agreed().remove("org1/probe").unwrap();
+    publish_in(&says, "private");
+    agreed().add("org1/probe").unwrap();
+    let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+    assert_eq!(lock.by_id("org1/probe").unwrap().version(), "1.0.0");
+}

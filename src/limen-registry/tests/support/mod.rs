@@ -174,6 +174,12 @@ impl Fake {
         members.push((prefix.to_lowercase(), token.to_string()));
     }
 
+    /// Nothing is for members only any more: what an earlier test of
+    /// this process closed is open to anybody again.
+    pub fn open_to_anybody(&self) {
+        self.members.lock().unwrap().clear();
+    }
+
     /// What a member of the workspace `id` is shown as the list of
     /// modules: these entries ([`entry`]), under `/site`.
     pub fn listed_in(&self, id: &str, entries: &[String]) {

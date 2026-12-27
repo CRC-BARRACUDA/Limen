@@ -519,6 +519,18 @@ fn not_for_this_limen(name: &str, version: &str, limen: Option<&str>) -> Result<
 /// the version — its signatures and its libraries.
 struct FromWebsite {
     version: crate::website::Version,
+    /// Asked for as a member of the current workspace, and not as anybody
+    /// asks.
+    as_member: bool,
+}
+
+impl FromWebsite {
+    /// An organization's version that anybody may be shown. One its
+    /// members alone are shown is said to be `private`, and to a member
+    /// only: said to anybody, it is not believed.
+    fn public_of_an_organization(&self) -> bool {
+        !self.version.owner.is_team() && !(self.as_member && self.version.visibility == "private")
+    }
 }
 
 pub struct Registry {
@@ -2174,6 +2186,43 @@ impl Registry {
         // now, before a native module's library joins them. A local path is
         // the developer's own: nothing is checked.
         let native = manifest.module.language == Language::Native && manifest.module.abi == Abi::Native;
+        // An organization's public version is scripts only: not a native
+        // module, none with a library published for it, and none with
+        // native code among its files, whatever its manifest says. Before
+        // the user is asked anything about that organization.
+        if let Some(fetched) = &from_website
+            && fetched.public_of_an_organization()
+        {
+            let carried = if manifest.module.language == Language::Native
+                || manifest.module.abi == Abi::Native
+            {
+                Ok(Some("its manifest says it is a native module".to_string()))
+            } else if let Some(library) = fetched.version.assets.first() {
+                Ok(Some(format!(
+                    "the website has a library for it, {}",
+                    limen_proto::printable(&library.filename)
+                )))
+            } else {
+                crate::native::native_code_in(&tempdir).map(|found| {
+                    found.map(|file| format!("it holds {}", limen_proto::printable(&file)))
+                })
+            };
+            let carried = match carried {
+                Ok(carried) => carried,
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&tempdir);
+                    return Err(e.context(format!("reading what {name} {version} holds")));
+                }
+            };
+            if let Some(why) = carried {
+                let _ = std::fs::remove_dir_all(&tempdir);
+                bail!(
+                    "{}/{name} {version} was not installed: public modules from organizations \
+                     cannot contain native code, and {why}. Nothing of it was kept",
+                    fetched.version.owner.slug().unwrap_or("?")
+                );
+            }
+        }
         // The team's module against the team's keys; an organization's
         // against its own list, over the statement that names it — and it
         // is that organization's, or it goes no further.
@@ -2615,7 +2664,10 @@ impl Registry {
                  does not cover. Nothing of it was kept"
             );
         }
-        Ok(FromWebsite { version: found })
+        Ok(FromWebsite {
+            version: found,
+            as_member: member.is_some(),
+        })
     }
 
     /// Download the library of a native module's `version` for this machine
