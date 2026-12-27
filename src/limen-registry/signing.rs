@@ -130,15 +130,16 @@ pub(crate) fn admit(modules: &[(String, String, Option<Verdict>)]) -> anyhow::Re
     }
 }
 
-/// Why an install stopped short: a module of this name is already installed,
-/// from another repository. Nothing was installed.
+/// Why an install stopped short: a module that goes by this name is already
+/// installed, from somewhere else. Nothing was installed.
 ///
-/// A module is its repository and its name together. Everything a module owns
-/// is kept under its name — its directory, its line in the lockfile, the trust
-/// it was given, its secrets in the vault — so a module from elsewhere that
-/// took the name would take all of that with it. It is refused until the
-/// installed one is removed; a module that wants to live beside it takes
-/// another name in its manifest.
+/// Everything a module has is kept under what it goes by — the trust it was
+/// given, its secrets in the vault, its data — so a module from elsewhere
+/// that took the name would take all of that with it. The team's module and
+/// one an older Limen installed from somebody's repository both go by the
+/// name alone: the second is refused until the first is removed. An
+/// organization's module goes by its owner and name, and is never in the
+/// way of the team's, nor the team's in its way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameTaken {
     pub name: String,
@@ -155,8 +156,9 @@ impl std::fmt::Display for NameTaken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} is already installed from {}, as {}, and this version of Limen keeps one installed \
-             module a name. To install the one from {}, remove that one first: limen-cli remove {}",
+            "{} is already installed from {}, as {}, and the two would go by one name and share \
+             their secrets, approvals and data. To install the one from {}, remove that one first: \
+             limen-cli remove {}",
             self.name, self.installed, self.full_name, self.wanted, self.full_name
         )
     }

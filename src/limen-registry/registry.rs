@@ -10,7 +10,8 @@ use anyhow::{bail, Context, Result};
 use limen_proto::{Abi, Language, Manifest};
 
 use crate::lockfile::{
-    GIT, Installed, LOCAL_DIR, LockEntry, LockOwner, Lockfile, PATH, TEAM_DIR, WEBSITE, hold,
+    GIT, GITHUB_DIR, Installed, LOCAL_DIR, LockEntry, LockOwner, Lockfile, PATH, TEAM_DIR, WEBSITE,
+    hold,
 };
 use crate::migrate::{module_home, not_to_move, plain_name, version_dir};
 use crate::signing::DependencyConflict;
@@ -409,6 +410,16 @@ impl Resolved {
             None => LOCAL_DIR.to_string(),
             Some(LockOwner::Workspace { slug, .. }) if !slug.is_empty() => slug.clone(),
             Some(_) => TEAM_DIR.to_string(),
+        }
+    }
+
+    /// What it will go by once installed, called `name` —
+    /// [`LockEntry::id`] of its entry: an organization's by owner and
+    /// name, any other by the name alone.
+    fn id(&self, name: &str) -> String {
+        match self.owner_dir().as_str() {
+            LOCAL_DIR | TEAM_DIR | GITHUB_DIR => name.to_string(),
+            owner => format!("{owner}/{name}"),
         }
     }
 
@@ -1367,11 +1378,17 @@ impl Registry {
         };
         // Before anything is put in place: is each name free, or held by this
         // same module? One that another's module holds stops it all — the
-        // root and its dependencies are in this one set. Until a module's
-        // secrets, approvals and data are kept by its full name, two
-        // installed modules of one name would share them: refused. The
-        // user's own copy in `local/` is the exception: it stands beside
-        // the installed one, and is the one that runs.
+        // root and its dependencies are in this one set.
+        //
+        // What a module has — its secrets, its approval, its data — is kept
+        // under what it goes by ([`LockEntry::id`]). An organization's
+        // module goes by its owner and name, so it stands beside the
+        // team's of the same name, and beside another organization's: both
+        // are installed. Two that would go by one name — the team's, and
+        // one an older Limen took from somebody's repository — would share
+        // all of it: refused. The user's own copy in `local/` is the
+        // exception: it stands beside the installed one, and is the one
+        // that runs.
         let modules = self.modules_dir();
         let mut replaced = Vec::new();
         for (name, r) in &resolved {
@@ -1403,8 +1420,12 @@ impl Registry {
                 );
             }
             let mine = modules.join(LOCAL_DIR).join(name);
-            let installed: Vec<&LockEntry> =
-                lock.named(name).filter(|m| m.source != PATH).collect();
+            // Only what goes by the same name is in its way.
+            let id = r.id(name);
+            let installed: Vec<&LockEntry> = lock
+                .named(name)
+                .filter(|m| m.source != PATH && m.id() == id)
+                .collect();
             if local {
                 // The copy made last time, as it was made: replaced. One
                 // that was edited there since, or was put there by hand, is

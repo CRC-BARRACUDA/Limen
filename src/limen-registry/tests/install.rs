@@ -2494,3 +2494,158 @@ fn a_mistyped_path_is_never_taken_for_a_modules_name() {
     let report = reg.add("barracuda/named").unwrap();
     assert_eq!(report.installed[0].full_name(), "barracuda/named");
 }
+
+/// `<slug>/<name>` on record and on the disk, as an organization's module
+/// will be once Limen installs them.
+fn put_organizations(reg: &Registry, slug: &str, name: &str, version: &str) -> std::path::PathBuf {
+    use limen_registry::{Installed, LockEntry};
+    let dir = reg.modules_dir().join(slug).join(name).join(version);
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    copy(&module(name, version), &dir);
+    std::fs::write(dir.join("main.py"), format!("# {slug}'s\n")).unwrap();
+    let mut lock = Lockfile::load(&reg.lock_path()).unwrap_or_default();
+    lock.upsert(LockEntry {
+        name: name.into(),
+        source: "website".into(),
+        repo: String::new(),
+        path: String::new(),
+        active: Some(version.into()),
+        owner: Some(LockOwner::Workspace {
+            id: format!("id-of-{slug}"),
+            slug: slug.into(),
+        }),
+        active_in: Default::default(),
+        installed: vec![Installed {
+            version: version.into(),
+            digest: digest_dir(&dir).unwrap(),
+            signed_by: String::new(),
+            fingerprint: String::new(),
+            commit: String::new(),
+            branch: String::new(),
+        }],
+    });
+    lock.save(&reg.lock_path()).unwrap();
+    dir
+}
+
+/// The team's module and an organization's of the same name are both
+/// installed: each goes by a name of its own, so neither is in the other's
+/// way — where a module from somebody's repository under the team's name
+/// still is.
+#[test]
+fn the_teams_module_is_installed_beside_an_organizations_of_its_name() {
+    let (_held, web) = site();
+    let reg = registry();
+    let org1 = put_organizations(&reg, "org1", "twin", "7.0.0");
+    let org2 = put_organizations(&reg, "org2", "twin", "0.1.0");
+    let org_files = |dir: &std::path::Path| std::fs::read(dir.join("main.py")).unwrap();
+    let (was1, was2) = (org_files(&org1), org_files(&org2));
+    let entry = |owner: &str| {
+        Lockfile::load(&reg.lock_path())
+            .unwrap()
+            .exact(owner, "twin")
+            .cloned()
+    };
+    let (entry1, entry2) = (entry("org1").unwrap(), entry("org2").unwrap());
+
+    web.catalogue(&[("twin", "", "1.0.0")]);
+    web.release("twin", "", "1.0.0", &module("twin", "1.0.0"));
+    let report = reg.add("twin").unwrap();
+    assert_eq!(report.installed[0].full_name(), "barracuda/twin");
+    let teams = reg.modules_dir().join("barracuda/twin/1.0.0");
+    assert!(teams.join("limen.toml").is_file());
+
+    // All three on record, and all three loaded: by what each goes by.
+    let lock = Lockfile::load(&reg.lock_path()).unwrap();
+    let mut names: Vec<String> = lock.named("twin").map(|m| m.full_name()).collect();
+    names.sort();
+    assert_eq!(names, ["barracuda/twin", "org1/twin", "org2/twin"]);
+    let mut ids: Vec<String> = lock.named("twin").map(|m| m.id()).collect();
+    ids.sort();
+    assert_eq!(ids, ["org1/twin", "org2/twin", "twin"]);
+    let loaded = limen_registry::loadable(reg.modules_dir().parent().unwrap());
+    assert_eq!(loaded.dirs, [teams.clone(), org1.clone(), org2.clone()]);
+    assert_eq!(
+        loaded.owned,
+        [
+            (org1.clone(), "org1".to_string()),
+            (org2.clone(), "org2".to_string())
+        ]
+    );
+    assert!(
+        loaded.notes.is_empty(),
+        "nothing runs in place of anything: {:?}",
+        loaded.notes
+    );
+    // The organizations' are as they were.
+    assert_eq!(
+        (entry("org1").unwrap(), entry("org2").unwrap()),
+        (entry1.clone(), entry2.clone())
+    );
+    assert_eq!(
+        (org_files(&org1), org_files(&org2)),
+        (was1.clone(), was2.clone())
+    );
+
+    // The team's is updated; the organizations' are not touched by it.
+    web.catalogue(&[("twin", "", "1.1.0")]);
+    web.release("twin", "", "1.1.0", &module("twin", "1.1.0"));
+    let report = reg.update(Some("twin")).unwrap();
+    assert_eq!(report.installed[0].full_name(), "barracuda/twin");
+    assert_eq!(report.installed[0].version(), "1.1.0");
+    assert_eq!(
+        (entry("org1").unwrap(), entry("org2").unwrap()),
+        (entry1.clone(), entry2.clone())
+    );
+    assert_eq!(
+        (org_files(&org1), org_files(&org2)),
+        (was1.clone(), was2.clone())
+    );
+
+    // Removed by its full name: one of them, and only it.
+    assert!(reg.remove("org1/twin").unwrap());
+    assert!(!org1.exists() && org2.join("limen.toml").is_file());
+    assert_eq!(entry("org1"), None);
+    assert_eq!(entry("org2").unwrap(), entry2);
+    assert_eq!(entry("barracuda").unwrap().version(), "1.1.0");
+    assert!(reg.remove("barracuda/twin").unwrap());
+    assert_eq!(entry("org2").unwrap(), entry2);
+    assert_eq!(org_files(&org2), was2);
+    assert_eq!(
+        limen_registry::loadable(reg.modules_dir().parent().unwrap()).dirs,
+        [org2]
+    );
+}
+
+/// A dependency written as a name alone is the team's module. An
+/// organization's module of that name is not it: the team's is installed
+/// beside it, and the organization's is neither used for it nor replaced.
+#[test]
+fn a_dependency_by_name_is_not_met_by_an_organizations_module() {
+    let (_held, web) = site();
+    let reg = registry();
+    let org1 = put_organizations(&reg, "org1", "twin-base", "9.0.0");
+    web.catalogue(&[("twin-panel", "", "1.0.0"), ("twin-base", "", "1.0.0")]);
+    web.release("twin-base", "", "1.0.0", &module("twin-base", "1.0.0"));
+    web.offers("twin-base", &[("1.0.0", None)]);
+    let panel = module("twin-panel", "1.0.0");
+    let manifest = std::fs::read_to_string(panel.join("limen.toml")).unwrap();
+    std::fs::write(
+        panel.join("limen.toml"),
+        format!("{manifest}\n[dependencies]\ntwin-base = \"*\"\n"),
+    )
+    .unwrap();
+    web.release("twin-panel", "", "1.0.0", &panel);
+
+    let report = reg.add("twin-panel").unwrap();
+    let mut installed: Vec<String> = report.installed.iter().map(|m| m.full_name()).collect();
+    installed.sort();
+    assert_eq!(installed, ["barracuda/twin-base", "barracuda/twin-panel"]);
+    assert!(org1.join("limen.toml").is_file());
+    let lock = Lockfile::load(&reg.lock_path()).unwrap();
+    assert_eq!(
+        lock.entry("twin-base").unwrap().full_name(),
+        "barracuda/twin-base"
+    );
+    assert_eq!(lock.by_id("org1/twin-base").unwrap().version(), "9.0.0");
+}
