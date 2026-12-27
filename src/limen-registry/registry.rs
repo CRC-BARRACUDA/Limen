@@ -986,7 +986,13 @@ impl Registry {
         let modules = self.modules_dir();
         // Whose modules of that name there are: on record, and the user's
         // own that is in `local/` without being.
-        let mut found: Vec<String> = lock.named(plain).map(|m| m.owner_dir()).collect();
+        // A name alone is the team's module or the user's own: never an
+        // organization's, which is removed by its full name only.
+        let mut found: Vec<String> = lock
+            .named(plain)
+            .filter(|m| owner.is_some() || m.organization().is_none())
+            .map(|m| m.owner_dir())
+            .collect();
         if !found.iter().any(|owner| owner == LOCAL_DIR)
             && modules
                 .join(LOCAL_DIR)
@@ -1036,6 +1042,16 @@ impl Registry {
             if by_hand {
                 std::fs::remove_dir_all(&flat)
                     .with_context(|| format!("removing {}", flat.display()))?;
+            }
+            // Nothing goes by that name alone, and an organization's module
+            // has it: said, not taken for the one that was meant.
+            let theirs: Vec<String> = lock.named(plain).map(LockEntry::full_name).collect();
+            if owner.is_none() && !by_hand && !theirs.is_empty() {
+                bail!(
+                    "{plain} alone is the team's module, which is not installed. There is {}: \
+                     to remove it, name it in full. Nothing was removed",
+                    theirs.join(", ")
+                );
             }
             return Ok(by_hand);
         };
@@ -1153,9 +1169,21 @@ impl Registry {
         let targets: Vec<&LockEntry> = lock
             .modules
             .iter()
-            .filter(|m| name.is_none_or(|n| n == m.name || n == m.full_name()))
+            .filter(|m| name.is_none_or(|n| m.called(n)))
             .collect();
         if targets.is_empty() {
+            // A name alone is the team's module: an organization's of that
+            // name is not meant by it, and is named here in full.
+            let theirs: Vec<String> = name
+                .map(|n| lock.named(n).map(LockEntry::full_name).collect())
+                .unwrap_or_default();
+            if let (Some(n), false) = (name, theirs.is_empty()) {
+                bail!(
+                    "nothing to update: {n} alone is the team's module, which is not installed. \
+                     There is {}: name it in full",
+                    theirs.join(", ")
+                );
+            }
             bail!("nothing to update{}", name.map(|n| format!(" (no module {n})")).unwrap_or_default());
         }
 
@@ -1166,6 +1194,16 @@ impl Registry {
             if away {
                 report.notes.push(format!(
                     "{}: not tried: the website cannot be asked now",
+                    entry.full_name()
+                ));
+                continue;
+            }
+            // An organization's module is not the team's of its name: it is
+            // never brought "up to date" from the team's catalogue, and
+            // this Limen has nowhere else to ask.
+            if entry.organization().is_some() {
+                report.notes.push(format!(
+                    "{}: an organization's module; updating it needs a newer Limen. It stays as it is",
                     entry.full_name()
                 ));
                 continue;

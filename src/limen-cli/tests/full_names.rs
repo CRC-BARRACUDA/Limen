@@ -328,3 +328,104 @@ fn with_no_choice_the_teams_runs_whatever_the_organization_is_called() {
         "{said}"
     );
 }
+
+/// Every command takes the full name, and a name alone is the team's
+/// module: with `sysinfo` and `org1/sysinfo` installed, nothing done to one
+/// by its name reaches the other.
+#[test]
+fn a_name_alone_is_the_teams_in_every_command() {
+    let home = tmp("names");
+    let teams = install(&home, None, "sysinfo", "1.0.0", "sysinfo");
+    let org1 = install(&home, Some("org1"), "sysinfo", "7.0.0", "org1.sysinfo");
+    let entries = || -> Vec<String> {
+        let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+        let mut all: Vec<String> = lock.modules.iter().map(LockEntry::full_name).collect();
+        all.sort();
+        all
+    };
+    for name in ["sysinfo", "org1/sysinfo"] {
+        let (out, said) = limen(&home, &["trust", name]);
+        assert!(out.status.success(), "{said}");
+    }
+    let both = approved(&home);
+    assert_eq!(both, ["org1/sysinfo", "sysinfo"]);
+
+    // Listed and checked by their full names; both run, neither "in place
+    // of" the other.
+    let (out, said) = limen(&home, &["list"]);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("barracuda/sysinfo") && said.contains("org1/sysinfo"),
+        "{said}"
+    );
+    assert!(!said.contains("not run"), "{said}");
+    let (out, said) = limen(&home, &["verify"]);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("ok       barracuda/sysinfo") && said.contains("ok       org1/sysinfo"),
+        "{said}"
+    );
+
+    // An update of the name alone is of the team's module: the
+    // organization's is not asked about. (The website here is not there.)
+    let (_, said) = limen(&home, &["update", "sysinfo"]);
+    assert!(!said.contains("org1"), "{said}");
+    // The organization's, by its full name, is not updated by this Limen —
+    // and never from the team's catalogue.
+    let (out, said) = limen(&home, &["update", "org1/sysinfo"]);
+    assert!(
+        out.status.success()
+            && said.contains("org1/sysinfo: an organization's module")
+            && said.contains("needs a newer Limen"),
+        "{said}"
+    );
+    assert!(!said.contains("barracuda"), "{said}");
+    assert!(org1.join("main.py").is_file() && teams.join("main.py").is_file());
+
+    // Removed by the name alone: the team's goes, not "say which" and not
+    // the organization's — which keeps its files, its entry, its approval.
+    let (out, said) = limen(&home, &["remove", "sysinfo"]);
+    assert!(
+        out.status.success() && said.contains("removed sysinfo"),
+        "{said}"
+    );
+    assert!(!teams.exists());
+    assert!(org1.join("main.py").is_file());
+    assert_eq!(entries(), ["org1/sysinfo"]);
+    assert_eq!(
+        approved(&home),
+        both,
+        "removing a module revokes nobody's approval"
+    );
+
+    // The name alone now names nothing, and is not taken for the other.
+    let (out, said) = limen(&home, &["remove", "sysinfo"]);
+    assert!(
+        !out.status.success()
+            && said.contains("There is org1/sysinfo")
+            && said.contains("Nothing was removed"),
+        "{said}"
+    );
+    let (out, said) = limen(&home, &["update", "sysinfo"]);
+    assert!(
+        !out.status.success() && said.contains("There is org1/sysinfo: name it in full"),
+        "{said}"
+    );
+    assert!(org1.join("main.py").is_file());
+    assert_eq!(entries(), ["org1/sysinfo"]);
+
+    // The other way round: the organization's removed by its full name.
+    let teams = install(&home, None, "sysinfo", "1.0.0", "sysinfo");
+    let (out, said) = limen(&home, &["remove", "org1/sysinfo"]);
+    assert!(
+        out.status.success() && said.contains("removed org1/sysinfo"),
+        "{said}"
+    );
+    assert!(!org1.exists());
+    assert!(teams.join("main.py").is_file());
+    assert_eq!(entries(), ["barracuda/sysinfo"]);
+    // And the team's by its own full name.
+    let (out, said) = limen(&home, &["remove", "barracuda/sysinfo"]);
+    assert!(out.status.success(), "{said}");
+    assert!(entries().is_empty());
+}

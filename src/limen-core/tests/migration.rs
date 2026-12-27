@@ -1705,6 +1705,20 @@ fn an_organizations_module_stands_beside(home: &Path, keys: &MemKeys, name: &str
         Some("the team's"),
         "{when}: what the team's module left"
     );
+    drop(vault);
+
+    // The name alone is the team's module, which is gone: it is never the
+    // organization's that is removed for it.
+    let no = Registry::new(home).remove(name).unwrap_err().to_string();
+    assert!(
+        no.contains(&format!("There is org1/{name}")) && no.contains("Nothing was removed"),
+        "{when}: {no}"
+    );
+    assert_eq!(
+        goes_by_in(home).get(&own),
+        Some(&org_dir),
+        "{when}: it stays"
+    );
 }
 
 /// In a home as 0.36.0 left it, moved by this Limen.

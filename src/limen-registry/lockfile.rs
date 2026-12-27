@@ -213,6 +213,14 @@ impl LockEntry {
         }
     }
 
+    /// Whether `given`, as a command was given it, names this module: its
+    /// full name (`barracuda/sysinfo`, `org1/sysinfo`), or — for the team's
+    /// module, the user's own copy and one from a repository — the name
+    /// alone. A name alone is never an organization's module.
+    pub fn called(&self, given: &str) -> bool {
+        given == self.full_name() || given == self.id()
+    }
+
     /// Which of several modules with one name runs: the lower, the sooner.
     /// The user's own first; then the team's.
     pub(crate) fn rank(&self) -> u8 {

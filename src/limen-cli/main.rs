@@ -90,13 +90,16 @@ enum Command {
     /// Bring installed modules to their newest release (all, or one by
     /// name). What is not newer, and your own copies, stay as they are.
     Update {
+        /// `sysinfo` or `barracuda/sysinfo`; a name alone is the team's.
         name: Option<String>,
         /// Gone: see `add`.
         #[arg(long, hide = true)]
         allow_unsigned: bool,
     },
-    /// Uninstall a module, by its name or — when there are several of one
-    /// name — its full name: `barracuda/sysinfo`, `local/sysinfo`.
+    /// Uninstall a module, by its full name: `barracuda/sysinfo`,
+    /// `local/sysinfo`, `org1/sysinfo`. A name alone is the team's module
+    /// (or your own copy, when that is the only one of the name), and never
+    /// an organization's.
     Remove { name: String },
     /// Where several installed modules provide one capability — the team's
     /// module and an organization's fork of it — only one of them runs.
@@ -109,9 +112,10 @@ enum Command {
     },
     /// Show each module's declared permissions and trust status.
     Permissions,
-    /// Approve a module to run (pins to its current content digest).
+    /// Approve a module to run (pins to its current content digest). By its
+    /// full name, `org1/sysinfo`; a name alone is the team's module.
     Trust { name: String },
-    /// Revoke a module's approval.
+    /// Revoke a module's approval. Named as for `trust`.
     Untrust { name: String },
     /// Verify installed modules against the lockfile digests (tamper check).
     Verify,
@@ -342,7 +346,7 @@ fn run() -> Result<()> {
                         // Installed, and another copy is what runs.
                         match reg
                             .dir_of(e)
-                            .and_then(|dir| { engine.as_ref()?.runs_in_place_of(&e.name, &dir) })
+                            .and_then(|dir| { engine.as_ref()?.runs_in_place_of(&e.id(), &dir) })
                         {
                             Some(by) =>
                                 format!("{}  [not run: {by} runs in place of it]", e.origin()),
@@ -369,7 +373,7 @@ fn run() -> Result<()> {
                         "{}: its files are gone. {}",
                         e.full_name(),
                         if e.source == "website" {
-                            format!("Fetch them again: limen-cli update {}", e.name)
+                            format!("Fetch them again: limen-cli update {}", e.id())
                         } else {
                             format!(
                                 "Add it again, or remove it: limen-cli remove {}",
@@ -594,7 +598,9 @@ fn run() -> Result<()> {
                     VerifyStatus::Ok => println!("ok       {}", item.full_name),
                     VerifyStatus::Missing if item.from_website => println!(
                         "MISSING  {}  (its files are gone; fetch them again: limen-cli update {})",
-                        item.full_name, item.name
+                        item.full_name,
+                        // The team's by its name alone, as it always was.
+                        limen_registry::goes_by(&item.full_name)
                     ),
                     VerifyStatus::Missing => println!(
                         "MISSING  {}  (its files are gone; add it again, or remove it: limen-cli remove {})",
