@@ -363,6 +363,107 @@ fn in_a_terminal_it_is_asked_and_only_yes_is_yes() {
     assert!(ok && !shown.contains("Do you agree"), "{shown}");
 }
 
+/// `limen-cli organizations`: who was agreed to and with which keys; and
+/// `forget`, after which the modules stay, are marked, and the next
+/// install asks again.
+#[test]
+fn the_agreements_are_listed_and_taken_back() {
+    let (_held, web) = site();
+    let home = tmp("cli-orgs-settings");
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    let theirs = tree("kept", "1.0.0", "org1");
+    web.publish_of(
+        &org1,
+        "kept",
+        "1.0.0",
+        &theirs,
+        Some(&signed_as(&key, "org1", &theirs)),
+    );
+
+    let (out, said) = limen(web, &home, &["organizations"]);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("you have agreed to receive the modules of no organization"),
+        "{said}"
+    );
+    let (out, said) = limen(web, &home, &["organizations", "forget", "org1"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("org1 is not an organization you agreed to"),
+        "{said}"
+    );
+
+    let (out, said) = limen(
+        web,
+        &home,
+        &["add", "org1/kept", "--trust-key", key.fingerprint],
+    );
+    assert!(out.status.success(), "{said}");
+    let (out, said) = limen(web, &home, &["organizations"]);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("org1 — Org One, agreed 20"), "{said}");
+    assert!(said.contains(&format!("(id {})", org1.id)), "{said}");
+    assert!(
+        said.contains(&format!("key     {}", grouped(key.fingerprint))),
+        "{said}"
+    );
+    assert!(said.contains("module  org1/kept"), "{said}");
+    let (_, listed) = limen(web, &home, &["list"]);
+    assert!(
+        listed.contains("org1/kept") && !listed.contains("taken back"),
+        "{listed}"
+    );
+
+    // Taken back: said, with what stays.
+    let (out, said) = limen(web, &home, &["organizations", "forget", "org1"]);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains(
+            "the agreement with Org One (org1) is taken back: 1 confirmed key(s) forgotten"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("still installed, and not updated until you agree again: org1/kept"),
+        "{said}"
+    );
+    assert!(home.join("modules/org1/kept/1.0.0/main.py").exists());
+    let (_, said) = limen(web, &home, &["organizations"]);
+    assert!(
+        said.contains("of no organization") && said.contains("  org1/kept"),
+        "{said}"
+    );
+    // Marked in the list.
+    let (_, listed) = limen(web, &home, &["list"]);
+    let line = listed
+        .lines()
+        .find(|l| l.starts_with("org1/kept"))
+        .expect("listed");
+    assert!(
+        line.contains("[the agreement was taken back: not updated]"),
+        "{line}"
+    );
+
+    // And a newer version is not taken: asked about as the first time.
+    let newer = tree("kept", "2.0.0", "org1");
+    web.publish_of(
+        &org1,
+        "kept",
+        "2.0.0",
+        &newer,
+        Some(&signed_as(&key, "org1", &newer)),
+    );
+    let (out, said) = limen(web, &home, &["add", "org1/kept"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("org1/kept is published by Org One (org1), not by the Limen team."),
+        "{said}"
+    );
+    assert!(!home.join("modules/org1/kept/2.0.0").exists());
+}
+
 /// Without the switch — every Limen that is given out — an organization's
 /// module is not installed, flag or no flag, and the website is not asked.
 #[test]

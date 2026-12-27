@@ -73,6 +73,13 @@ pub struct LimenApp {
     /// closes; `organization_open` is whether it is up.
     pub(crate) organization: Option<(String, limen_registry::OrganizationQuestion, Asking)>,
     pub(crate) organization_open: bool,
+    /// The organizations agreed to, as the Settings page shows them: read
+    /// at the start, and again whenever the installed modules change.
+    pub(crate) organizations: limen_registry::OrganizationsShown,
+    /// An agreement the user asked to take back, until they confirm: the
+    /// workspace id. `withdraw_title` is kept while the question closes.
+    pub(crate) pending_withdraw: Option<String>,
+    pub(crate) withdraw_title: String,
     /// A module refused as not its organization's: the title and the text.
     pub(crate) not_owners: Option<(String, String)>,
     pub(crate) not_owners_open: bool,
@@ -397,6 +404,9 @@ impl LimenApp {
             standing: HashMap::new(),
             organization: None,
             organization_open: false,
+            organizations: organizations_now(),
+            pending_withdraw: None,
+            withdraw_title: String::new(),
             not_owners: None,
             not_owners_open: false,
             name_taken: None,
@@ -1135,6 +1145,63 @@ impl LimenApp {
         agreed
     }
 
+    /// The Settings page's "take back" was pressed for the organization
+    /// with this workspace id: asked about first.
+    pub(crate) fn ask_withdrawal(&mut self, id: String) {
+        let name = self
+            .organizations
+            .agreed
+            .iter()
+            .find(|org| org.id == id)
+            .map(|org| org.organization.name.clone())
+            .unwrap_or_else(|| id.clone());
+        self.withdraw_title = i18n::t("settings.organizations_ask").replace("{name}", &name);
+        self.pending_withdraw = Some(id);
+    }
+
+    /// Draw the question about taking an agreement back, and take it back
+    /// on a yes: the organization and its confirmed keys are forgotten,
+    /// its modules stay. Called every frame, so that it can fade out.
+    pub(crate) fn withdrawal_frame(&mut self, ctx: &egui::Context) {
+        let answer = ui::confirm_dialog(
+            ctx,
+            "withdraw_organization",
+            self.pending_withdraw.is_some(),
+            &self.withdraw_title,
+            Some(&i18n::t("settings.organizations_ask_text")),
+            &i18n::t("settings.organizations_take_back"),
+            &i18n::t("confirm.cancel"),
+            self.content_rect,
+        );
+        let Some(yes) = answer else {
+            return;
+        };
+        let Some(id) = self.pending_withdraw.take() else {
+            return;
+        };
+        if !yes {
+            return;
+        }
+        let registry = limen_registry::Registry::new(limen_core::paths::home());
+        match registry.withdraw(&id) {
+            Ok(gone) => {
+                let o = &gone.organization;
+                self.status = format!("the agreement with {} is taken back", o.name);
+                self.push_log(format!(
+                    "[modules] the agreement with {} ({}) was taken back; still installed: {}",
+                    o.name,
+                    o.slug,
+                    gone.modules.join(", ")
+                ));
+            }
+            Err(e) => {
+                self.status = format!("the agreement was not taken back: {e:#}");
+                self.push_log(format!("[modules] {}", self.status));
+            }
+        }
+        self.organizations = organizations_now();
+    }
+
     /// Draw the notice of modules that were refused as not signed by the
     /// team. There is nothing to answer: it says which, and what to do with
     /// a module of one's own. Called every frame, as the removal's question
@@ -1215,6 +1282,8 @@ impl LimenApp {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
                 Event::Ready(snap) | Event::Modules(snap) => {
+                    // An install may have been the user's yes to somebody.
+                    self.organizations = organizations_now();
                     self.modules = snap.specs;
                     self.git_installed = snap.git_installed.into_iter().collect();
                     self.git_meta = snap.git_meta;
@@ -1857,4 +1926,12 @@ impl LimenApp {
             .find(|m| m.name == name)
             .and_then(|m| m.capabilities.first().cloned())
     }
+}
+
+/// The organizations agreed to, as this home has them now. A record that
+/// cannot be read shows as none: it is the install that says so.
+fn organizations_now() -> limen_registry::OrganizationsShown {
+    limen_registry::Registry::new(limen_core::paths::home())
+        .organizations()
+        .unwrap_or_default()
 }

@@ -240,6 +240,9 @@ fn the_window_asks_before_an_organizations_module_and_no_is_the_answer() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The chosen language is one global: the tests that set it take turns.
+static ONE_LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn a_question(first: bool) -> OrganizationQuestion {
     OrganizationQuestion {
         workspace_id: "id-1".into(),
@@ -271,6 +274,7 @@ fn a_question(first: bool) -> OrganizationQuestion {
 /// languages, with nothing left as a key of the catalog.
 #[test]
 fn the_question_names_the_organization_and_shows_every_fingerprint() {
+    let _held = ONE_LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
     for lang in [i18n::Lang::En, i18n::Lang::Uk] {
         i18n::set_locale(lang);
         for first in [true, false] {
@@ -353,6 +357,7 @@ fn the_question_names_the_organization_and_shows_every_fingerprint() {
 /// that is not the "agree" button is a no — Enter and Esc among them.
 #[test]
 fn enter_and_esc_both_answer_no() {
+    let _held = ONE_LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
     i18n::set_locale(i18n::Lang::En);
     let said: Asking = asking(&a_question(true));
     let input = |key: Option<egui::Key>| {
@@ -395,4 +400,74 @@ fn enter_and_esc_both_answer_no() {
         });
         assert_eq!(answer, Some(false), "{key:?}");
     }
+}
+
+/// The Settings page's part: it draws, with nobody agreed to and with
+/// somebody, in both languages; nothing is taken back by being shown; and
+/// every word of it is in the catalog.
+#[test]
+fn the_settings_show_who_was_agreed_to() {
+    let _held = ONE_LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+    use limen_gui::app::organizations_section;
+    use limen_registry::{AgreedOrganization, ConfirmedKey, Organization, OrganizationsShown};
+    let mut org = Organization {
+        slug: "org1".into(),
+        name: "Org One".into(),
+        agreed: "2026-12-27".into(),
+        ..Default::default()
+    };
+    org.keys.insert(
+        "0123456789ABCDEF0123456789ABCDEF01234567".into(),
+        ConfirmedKey {
+            user_id: "Org One release".into(),
+            confirmed: "2026-12-27".into(),
+        },
+    );
+    let somebody = OrganizationsShown {
+        agreed: vec![AgreedOrganization {
+            id: "id-1".into(),
+            organization: org,
+            modules: vec!["org1/probe".into()],
+        }],
+        taken_back: vec!["org2/probe".into()],
+    };
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    for lang in [i18n::Lang::En, i18n::Lang::Uk] {
+        i18n::set_locale(lang);
+        for key in [
+            "organizations",
+            "organizations_hint",
+            "organizations_none",
+            "organizations_agreed",
+            "organizations_confirmed",
+            "organizations_modules",
+            "organizations_take_back",
+            "organizations_ask",
+            "organizations_ask_text",
+            "organizations_left",
+        ] {
+            let key = format!("settings.{key}");
+            assert_ne!(i18n::t(&key), key, "{lang:?}");
+        }
+        for shown in [&OrganizationsShown::default(), &somebody] {
+            let ctx = egui::Context::default();
+            limen_gui::ui::install_fonts(&ctx);
+            for _ in 0..3 {
+                let mut pressed = Some(String::new());
+                let _ = ctx.run(input.clone(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        pressed = organizations_section(ui, shown);
+                    });
+                });
+                assert_eq!(pressed, None);
+            }
+        }
+    }
+    i18n::set_locale(i18n::Lang::En);
 }

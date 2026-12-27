@@ -798,6 +798,9 @@ impl eframe::App for LimenApp {
         let page_since = page_arrived(&mut self.page_at, active_tab.clone(), now_t);
         let about_reveal = self.about_revealed_at.unwrap_or(now_t);
         let settings_reveal = self.settings_revealed_at.unwrap_or(now_t);
+        // An agreement with an organization the Settings page was asked
+        // to take back, by workspace id.
+        let mut take_back = None;
         {
             let LimenApp {
                 modules,
@@ -845,6 +848,7 @@ impl eframe::App for LimenApp {
                 developer_revealed_at,
                 shown_dev_tab,
                 detail_tabs,
+                organizations,
                 ..
             } = self;
             let content_margin = 16.0_f32;
@@ -976,7 +980,9 @@ impl eframe::App for LimenApp {
                                         language,
                                         &mut lang_changed,
                                         settings_reveal,
-                                    )
+                                    );
+                                    ui.add_space(16.0);
+                                    take_back = organizations_section(ui, organizations);
                                 });
                         }
                         Some(Tab::Developer) => developer_view(
@@ -1218,6 +1224,11 @@ impl eframe::App for LimenApp {
         }
         // Modules the team did not sign were refused: said, not asked.
         self.unsigned_frame(ctx);
+        // An agreement to take back: asked about, then done.
+        if let Some(id) = take_back {
+            self.ask_withdrawal(id);
+        }
+        self.withdrawal_frame(ctx);
         // An organization's module: asked about, and installed on a yes.
         if let Some((name, agreed)) = self.agreed_organization(ctx) {
             self.busy = true;

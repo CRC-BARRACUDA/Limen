@@ -419,6 +419,106 @@ fn a_new_key_of_a_known_organization_is_asked_about() {
     );
 }
 
+/// The settings: who was agreed to, with which keys and which modules; and
+/// taking it back, which forgets the keys, leaves the modules, and makes
+/// the next install ask as the first time.
+#[test]
+fn an_agreement_is_shown_and_can_be_taken_back() {
+    let (_held, web, reg) = start("org-settings");
+    let (org1, org2) = (Org::new("org1", "Org One"), Org::new("org2", "Org Two"));
+    let (key1, key2) = (Signer::new("org1"), Signer::new("org2"));
+    web.keys_of(&org1, &[(&key1, "active")]);
+    web.keys_of(&org2, &[(&key2, "active")]);
+    assert_eq!(reg.organizations().unwrap(), OrganizationsShown::default());
+    for (org, key, name) in [
+        (&org1, &key1, "probe"),
+        (&org1, &key1, "sysinfo"),
+        (&org2, &key2, "probe"),
+    ] {
+        let dir = tree(name, "1.0.0", &org.slug);
+        web.publish_of(
+            org,
+            name,
+            "1.0.0",
+            &dir,
+            Some(&signed_as(key, &org.slug, &dir)),
+        );
+        registry(&home_of(&reg))
+            .agreeing(yes(org, &[key]))
+            .add(&format!("{}/{name}", org.slug))
+            .unwrap();
+    }
+
+    let shown = reg.organizations().unwrap();
+    assert!(shown.taken_back.is_empty());
+    let slugs: Vec<&str> = shown
+        .agreed
+        .iter()
+        .map(|o| o.organization.slug.as_str())
+        .collect();
+    assert_eq!(slugs, ["org1", "org2"]);
+    let first = &shown.agreed[0];
+    assert_eq!(
+        (first.id.as_str(), first.organization.name.as_str()),
+        (org1.id.as_str(), "Org One")
+    );
+    assert_eq!(first.modules, ["org1/probe", "org1/sysinfo"]);
+    assert_eq!(
+        first.organization.keys.keys().collect::<Vec<_>>(),
+        [key1.fingerprint]
+    );
+    assert_eq!(shown.agreed[1].modules, ["org2/probe"]);
+
+    // Somebody who was never agreed to: said, and nothing changes.
+    let no = reg.withdraw("org3").unwrap_err().to_string();
+    assert!(
+        no.contains("org3 is not an organization you agreed to"),
+        "{no}"
+    );
+    assert_eq!(reg.organizations().unwrap(), shown);
+
+    // Taken back, by its short name: org1 and its keys are forgotten, its
+    // modules stay where they are, and org2 is as it was.
+    let gone = reg.withdraw("org1").unwrap();
+    assert_eq!(gone.id, org1.id);
+    let after = reg.organizations().unwrap();
+    assert_eq!(after.agreed.len(), 1);
+    assert_eq!(after.agreed[0], shown.agreed[1]);
+    assert_eq!(after.taken_back, ["org1/probe", "org1/sysinfo"]);
+    let on_record = Organizations::load(&home_of(&reg)).unwrap();
+    assert!(!on_record.confirmed(&org1.id, key1.fingerprint));
+    assert!(on_record.confirmed(&org2.id, key2.fingerprint));
+    assert!(reg.modules_dir().join("org1/probe/1.0.0/main.py").exists());
+    let lock = Lockfile::load(&reg.lock_path()).unwrap();
+    assert!(reg.taken_back(lock.by_id("org1/probe").unwrap()));
+    assert!(!reg.taken_back(lock.by_id("org2/probe").unwrap()));
+    assert!(reg.withdraw("org1").is_err(), "once");
+
+    // No version of it is taken now: a newer one, signed with the key that
+    // was confirmed before, is asked about as the first time.
+    let newer = tree("probe", "2.0.0", "org1");
+    web.publish_of(
+        &org1,
+        "probe",
+        "2.0.0",
+        &newer,
+        Some(&signed_as(&key1, "org1", &newer)),
+    );
+    let no = reg.add("org1/probe").unwrap_err();
+    assert!(question(&no).first);
+    assert!(!reg.modules_dir().join("org1/probe/2.0.0").exists());
+    assert_eq!(lock.by_id("org1/probe").unwrap().version(), "1.0.0");
+
+    // Agreed again, by workspace id this time it is taken back.
+    registry(&home_of(&reg))
+        .agreeing(yes(&org1, &[&key1]))
+        .add("org1/probe")
+        .unwrap();
+    assert!(reg.organizations().unwrap().taken_back.is_empty());
+    reg.withdraw(&org1.id).unwrap();
+    assert_eq!(reg.organizations().unwrap().agreed.len(), 1);
+}
+
 /// A Limen that is given out installs no organization's module: asked for
 /// by its full name it says so, and asks the website nothing.
 #[test]

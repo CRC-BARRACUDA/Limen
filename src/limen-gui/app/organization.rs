@@ -191,3 +191,83 @@ pub fn organization_dialog(
     // Only a live window can be answered; a closing one is an animation.
     open.then_some(answer).flatten()
 }
+
+/// The Settings page's part on organizations: those the user agreed to
+/// receive modules from — each with the keys confirmed and what is
+/// installed of it — and the button that takes an agreement back. What
+/// comes back is the workspace id of the one whose button was pressed.
+#[doc(hidden)]
+pub fn organizations_section(
+    ui: &mut egui::Ui,
+    shown: &limen_registry::OrganizationsShown,
+) -> Option<String> {
+    let mut take_back = None;
+    let muted = |ui: &mut egui::Ui, text: String| {
+        ui.label(
+            egui::RichText::new(text)
+                .small()
+                .color(ui::color::TEXT_MUTED),
+        );
+    };
+    ui.separator();
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(i18n::t("settings.organizations")).strong());
+    muted(ui, i18n::t("settings.organizations_hint"));
+    ui.add_space(6.0);
+    if shown.agreed.is_empty() {
+        ui.label(i18n::t("settings.organizations_none"));
+    }
+    for org in &shown.agreed {
+        let o = &org.organization;
+        egui::Frame::none()
+            .fill(ui::color::BG_WIDGET)
+            .stroke(egui::Stroke::new(1.0_f32, ui::color::BORDER))
+            .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&o.name).strong());
+                    ui.label(egui::RichText::new(&o.slug).color(ui::color::TEXT_MUTED));
+                });
+                muted(
+                    ui,
+                    i18n::t("settings.organizations_agreed").replace("{date}", &o.agreed),
+                );
+                ui.add_space(4.0);
+                for (fingerprint, key) in &o.keys {
+                    ui.label(egui::RichText::new(grouped(fingerprint)).monospace());
+                    let mut about = vec![key.user_id.clone()];
+                    about.push(
+                        i18n::t("settings.organizations_confirmed")
+                            .replace("{date}", &key.confirmed),
+                    );
+                    about.retain(|word| !word.is_empty());
+                    muted(ui, about.join(" · "));
+                }
+                if !org.modules.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        i18n::t("settings.organizations_modules")
+                            .replace("{modules}", &org.modules.join(", ")),
+                    );
+                }
+                ui.add_space(6.0);
+                let button = i18n::t("settings.organizations_take_back");
+                if ui::outline_button(ui, &button, egui::Vec2::ZERO).clicked() {
+                    take_back = Some(org.id.clone());
+                }
+            });
+        ui.add_space(6.0);
+    }
+    if !shown.taken_back.is_empty() {
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(
+                i18n::t("settings.organizations_left")
+                    .replace("{modules}", &shown.taken_back.join(", ")),
+            )
+            .color(ui::color::WARNING),
+        );
+    }
+    take_back
+}

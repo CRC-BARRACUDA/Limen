@@ -35,6 +35,17 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum OrganizationsCommand {
+    /// Take back the agreement with an organization: it and the keys you
+    /// confirmed for it are forgotten. Its installed modules stay, and get
+    /// no update until you agree again.
+    Forget {
+        /// Its short name, `org1` — or its id, as `organizations` shows it.
+        organization: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Run a command elevated, and end it when Limen goes away.
     ///
@@ -97,6 +108,13 @@ enum Command {
     /// has them. It is asked with the sign-in made in Limen's window, taken
     /// from the system keychain: limen-cli has no sign-in of its own.
     Workspace,
+    /// List the organizations whose modules you agreed to receive, with
+    /// the signing keys you confirmed. `organizations forget <name>` takes
+    /// an agreement back.
+    Organizations {
+        #[command(subcommand)]
+        what: Option<OrganizationsCommand>,
+    },
     /// Bring installed modules to their newest release (all, or one by
     /// name). What is not newer, and your own copies, stay as they are.
     Update {
@@ -378,6 +396,12 @@ fn run() -> Result<()> {
                         {
                             Some(by) =>
                                 format!("{}  [not run: {by} runs in place of it]", e.origin()),
+                            // An organization's, and the user took the
+                            // agreement back: it stays, and is not updated.
+                            None if reg.taken_back(e) => format!(
+                                "{}  [the agreement was taken back: not updated]",
+                                e.origin()
+                            ),
                             None => e.origin(),
                         }
                     );
@@ -455,6 +479,58 @@ fn run() -> Result<()> {
                 println!("removed {name}");
             } else {
                 println!("{name} was not installed");
+            }
+        }
+        Command::Organizations { what: None } => {
+            let shown = Registry::new(paths::home()).organizations()?;
+            if shown.agreed.is_empty() {
+                println!("you have agreed to receive the modules of no organization");
+            }
+            for org in &shown.agreed {
+                let o = &org.organization;
+                println!(
+                    "{} — {}, agreed {} (id {})",
+                    o.slug, o.name, o.agreed, org.id
+                );
+                for (fingerprint, key) in &o.keys {
+                    println!(
+                        "  key     {}  {}{}confirmed {}",
+                        grouped(fingerprint),
+                        key.user_id,
+                        if key.user_id.is_empty() { "" } else { ", " },
+                        key.confirmed
+                    );
+                }
+                for module in &org.modules {
+                    println!("  module  {module}");
+                }
+            }
+            if !shown.taken_back.is_empty() {
+                println!(
+                    "installed, of organizations you do not agree to — they stay, and are not updated:"
+                );
+                for module in &shown.taken_back {
+                    println!("  {module}");
+                }
+            }
+        }
+        Command::Organizations {
+            what: Some(OrganizationsCommand::Forget { organization }),
+        } => {
+            let gone = Registry::new(paths::home()).withdraw(organization)?;
+            let o = &gone.organization;
+            println!(
+                "the agreement with {} ({}) is taken back: {} confirmed key(s) forgotten",
+                o.name,
+                o.slug,
+                o.keys.len()
+            );
+            if !gone.modules.is_empty() {
+                println!(
+                    "still installed, and not updated until you agree again: {}",
+                    gone.modules.join(", ")
+                );
+                println!("(to remove one: limen-cli remove {})", gone.modules[0]);
             }
         }
         Command::Workspace => {

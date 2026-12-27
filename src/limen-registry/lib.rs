@@ -53,6 +53,7 @@ pub use migrate::{
 };
 pub use organizations::{ConfirmedKey, Organization, Organizations};
 pub use registry::Standing;
+pub use registry::{AgreedOrganization, OrganizationsShown};
 pub use registry::{
     InstallReport, Registry, VerifyItem, VerifyStatus, set_other_copies, set_update_modules_dir,
 };

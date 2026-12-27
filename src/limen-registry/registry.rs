@@ -214,6 +214,28 @@ struct Resolved {
     wanted_by: Option<Need>,
 }
 
+/// An organization the user agreed to, for a list: with the keys confirmed
+/// and the modules of it that are installed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgreedOrganization {
+    /// The workspace's id: what it is taken back by.
+    pub id: String,
+    pub organization: crate::Organization,
+    /// Its installed modules, by full name.
+    pub modules: Vec<String>,
+}
+
+/// What the settings show of organizations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrganizationsShown {
+    /// Those agreed to, by short name.
+    pub agreed: Vec<AgreedOrganization>,
+    /// Installed modules of organizations that are not agreed to — the
+    /// agreement was taken back: they stay, and are not updated. By full
+    /// name.
+    pub taken_back: Vec<String>,
+}
+
 /// What an organization's module was checked against: the organization,
 /// its list of keys as the website has it now, and the one that signed.
 struct OfOrganization {
@@ -536,6 +558,82 @@ impl Registry {
     pub fn agreeing(mut self, to: crate::signing::Agreement) -> Self {
         self.agreed.push(to);
         self
+    }
+
+    /// The organizations the user agreed to, and what is installed of
+    /// organizations they did not — read from this home, nobody is asked.
+    pub fn organizations(&self) -> Result<OrganizationsShown> {
+        let on_record = crate::Organizations::load(&self.home)?;
+        let lock = Lockfile::load(&self.lock_path()).unwrap_or_default();
+        let of = |id: &str| -> Vec<String> {
+            lock.modules
+                .iter()
+                .filter(
+                    |e| matches!(&e.owner, Some(LockOwner::Workspace { id: its, .. }) if its == id),
+                )
+                .map(LockEntry::full_name)
+                .collect()
+        };
+        let mut agreed: Vec<AgreedOrganization> = on_record
+            .all()
+            .map(|(id, organization)| AgreedOrganization {
+                id: id.clone(),
+                organization: organization.clone(),
+                modules: of(id),
+            })
+            .collect();
+        agreed.sort_by(|a, b| a.organization.slug.cmp(&b.organization.slug));
+        let taken_back = lock
+            .modules
+            .iter()
+            .filter(|e| {
+                matches!(&e.owner, Some(LockOwner::Workspace { id, .. }) if on_record.get(id).is_none())
+            })
+            .map(LockEntry::full_name)
+            .collect();
+        Ok(OrganizationsShown { agreed, taken_back })
+    }
+
+    /// Whether `entry` is an organization's module whose organization the
+    /// user does not agree to (any more): it stays installed, and no
+    /// version of it is taken until they agree again.
+    pub fn taken_back(&self, entry: &LockEntry) -> bool {
+        let Some(LockOwner::Workspace { id, .. }) = &entry.owner else {
+            return false;
+        };
+        crate::Organizations::load(&self.home).is_ok_and(|on_record| on_record.get(id).is_none())
+    }
+
+    /// Take back the agreement with an organization, named by its short
+    /// name or its workspace id: it and every key confirmed for it are
+    /// forgotten. Its installed modules are left as they are — they run,
+    /// and get no update until the user agrees again, which is asked as
+    /// the first time. What was taken back is returned.
+    pub fn withdraw(&self, which: &str) -> Result<AgreedOrganization> {
+        let shown = self.organizations()?;
+        let named: Vec<&AgreedOrganization> = shown
+            .agreed
+            .iter()
+            .filter(|org| org.id == which || org.organization.slug == which)
+            .collect();
+        let found = match named.as_slice() {
+            [] => bail!("{which} is not an organization you agreed to: nothing was changed"),
+            [one] => (*one).clone(),
+            // A short name that changed hands: two workspaces, one name.
+            several => bail!(
+                "{which} names {} organizations you agreed to: say which by its id ({})",
+                several.len(),
+                several
+                    .iter()
+                    .map(|org| org.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        let mut on_record = crate::Organizations::load(&self.home)?;
+        on_record.withdraw(&found.id);
+        on_record.save(&self.home)?;
+        Ok(found)
     }
 
     /// Install a module by what it is called on the website: a name alone
