@@ -615,6 +615,30 @@ pub fn needs_newer_limen(name: &str, owner: &Owner) -> Option<String> {
         .then(|| format!("{name} is published by {owner}: installing it needs a newer Limen"))
 }
 
+/// Whether an organization's module may be installed at all, when it is
+/// asked for by its full name. Not yet: the workspace it is taken in, and
+/// what stops a revoked version, are not built, so every Limen that is
+/// given out answers "needs a newer Limen". A debug build with
+/// `LIMEN_ORGANIZATIONS=1` in its environment lets the install through,
+/// so that what guards it — the owner's keys, the user's agreement — can be
+/// tried end to end before the rest is there. A release build does not
+/// read the variable.
+pub fn organizations_installable() -> bool {
+    cfg!(debug_assertions)
+        && (LET_THROUGH.load(std::sync::atomic::Ordering::SeqCst)
+            || std::env::var("LIMEN_ORGANIZATIONS").is_ok_and(|v| v == "1"))
+}
+
+static LET_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`organizations_installable`], said by a test in this process — which
+/// cannot change its own environment under other tests. Nothing in a
+/// release build.
+#[doc(hidden)]
+pub fn let_organizations_through(yes: bool) {
+    LET_THROUGH.store(yes, std::sync::atomic::Ordering::SeqCst);
+}
+
 fn public() -> String {
     "public".into()
 }

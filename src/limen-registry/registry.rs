@@ -91,9 +91,14 @@ fn website_away(e: &anyhow::Error) -> bool {
 /// Which version an install takes.
 #[derive(Debug, Clone)]
 enum Pin {
-    /// A module of the website's catalogue, at this version: the one that
-    /// was asked for, or the newest the website has.
-    Website { name: String, version: String },
+    /// A module of the website's, at this version: the one that was asked
+    /// for, or the newest the website has. `owner`: the organization whose
+    /// it is, by its short name; `None` for the team's.
+    Website {
+        owner: Option<String>,
+        name: String,
+        version: String,
+    },
     /// A local path: what is there.
     AsGiven,
 }
@@ -201,10 +206,32 @@ struct Resolved {
     /// The website gave it, as this owner's: recorded as the website's
     /// module. `None`: from a path.
     owner: Option<LockOwner>,
+    /// An organization's module: whose, and with which of its keys.
+    organization: Option<OfOrganization>,
     /// What its `[dependencies]` ask of other modules.
     needs: Vec<Need>,
     /// The module it is fetched for, when it is as a dependency.
     wanted_by: Option<Need>,
+}
+
+/// What an organization's module was checked against: the organization,
+/// its list of keys as the website has it now, and the one that signed.
+struct OfOrganization {
+    id: String,
+    slug: String,
+    name: String,
+    list: crate::website::KeyList,
+    /// The signing key's fingerprint.
+    signed_by: String,
+}
+
+/// An organization the user said yes to in this install, to be put on
+/// record: with the keys newly confirmed, each by fingerprint and user id.
+struct Agreed {
+    id: String,
+    slug: String,
+    name: String,
+    keys: Vec<(String, String)>,
 }
 
 /// One module's requirement of another: `by` needs `on`, at a version
@@ -467,6 +494,11 @@ pub struct Registry {
     home: PathBuf,
     /// The keys to check against, when not the team's (tests).
     keys: Option<std::sync::Arc<limen_sign::Keyring>>,
+    /// Who is signed in, when somebody is: a workspace with no public
+    /// module shows its keys to its members only.
+    who: Option<std::sync::Arc<dyn crate::website::SignedIn + Send + Sync>>,
+    /// What the user said yes to, for this install.
+    agreed: Vec<crate::signing::Agreement>,
     /// This registry's own directory under `.tmp`: see [`Registry::temp_root`].
     temp: String,
 }
@@ -481,8 +513,29 @@ impl Registry {
         Self {
             home: home.into(),
             keys: None,
+            who: None,
+            agreed: Vec::new(),
             temp,
         }
+    }
+
+    /// Ask the website as this user where it shows a thing to members
+    /// only: the signing keys of a workspace with no public module.
+    pub fn signed_in(
+        mut self,
+        who: std::sync::Arc<dyn crate::website::SignedIn + Send + Sync>,
+    ) -> Self {
+        self.who = Some(who);
+        self
+    }
+
+    /// The user's answer to an [`crate::OrganizationQuestion`]: an install
+    /// by this registry takes that organization's module when it is signed
+    /// with one of the keys named, and records the agreement once the
+    /// module is in place.
+    pub fn agreeing(mut self, to: crate::signing::Agreement) -> Self {
+        self.agreed.push(to);
+        self
     }
 
     /// Check against these keys instead of the team's.
@@ -572,6 +625,11 @@ impl Registry {
                 );
             }
             if !owner.eq_ignore_ascii_case(crate::release::TEAM_ORG) {
+                // Not by a Limen that is given out: see
+                // `organizations_installable`.
+                if crate::website::organizations_installable() {
+                    return self.add_of(owner, name, version);
+                }
                 bail!("{}", crate::source::no_other_publishers(owner, name));
             }
         }
@@ -667,6 +725,51 @@ impl Registry {
             name: found.name.clone(),
         };
         let pin = Pin::Website {
+            owner: None,
+            name: found.name,
+            version: found.version,
+        };
+        self.install_from(spec, Some(pin), &Catalogue::default())
+    }
+
+    /// Install the module `owner/name` of an organization, at `version` or
+    /// at its newest. It is that organization's or it is not installed:
+    /// signed by a key on its own list, over the statement that names it —
+    /// and only once the user has agreed to that organization and
+    /// confirmed that key ([`crate::OrganizationQuestion`]).
+    fn add_of(&self, owner: &str, name: &str, version: Option<&str>) -> Result<InstallReport> {
+        use crate::website::{self, Owner, Wait, WebError};
+        let asked = version.unwrap_or("latest");
+        let found = match website::version(owner, name, asked, Wait::Yes) {
+            Ok(found) => found,
+            Err(WebError::Missing { code, .. })
+                if code == "version_not_found" && version.is_some() =>
+            {
+                bail!("the website has no version {asked} of {owner}/{name}")
+            }
+            Err(WebError::Missing { .. }) => {
+                bail!("no such module on the website: {owner}/{name}")
+            }
+            Err(no) => {
+                return Err(anyhow::Error::from(no)
+                    .context(format!("{owner}/{name} was not installed; try again later")));
+            }
+        };
+        // Whose the website says it is, is who it was asked of: the
+        // directory it goes to and the statement it is checked over both
+        // carry that name.
+        if !matches!(&found.owner, Owner::Workspace { slug, .. } if slug == owner) {
+            bail!(
+                "{owner}/{name} was not installed: the website gave a module of {} for it",
+                found.owner
+            );
+        }
+        not_for_this_limen(&found.name, &found.version, found.limen.as_deref())?;
+        let spec = SourceSpec::Website {
+            name: found.name.clone(),
+        };
+        let pin = Pin::Website {
+            owner: Some(owner.to_string()),
             name: found.name,
             version: found.version,
         };
@@ -1099,6 +1202,7 @@ impl Registry {
             bail!("{why}");
         }
         Ok(Pin::Website {
+            owner: None,
             name: listed.name,
             version: listed.version,
         })
@@ -1134,6 +1238,7 @@ impl Registry {
         Ok(Newer::To(
             spec,
             Pin::Website {
+                owner: None,
                 name: listed.name,
                 version: listed.version,
             },
@@ -1254,6 +1359,7 @@ impl Registry {
                                 name: entry.name.clone(),
                             },
                             Pin::Website {
+                                owner: None,
                                 name: entry.name.clone(),
                                 version: entry.version().to_string(),
                             },
@@ -1535,6 +1641,18 @@ impl Registry {
             return Err(e);
         }
 
+        // An organization's module is that organization's by now. Whether
+        // the user takes that organization's modules, and trusts the key
+        // this one is signed with, is theirs to say — and until they have,
+        // nothing is put in place.
+        let to_record = match self.agreed_to(&resolved) {
+            Ok(to_record) => to_record,
+            Err(e) => {
+                cleanup(&resolved);
+                return Err(e);
+            }
+        };
+
         let mut lock = lock;
         let mut report = InstallReport { notes: replaced, ..InstallReport::default() };
         if let Err(e) = std::fs::create_dir_all(self.modules_dir()) {
@@ -1622,6 +1740,20 @@ impl Registry {
         }
 
         lock.save(&self.lock_path())?;
+        // What the user agreed to, now that what they agreed to is here.
+        if !to_record.is_empty() {
+            let kept = crate::Organizations::load(&self.home).and_then(|mut on_record| {
+                for yes in &to_record {
+                    on_record.agree(&yes.id, &yes.slug, &yes.name, &yes.keys);
+                }
+                on_record.save(&self.home)
+            });
+            if let Err(e) = kept {
+                report.notes.push(format!(
+                    "the agreement could not be kept ({e:#}): it will be asked again"
+                ));
+            }
+        }
         // Last, with the new version in place and on record: the version it
         // took the place of. Nothing is carried over from it. One that is
         // held open — a library a running module has loaded — stays until
@@ -1665,9 +1797,11 @@ impl Registry {
         // The website's module comes from the website: the files, and what
         // the team's signature says of them. A local path is copied.
         let from_website = match &pin {
-            Pin::Website { name, version } => {
-                Some(self.fetch_from_website(name, version, &tempdir)?)
-            }
+            Pin::Website {
+                owner,
+                name,
+                version,
+            } => Some(self.fetch_from_website(owner.as_deref(), name, version, &tempdir)?),
             Pin::AsGiven => {
                 spec.fetch(&tempdir)
                     .with_context(|| format!("fetching {}", spec.describe()))?;
@@ -1687,7 +1821,11 @@ impl Registry {
         // What the website gave is the module and the version that were
         // asked for, or it is not installed: a signature is over a name and
         // a version, and neither is taken on the website's word.
-        if let Pin::Website { name: asked, version: listed } = &pin
+        if let Pin::Website {
+            name: asked,
+            version: listed,
+            ..
+        } = &pin
             && (&name != asked || &version != listed)
         {
             let _ = std::fs::remove_dir_all(&tempdir);
@@ -1707,7 +1845,25 @@ impl Registry {
             SourceSpec::Website { .. } => tempdir.clone(),
         };
 
+        // The organization it is asked of, when it is one's.
+        let of_organization = match &pin {
+            Pin::Website { owner, .. } => owner.clone(),
+            Pin::AsGiven => None,
+        };
         if let Some(existing) = acc.get(&name) {
+            // One install puts one module of a name in place: the team's
+            // and an organization's of the same name are two installs.
+            let same_owner = match &existing.organization {
+                Some(of) => of_organization.as_deref() == Some(of.slug.as_str()),
+                None => of_organization.is_none(),
+            };
+            if !same_owner {
+                let _ = std::fs::remove_dir_all(&tempdir);
+                bail!(
+                    "{name} is needed here both as the team's module and as an organization's \
+                     of the same name: install the two one after the other"
+                );
+            }
             if existing.version != version {
                 limen_proto::say!(
                     "[registry] warning: {name} resolved to v{} and v{version}; keeping v{}",
@@ -1744,7 +1900,10 @@ impl Registry {
         }
         // And the modules here that need this one: a version that takes
         // from one of them what it has is not installed.
+        // (What needs a module by its name needs the team's: an
+        // organization's of that name is another module.)
         if from_website.is_some()
+            && of_organization.is_none()
             && let Some(broken) = here.needs.iter().find(|need| {
                 need.on == name
                     && need.by != name
@@ -1767,11 +1926,43 @@ impl Registry {
         // now, before a native module's library joins them. A local path is
         // the developer's own: nothing is checked.
         let native = manifest.module.language == Language::Native && manifest.module.abi == Abi::Native;
+        // The team's module against the team's keys; an organization's
+        // against its own list, over the statement that names it — and it
+        // is that organization's, or it goes no further.
+        let mut organization = None;
+        let mut its_keys = None;
         let mut signature = match &from_website {
             Some(fetched) => {
                 let digest = digest_dir(&tempdir)?;
                 let signed = fetched.version.statement_signature();
-                Some(crate::signing::check_statement(self.keys(), &name, &version, &digest, signed.as_deref()))
+                match &fetched.version.owner {
+                    owner @ crate::website::Owner::Workspace { .. } => {
+                        let checked = self.check_organizations(
+                            owner,
+                            &name,
+                            &version,
+                            &digest,
+                            signed.as_deref(),
+                        );
+                        let (of, ring, verdict) = match checked {
+                            Ok(checked) => checked,
+                            Err(e) => {
+                                let _ = std::fs::remove_dir_all(&tempdir);
+                                return Err(e);
+                            }
+                        };
+                        organization = Some(of);
+                        its_keys = Some(ring);
+                        Some(verdict)
+                    }
+                    _ => Some(crate::signing::check_statement(
+                        self.keys(),
+                        &name,
+                        &version,
+                        &digest,
+                        signed.as_deref(),
+                    )),
+                }
             }
             None => None,
         };
@@ -1795,7 +1986,10 @@ impl Registry {
         // no toolchain. With none published the module still installs, as
         // source, and must be built.
         if native && let Some(fetched) = &from_website {
-            match self.native_from_website(&fetched.version, &manifest.module.entry, &tempdir) {
+            // Its library is its owner's too, by the same keys.
+            let keys = its_keys.as_ref().unwrap_or_else(|| self.keys());
+            match self.native_from_website(&fetched.version, &manifest.module.entry, &tempdir, keys)
+            {
                 Ok((lib, verdict)) => {
                     limen_proto::say!("[registry] {name}: downloaded prebuilt {lib}");
                     // The library is what runs: the module is the team's
@@ -1835,6 +2029,7 @@ impl Registry {
                         // Nobody else's is fetched: see `fetch_from_website`.
                         _ => LockOwner::Team,
                     }),
+                organization,
                 needs: needs_of(&manifest),
                 wanted_by,
             },
@@ -2058,6 +2253,7 @@ impl Registry {
         };
         let spec = SourceSpec::Website { name: on.clone() };
         let pin = Pin::Website {
+            owner: None,
             name: on,
             version: version.to_string(),
         };
@@ -2105,14 +2301,37 @@ impl Registry {
     /// An error is the website's: no such version, too many requests, or it
     /// cannot be asked. Nothing is left in `dest` then, and there is nowhere
     /// else to fetch it from.
-    fn fetch_from_website(&self, name: &str, version: &str, dest: &Path) -> Result<FromWebsite> {
+    fn fetch_from_website(
+        &self,
+        owner: Option<&str>,
+        name: &str,
+        version: &str,
+        dest: &Path,
+    ) -> Result<FromWebsite> {
         use crate::website::{self, Wait};
-        let found =
-            website::version(website::TEAM_SLUG, name, version, Wait::Yes).map_err(|no| {
-                anyhow::Error::from(no).context(format!("asking for {name} {version}"))
-            })?;
-        if let Some(why) = website::needs_newer_limen(name, &found.owner) {
-            bail!("{why}");
+        let found = website::version(
+            owner.unwrap_or(website::TEAM_SLUG),
+            name,
+            version,
+            Wait::Yes,
+        )
+        .map_err(|no| anyhow::Error::from(no).context(format!("asking for {name} {version}")))?;
+        match owner {
+            // The team's, asked for as the team's.
+            None => {
+                if let Some(why) = website::needs_newer_limen(name, &found.owner) {
+                    bail!("{why}");
+                }
+            }
+            // An organization's: the one it was asked of, and only where
+            // such a module may be installed at all.
+            Some(asked) => {
+                let theirs =
+                    matches!(&found.owner, website::Owner::Workspace { slug, .. } if slug == asked);
+                if !theirs || !website::organizations_installable() {
+                    bail!("{}", crate::source::no_other_publishers(asked, name));
+                }
+            }
         }
         // Before a byte of it is downloaded.
         not_for_this_limen(&found.name, &found.version, found.limen.as_deref())?;
@@ -2152,6 +2371,7 @@ impl Registry {
         version: &crate::website::Version,
         entry: &str,
         dir: &Path,
+        keys: &limen_sign::Keyring,
     ) -> Result<(String, limen_sign::Verdict)> {
         let archs = running_arch_aliases();
         let ours: Vec<&crate::website::Asset> = version
@@ -2166,7 +2386,159 @@ impl Registry {
             .ok_or_else(|| anyhow::anyhow!("the website has no library for this machine"))?;
         let staged = native_staging(dir);
         crate::website::asset(version, asset, &staged)?;
-        place_native(&staged, &asset.filename, entry, dir, asset.file_signature().as_deref(), self.keys())
+        place_native(
+            &staged,
+            &asset.filename,
+            entry,
+            dir,
+            asset.file_signature().as_deref(),
+            keys,
+        )
+    }
+
+    /// Check an organization's module — its files already digested —
+    /// against that organization's own keys: the list the website has for
+    /// the workspace that owns it, asked for now. The statement is the one
+    /// that names the organization, so a signature made for the team's
+    /// module, or for another organization's, fits nothing here.
+    ///
+    /// An error unless it is signed by a key on that list: there is no
+    /// installing an organization's module that is not that organization's.
+    fn check_organizations(
+        &self,
+        owner: &crate::website::Owner,
+        name: &str,
+        version: &str,
+        digest: &str,
+        signature: Option<&[u8]>,
+    ) -> Result<(OfOrganization, limen_sign::Keyring, limen_sign::Verdict)> {
+        use limen_sign::Verdict;
+        let crate::website::Owner::Workspace {
+            id,
+            slug,
+            name: called,
+            ..
+        } = owner
+        else {
+            bail!("{owner} is not an organization");
+        };
+        let module = format!("{slug}/{name}");
+        let refused = |why: String| crate::signing::NotTheOwners {
+            module: module.clone(),
+            version: version.to_string(),
+            why,
+        };
+        let who = self
+            .who
+            .as_ref()
+            .map(|who| who.as_ref() as &dyn crate::website::SignedIn);
+        let list = crate::website::keys(id, who, crate::website::Wait::Yes).map_err(|no| {
+            anyhow::Error::from(no).context(format!(
+                "{module} {version} was not installed: the signing keys of {owner} could not be fetched"
+            ))
+        })?;
+        let (ring, left_out) = list.ring();
+        for why in left_out {
+            limen_proto::say!("[registry] a key on the list of {owner} is not used: {why}");
+        }
+        let keys = crate::signing::ring_of(owner, self.keys(), Some(&ring)).map_err(&refused)?;
+        let line = crate::signing::statement_of(slug, name, version, digest).map_err(&refused)?;
+        let verdict = keys.verify(line.as_bytes(), signature);
+        let signed_by = match &verdict {
+            Verdict::Valid(signer) => signer.fingerprint.clone(),
+            Verdict::Unsigned => {
+                return Err(
+                    refused(format!("it has no signature, and so is not {owner}'s")).into(),
+                );
+            }
+            Verdict::UnknownSigner { key } => {
+                return Err(refused(format!(
+                    "it is signed with a key ({key}) that is not on the list of signing keys of {owner}"
+                ))
+                .into());
+            }
+            Verdict::Bad(why) => return Err(refused(why.clone()).into()),
+        };
+        let of = OfOrganization {
+            id: id.clone(),
+            slug: slug.clone(),
+            name: if called.is_empty() {
+                slug.clone()
+            } else {
+                called.clone()
+            },
+            list,
+            signed_by,
+        };
+        Ok((of, ring, verdict))
+    }
+
+    /// Whether the user has said yes to each organization whose module is
+    /// in `resolved`, and to the key it is signed with: on record, or in
+    /// what this registry was told they [agreed](Registry::agreeing) to.
+    /// The first that they have not is the error — a question, with the
+    /// keys to confirm. What comes back otherwise is what to record once
+    /// the modules are in place: each organization, with the keys newly
+    /// confirmed.
+    fn agreed_to(&self, resolved: &BTreeMap<String, Resolved>) -> Result<Vec<Agreed>> {
+        use crate::organizations::fingerprint;
+        let on_record = crate::Organizations::load(&self.home)?;
+        let mut to_record = Vec::new();
+        for (name, r) in resolved {
+            let Some(of) = &r.organization else {
+                continue;
+            };
+            if on_record.confirmed(&of.id, &of.signed_by) {
+                continue;
+            }
+            // The whole list the first time, the keys that are new after.
+            let asked: Vec<crate::signing::AskedKey> = of
+                .list
+                .keys
+                .iter()
+                .filter(|key| key.verifies())
+                .filter_map(|key| Some((key, key.fingerprint_hex()?)))
+                .filter(|(_, hex)| !on_record.confirmed(&of.id, hex))
+                .map(|(key, hex)| crate::signing::AskedKey {
+                    fingerprint: hex,
+                    user_id: key.key_user_id.clone(),
+                    state: key.state.clone(),
+                    added_at: key.added_at.clone(),
+                })
+                .collect();
+            let signer = fingerprint(&of.signed_by);
+            let yes = self.agreed.iter().find(|to| {
+                to.workspace_id == of.id && to.fingerprints.iter().any(|f| fingerprint(f) == signer)
+            });
+            let Some(yes) = yes else {
+                return Err(crate::signing::OrganizationQuestion {
+                    workspace_id: of.id.clone(),
+                    slug: of.slug.clone(),
+                    name: of.name.clone(),
+                    first: on_record.get(&of.id).is_none(),
+                    keys: asked,
+                    signed_by: signer,
+                    module: format!("{}/{name}", of.slug),
+                    version: r.version.clone(),
+                }
+                .into());
+            };
+            // Only keys that were asked about: a fingerprint that is not
+            // on the organization's list confirms nothing.
+            let said: Vec<String> = yes.fingerprints.iter().map(|f| fingerprint(f)).collect();
+            let confirmed: Vec<(String, String)> = asked
+                .into_iter()
+                .filter(|key| said.contains(&key.fingerprint))
+                .map(|key| (key.fingerprint, key.user_id))
+                .collect();
+            to_record.push(Agreed {
+                id: of.id.clone(),
+                slug: of.slug.clone(),
+                name: of.name.clone(),
+                keys: confirmed,
+            });
+        }
+        Ok(to_record)
     }
 
     fn new_temp(&self) -> Result<PathBuf> {

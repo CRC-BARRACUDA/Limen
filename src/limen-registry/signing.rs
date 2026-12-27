@@ -87,9 +87,6 @@ pub fn statement_of(
 ///
 /// `organization` is that owner's list, when it is known. An owner that is
 /// neither the team nor an organization has no keys at all.
-// Nothing installs an organization's module yet: the install that asks
-// this is the next thing built.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn ring_of<'a>(
     owner: &crate::website::Owner,
     team: &'a Keyring,
@@ -154,6 +151,122 @@ pub(crate) fn admit(modules: &[(String, String, Option<Verdict>)]) -> anyhow::Re
     } else {
         Err(UnsignedModules { modules: unsigned }.into())
     }
+}
+
+/// Why an organization's module was refused: it is not signed by its owner.
+/// With no signature, with the team's key, with another organization's, or
+/// with a signature over other files or another module's statement — it is
+/// not that organization's module, and nothing of it was installed. There
+/// is no agreeing to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotTheOwners {
+    /// The module by its full name, `org1/sysinfo`.
+    pub module: String,
+    pub version: String,
+    pub why: String,
+}
+
+impl std::fmt::Display for NotTheOwners {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {} is refused: {}. Nothing was installed",
+            self.module, self.version, self.why
+        )
+    }
+}
+
+impl std::error::Error for NotTheOwners {}
+
+/// One key the user is asked to confirm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedKey {
+    /// Forty hex digits: the thing to compare.
+    pub fingerprint: String,
+    /// The key's own user id.
+    pub user_id: String,
+    /// `active` or `retired`.
+    pub state: String,
+    /// When the organization added it to its list, as the website says.
+    pub added_at: String,
+}
+
+/// Why an install stopped short: the module is an organization's, properly
+/// signed by a key on that organization's list — and the user has not said
+/// yes to that organization, or not to that key. Nothing was installed and
+/// nothing was recorded; asked again, it is this again.
+///
+/// It is a question, and the one who asks the user answers it by installing
+/// again with an [`Agreement`] that names the fingerprints. There is no
+/// answer that is not fingerprints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizationQuestion {
+    pub workspace_id: String,
+    /// The organization's short name: the owner's half of the full name.
+    pub slug: String,
+    /// Its name, as the website gives it; the short name when it gives none.
+    pub name: String,
+    /// The user has not agreed to this organization before. Otherwise they
+    /// have, and it is a key that is new.
+    pub first: bool,
+    /// The keys to confirm: its whole list the first time, the ones not
+    /// confirmed yet afterwards.
+    pub keys: Vec<AskedKey>,
+    /// The fingerprint of the key this module is signed with: one of
+    /// `keys`.
+    pub signed_by: String,
+    /// The module by its full name, and its version.
+    pub module: String,
+    pub version: String,
+}
+
+impl std::fmt::Display for OrganizationQuestion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let keys: Vec<String> = self
+            .keys
+            .iter()
+            .map(|key| match key.user_id.is_empty() {
+                true => key.fingerprint.clone(),
+                false => format!("{} ({})", key.fingerprint, key.user_id),
+            })
+            .collect();
+        if self.first {
+            write!(
+                f,
+                "{} {} was not installed: it is published by {} ({}), not by the Limen team, and \
+                 you have not agreed to receive {}'s modules. {}'s signing keys: {}",
+                self.module,
+                self.version,
+                self.name,
+                self.slug,
+                self.name,
+                self.name,
+                keys.join(", ")
+            )
+        } else {
+            write!(
+                f,
+                "{} {} was not installed: it is signed with a key of {} ({}) that you have not \
+                 confirmed. The new keys: {}",
+                self.module,
+                self.version,
+                self.name,
+                self.slug,
+                keys.join(", ")
+            )
+        }
+    }
+}
+
+impl std::error::Error for OrganizationQuestion {}
+
+/// The user's "yes" to an [`OrganizationQuestion`]: this organization, and
+/// these keys of it, by fingerprint. Keys that are not named are not
+/// confirmed, and a module signed with one of those is asked about again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agreement {
+    pub workspace_id: String,
+    pub fingerprints: Vec<String>,
 }
 
 /// Why an install stopped short: a module that goes by this name is already

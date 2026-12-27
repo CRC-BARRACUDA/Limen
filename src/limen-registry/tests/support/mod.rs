@@ -139,6 +139,15 @@ impl Fake {
         self.routes.lock().unwrap().insert(path.to_lowercase(), turns);
     }
 
+    /// What `path` answers now: its body, as text.
+    pub fn document(&self, path: &str) -> String {
+        let routes = self.routes.lock().unwrap();
+        let reply = routes
+            .get(&path.to_lowercase())
+            .and_then(|turns| turns.first());
+        String::from_utf8_lossy(&reply.expect("a route").body).into_owned()
+    }
+
     /// What was asked for, of the paths that name `slug`.
     pub fn asked(&self, slug: &str) -> Vec<String> {
         self.asked.lock().unwrap().iter().filter(|(p, _)| p.contains(slug)).map(|(p, _)| p.clone()).collect()
@@ -242,6 +251,67 @@ impl Fake {
             &format!("/site/api/v1/modules/barracuda/{name}/versions/latest"),
             200,
             document,
+        );
+    }
+
+    /// The website publishes `version` of `<org>/<name>` as that
+    /// organization's: the tree in `dir`, with `signature` as the one over
+    /// its statement — whatever it is over, and by whomever. It is also
+    /// the latest.
+    pub fn publish_of(
+        &self,
+        org: &Org,
+        name: &str,
+        version: &str,
+        dir: &Path,
+        signature: Option<&[u8]>,
+    ) {
+        let source = archive(&format!("{name}-{version}"), dir);
+        let at = format!(
+            "/site/api/v1/modules/{}/{name}/versions/{version}",
+            org.slug
+        );
+        let signed = signature
+            .map(|s| format!(r#""{}""#, base64(s)))
+            .unwrap_or("null".into());
+        let document = format!(
+            r#"{{"name":"{name}","owner":{},"repo":"","version":"{version}",
+                "visibility":"public","commit":"0123456789abcdef",
+                "signature":{signed},"source":{{"size":{},"sha256":"{}"}},"assets":[]}}"#,
+            org.owner(),
+            source.len(),
+            sha256(&source),
+        );
+        self.put(&format!("{at}/source"), 200, source);
+        self.put(&at, 200, document.clone());
+        self.put(
+            &format!("/site/api/v1/modules/{}/{name}/versions/latest", org.slug),
+            200,
+            document,
+        );
+    }
+
+    /// The organization's list of signing keys, as the website has it now:
+    /// each key with its state (`active`, `retired`, `compromised`).
+    pub fn keys_of(&self, org: &Org, keys: &[(&limen_sign::testing::Signer, &str)]) {
+        let listed: Vec<String> = keys
+            .iter()
+            .map(|(signer, state)| {
+                serde_json::json!({
+                    "fingerprint": signer.fingerprint, "key_user_id": format!("{} release key", org.slug),
+                    "state": state, "armored": signer.armored, "added_at": "2026-12-01T10:00:00Z",
+                })
+                .to_string()
+            })
+            .collect();
+        self.put(
+            &format!("/site/api/v1/workspaces/{}/keys", org.id),
+            200,
+            format!(
+                r#"{{"workspace_id":"{}","keys":[{}]}}"#,
+                org.id,
+                listed.join(",")
+            ),
         );
     }
 
@@ -410,6 +480,55 @@ pub fn team() -> &'static limen_sign::testing::Signer {
 pub fn stranger() -> &'static limen_sign::testing::Signer {
     static KEY: OnceLock<limen_sign::testing::Signer> = OnceLock::new();
     KEY.get_or_init(|| limen_sign::testing::Signer::new("a stranger"))
+}
+
+/// An organization, as the website knows it.
+pub struct Org {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+}
+
+impl Org {
+    pub fn new(slug: &str, name: &str) -> Org {
+        Org {
+            id: format!("id-of-{slug}"),
+            slug: slug.into(),
+            name: name.into(),
+        }
+    }
+
+    /// As the website names it as an owner.
+    pub fn owner(&self) -> String {
+        serde_json::json!({"kind": "workspace", "id": self.id, "slug": self.slug, "name": self.name})
+            .to_string()
+    }
+}
+
+/// `signer`'s signature over the statement of the module in `dir` as
+/// `slug`'s: the line that names the organization.
+pub fn signed_as(signer: &limen_sign::testing::Signer, slug: &str, dir: &Path) -> Vec<u8> {
+    let manifest = limen_proto::Manifest::from_dir(dir).unwrap();
+    let statement = limen_registry::statement_of(
+        slug,
+        &manifest.module.name,
+        &manifest.module.version,
+        &limen_registry::digest_dir(dir).unwrap(),
+    )
+    .unwrap();
+    signer.sign(statement.as_bytes())
+}
+
+/// `signer`'s signature over the statement of the module in `dir` in the
+/// team's form: the line that names no owner.
+pub fn signed_as_the_team(signer: &limen_sign::testing::Signer, dir: &Path) -> Vec<u8> {
+    let manifest = limen_proto::Manifest::from_dir(dir).unwrap();
+    let statement = limen_registry::statement(
+        &manifest.module.name,
+        &manifest.module.version,
+        &limen_registry::digest_dir(dir).unwrap(),
+    );
+    signer.sign(statement.as_bytes())
 }
 
 /// The team's signature over the statement of the module in `dir`, as it
