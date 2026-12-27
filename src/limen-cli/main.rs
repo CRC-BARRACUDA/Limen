@@ -81,6 +81,12 @@ enum Command {
         /// from the website. Kept so that a script that passes it is told.
         #[arg(long, hide = true)]
         allow_unsigned: bool,
+        /// For an organization's module, where there is no terminal to be
+        /// asked in: the fingerprint of the organization's signing key, as
+        /// its administrator gave it to you. The module is installed only
+        /// if it is signed with that key. May be given more than once.
+        #[arg(long = "trust-key", value_name = "FINGERPRINT")]
+        trust_key: Vec<String>,
     },
     /// List installed modules from the lockfile.
     List,
@@ -257,11 +263,29 @@ fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&out)?);
             engine.shutdown();
         }
-        Command::Add { reference, allow_unsigned } => {
+        Command::Add {
+            reference,
+            allow_unsigned,
+            trust_key,
+        } => {
             no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
             let reg = Registry::new(paths::home());
-            let report = reg.add(reference).map_err(explain_unsigned).context("installing module")?;
+            let report = match reg.add(reference) {
+                // An organization's module, and the user has not said yes
+                // to that organization or to that key: asked here, and
+                // installed again with the answer.
+                Err(e) => match e.downcast_ref::<limen_registry::OrganizationQuestion>() {
+                    Some(question) => {
+                        let agreed = agree_to(question, reference, trust_key)?;
+                        Registry::new(paths::home()).agreeing(agreed).add(reference)
+                    }
+                    None => Err(e),
+                },
+                done => done,
+            }
+            .map_err(explain_unsigned)
+            .context("installing module")?;
             println!(
                 "installed {} module(s) into {}",
                 report.installed.len(),
@@ -851,6 +875,125 @@ fn no_allow_unsigned(given: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// A fingerprint in groups of four: made to be compared by eye.
+fn grouped(fingerprint: &str) -> String {
+    let digits: Vec<char> = fingerprint.chars().filter(|c| !c.is_whitespace()).collect();
+    let fours: Vec<String> = digits.chunks(4).map(|four| four.iter().collect()).collect();
+    fours.join(" ")
+}
+
+/// A fingerprint as it is compared: hex digits only, upper case — however
+/// it was typed or pasted.
+fn bare(fingerprint: &str) -> String {
+    let digits = fingerprint.chars().filter(char::is_ascii_hexdigit);
+    digits.collect::<String>().to_uppercase()
+}
+
+/// The user's answer to the question about an organization, or the
+/// refusal that says how to give one.
+///
+/// With `--trust-key`: the fingerprints named are the answer, and it is a
+/// yes only if the key the module is signed with is among them. Without:
+/// asked in the terminal, where "yes" has to be typed and anything else is
+/// no. With neither a flag nor a terminal there is nobody to ask, and
+/// nothing is installed. There is no saying yes to whatever the key is.
+fn agree_to(
+    question: &limen_registry::OrganizationQuestion,
+    reference: &str,
+    trust_key: &[String],
+) -> Result<limen_registry::Agreement> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let agreed = |fingerprints: Vec<String>| limen_registry::Agreement {
+        workspace_id: question.workspace_id.clone(),
+        fingerprints,
+    };
+    // What is asked about: on the error stream, so that it is seen where
+    // the output is piped away.
+    let (name, module) = (&question.name, &question.module);
+    if question.first {
+        eprintln!(
+            "{module} is published by {name} ({}), not by the Limen team.",
+            question.slug
+        );
+        eprintln!("{name}'s signing keys:");
+    } else {
+        eprintln!(
+            "{module} {} is signed with a key of {name} ({}) that you have not confirmed.",
+            question.version, question.slug
+        );
+        eprintln!("The new keys of {name}:");
+    }
+    for key in &question.keys {
+        let mut about = vec![key.user_id.clone()];
+        if key.state == "retired" {
+            about.push("retired".into());
+        }
+        if key.fingerprint == question.signed_by {
+            about.push("this module is signed with it".into());
+        }
+        about.retain(|word| !word.is_empty());
+        eprintln!("  {}  {}", grouped(&key.fingerprint), about.join(", "));
+    }
+    eprintln!(
+        "Compare the fingerprints with the ones {name}'s administrator gave you. \
+         If one differs, the answer is no."
+    );
+
+    if !trust_key.is_empty() {
+        let named: Vec<String> = trust_key.iter().map(|key| bare(key)).collect();
+        if let Some(odd) = trust_key
+            .iter()
+            .zip(&named)
+            .find(|(_, key)| key.len() != 40)
+        {
+            bail!(
+                "--trust-key {} is not a fingerprint: forty hex digits, the whole of it. \
+                 Nothing was installed",
+                odd.0
+            );
+        }
+        if !named.contains(&question.signed_by) {
+            bail!(
+                "{module} was not installed: it is signed with the key {}, and --trust-key \
+                 names another",
+                grouped(&question.signed_by)
+            );
+        }
+        return Ok(agreed(named));
+    }
+    let ask = if question.first {
+        format!("Do you agree to receive {name}'s modules and their updates?")
+    } else {
+        format!("Do you confirm these keys as {name}'s?")
+    };
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        bail!(
+            "{module} was not installed: there is no terminal to ask you in. Run this in a \
+             terminal, or name the key you checked: limen-cli add {reference} --trust-key {}",
+            question.signed_by
+        );
+    }
+    // The name is the website's word: printed as text, as all else is.
+    let ask = limen_proto::printable(&ask);
+    eprint!("{ask} Type yes to agree; anything else is no: ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .context("reading the answer")?;
+    if !answer.trim().eq_ignore_ascii_case("yes") {
+        bail!("{module} was not installed: you did not agree. Nothing was kept");
+    }
+    Ok(agreed(
+        question
+            .keys
+            .iter()
+            .map(|key| key.fingerprint.clone())
+            .collect(),
+    ))
 }
 
 /// An install refused as not signed by the team: say which modules, and
