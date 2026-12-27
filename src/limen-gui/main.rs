@@ -225,7 +225,12 @@ fn alert(_title: &str, _body: &str) {}
 fn resolve_search_dirs() -> Vec<PathBuf> {
     // Make sure the portable modules dir exists so there's a place to drop modules.
     limen_core::paths::ensure_dirs();
-    let mut dirs = Config::load().map(|c| c.search_dirs()).unwrap_or_default();
+    // In the order that decides which of two copies of a module runs: the
+    // user's own, the settings' directories, what Limen installed — and
+    // `./modules` last, which nobody named.
+    let config = Config::load().unwrap_or_default();
+    limen_registry::set_other_copies(Vec::new(), config.module_dirs.clone());
+    let mut dirs = config.search_dirs();
     let local = PathBuf::from("modules");
     if local.is_dir() && !dirs.contains(&local) {
         dirs.push(local);

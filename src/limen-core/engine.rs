@@ -9,18 +9,30 @@ use serde_json::Value;
 pub struct Engine {
     host: Host,
     started: bool,
+    /// Which copy runs in place of which, among what Limen keeps itself:
+    /// `local/x runs in place of barracuda/x`.
+    own_notes: Vec<String>,
 }
 
 impl Engine {
     /// Discover and load every module found under `search_dirs`. Each entry may
     /// be a modules root (with module subdirectories) or a single module dir.
     /// Does not launch anything — call [`Engine::start`].
+    ///
+    /// Of two copies of one module the one found first runs: `search_dirs`
+    /// are read in the order given ([`crate::Config::search_dirs`]), never
+    /// by the alphabet. [`Engine::in_place`] says which runs in place of
+    /// which.
     pub fn load(search_dirs: &[PathBuf]) -> Result<Self> {
-        let module_dirs = collect_module_dirs(search_dirs)?;
+        let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home())?;
         // Zero modules is fine — a fresh or portable install may have none yet.
         // The app starts empty rather than failing.
         let host = Host::load(&module_dirs)?;
-        Ok(Self { host, started: false })
+        Ok(Self {
+            host,
+            started: false,
+            own_notes,
+        })
     }
 
     /// Install a log sink for host + module logs (call before [`Engine::start`]).
@@ -41,8 +53,38 @@ impl Engine {
     /// leaving the running ones as they are — but for those named in `restart`,
     /// which are started again from disk. See [`Host::refresh`].
     pub fn refresh(&mut self, search_dirs: &[PathBuf], restart: &[String]) -> Result<()> {
-        let module_dirs = collect_module_dirs(search_dirs)?;
+        let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home())?;
+        self.own_notes = own_notes;
         self.host.refresh(&module_dirs, restart).context("starting modules")
+    }
+
+    /// Which copy of a module runs in place of which, a line each: nothing
+    /// when every module is here once.
+    pub fn in_place(&self) -> Vec<String> {
+        let home = crate::paths::home();
+        let mut lines = self.own_notes.clone();
+        for copy in self.host.in_place() {
+            lines.push(format!(
+                "{}: {} ({}) runs in place of {} ({})",
+                copy.name,
+                shown(&copy.runs, &home),
+                copy.runs_version,
+                shown(&copy.hidden, &home),
+                copy.hidden_version
+            ));
+        }
+        lines
+    }
+
+    /// Whether the module in `dir` is not run because another copy of it is:
+    /// where that copy is, then.
+    pub fn runs_in_place_of(&self, name: &str, dir: &std::path::Path) -> Option<String> {
+        let runs = self.modules().iter().find(|m| m.name == name)?;
+        let same = match (runs.cwd.canonicalize(), dir.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => runs.cwd == dir,
+        };
+        (!same).then(|| shown(&runs.cwd, &crate::paths::home()))
     }
 
     /// Every capability a running module provides.
@@ -111,39 +153,79 @@ pub fn collect_module_dirs_in(
     search_dirs: &[PathBuf],
     home: &std::path::Path,
 ) -> Result<Vec<PathBuf>> {
+    collect_in(search_dirs, home).map(|(dirs, _)| dirs)
+}
+
+/// [`collect_module_dirs_in`], with what there is to say of two copies of
+/// one module among those Limen keeps itself.
+fn collect_in(
+    search_dirs: &[PathBuf],
+    home: &std::path::Path,
+) -> Result<(Vec<PathBuf>, Vec<String>)> {
     let installed = home.join("modules");
     let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
     {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     };
-    let mut found = Vec::new();
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut notes = Vec::new();
+    // In the order the roots are given, which is what decides between two
+    // copies of one module; within a root, by name.
+    let add = |dirs: Vec<PathBuf>, found: &mut Vec<PathBuf>| {
+        for dir in dirs {
+            if !found.iter().any(|there| same(there, &dir)) {
+                found.push(dir);
+            }
+        }
+    };
     for root in search_dirs {
         if !root.exists() {
             continue;
         }
         if root.join("limen.toml").is_file() {
-            found.push(root.clone());
+            add(vec![root.clone()], &mut found);
             continue;
         }
         if same(root, &installed) {
             let own = limen_registry::loadable(home);
-            for note in &own.notes {
-                limen_proto::say!("[engine] {note}");
-            }
-            found.extend(own.dirs);
+            notes.extend(own.notes);
+            add(own.dirs, &mut found);
             continue;
         }
         let entries =
             std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
+        let mut here = Vec::new();
         for entry in entries {
             let path = entry?.path();
             if path.join("limen.toml").is_file() {
-                found.push(path);
+                here.push(path);
             }
         }
+        here.sort();
+        add(here, &mut found);
     }
-    found.sort();
-    found.dedup();
-    Ok(found)
+    Ok((found, notes))
+}
+
+/// A module's directory as it is said to the user: `local/x` or
+/// `barracuda/x` for one Limen keeps itself, the path for any other.
+fn shown(dir: &std::path::Path, home: &std::path::Path) -> String {
+    let modules = home.join("modules");
+    let inside = match dir.strip_prefix(&modules) {
+        Ok(rest) => Some(rest.to_path_buf()),
+        Err(_) => match (dir.canonicalize(), modules.canonicalize()) {
+            (Ok(dir), Ok(modules)) => dir.strip_prefix(modules).ok().map(PathBuf::from),
+            _ => None,
+        },
+    };
+    match inside {
+        Some(rest) => rest
+            .components()
+            .take(2)
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+        None => dir.display().to_string(),
+    }
 }

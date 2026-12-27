@@ -241,6 +241,10 @@ struct Here {
     /// hand — by the name in their manifest: the version, and the
     /// directory's name. They run, and before any other of the name.
     by_hand: BTreeMap<String, (String, String)>,
+    /// The copies in the directories given with `--modules-dir`, and in
+    /// those of the settings: by name, the version and where it is.
+    given: BTreeMap<String, (String, String)>,
+    settings: BTreeMap<String, (String, String)>,
 }
 
 /// Whose the module that runs under a name is.
@@ -263,6 +267,53 @@ struct Runs {
     full_name: String,
     /// Where it came from, to be shown.
     origin: String,
+    /// In a directory that is not Limen's own — `--modules-dir`, the
+    /// settings' `module_dirs` — which no command of Limen's removes.
+    outside: bool,
+}
+
+/// Directories outside Limen's folder whose modules run in place of ones
+/// Limen has: those given with `--modules-dir`, which come before every
+/// other copy, and the settings' `module_dirs`, which come before what
+/// Limen installed and after the user's own in `local/`.
+static OTHER_COPIES: std::sync::RwLock<(Vec<PathBuf>, Vec<PathBuf>)> =
+    std::sync::RwLock::new((Vec::new(), Vec::new()));
+
+/// Say which directories outside Limen's folder are searched for modules
+/// before what Limen installed: `given` with `--modules-dir`, `settings`
+/// from `module_dirs`. A dependency is checked against the copy that runs,
+/// and a copy in one of these runs in place of an installed module.
+pub fn set_other_copies(given: Vec<PathBuf>, settings: Vec<PathBuf>) {
+    if let Ok(mut held) = OTHER_COPIES.write() {
+        *held = (given, settings);
+    }
+}
+
+/// The modules in `roots`, by name: the first of a name, with its version
+/// and where it is. A root is a module, or a directory of them.
+fn copies_in(roots: &[PathBuf]) -> BTreeMap<String, (String, String)> {
+    let mut found = BTreeMap::new();
+    for root in roots {
+        let mut dirs = if root.join("limen.toml").is_file() {
+            vec![root.clone()]
+        } else {
+            std::fs::read_dir(root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .collect()
+        };
+        dirs.sort();
+        for dir in dirs {
+            if let Ok(manifest) = Manifest::from_dir(&dir) {
+                found
+                    .entry(manifest.module.name)
+                    .or_insert((manifest.module.version, dir.display().to_string()));
+            }
+        }
+    }
+    found
 }
 
 impl Here {
@@ -270,6 +321,25 @@ impl Here {
     /// first, on record or not, as the loader takes them.
     fn running(&self, name: &str) -> Option<Runs> {
         let recorded = self.lock.entry(name).filter(|e| e.active.is_some());
+        let outside = |(version, dir): &(String, String)| Runs {
+            version: version.clone(),
+            whose: Whose::Own,
+            full_name: dir.clone(),
+            origin: dir.clone(),
+            outside: true,
+        };
+        // In the order the loader goes by: a directory named on the
+        // command line, the user's own in `local/`, a directory of the
+        // settings, what Limen installed.
+        if let Some(copy) = self.given.get(name) {
+            return Some(outside(copy));
+        }
+        if let Some(copy) = self.settings.get(name)
+            && !self.by_hand.contains_key(name)
+            && recorded.is_none_or(|e| e.source != PATH)
+        {
+            return Some(outside(copy));
+        }
         if let Some((version, dir)) = self.by_hand.get(name)
             && recorded.is_none_or(|e| e.source != PATH)
         {
@@ -278,6 +348,7 @@ impl Here {
                 whose: Whose::Own,
                 full_name: format!("{LOCAL_DIR}/{dir}"),
                 origin: format!("{LOCAL_DIR}/{dir}, put there by hand"),
+                outside: false,
             });
         }
         let entry = recorded?;
@@ -292,6 +363,7 @@ impl Here {
             whose,
             full_name: entry.full_name(),
             origin: entry.origin(),
+            outside: false,
         })
     }
 }
@@ -1242,10 +1314,16 @@ impl Registry {
                 (manifest.module.version.clone(), dir_name),
             );
         }
+        let (given, settings) = OTHER_COPIES
+            .read()
+            .map(|held| (copies_in(&held.0), copies_in(&held.1)))
+            .unwrap_or_default();
         Ok(Here {
             lock,
             needs,
             by_hand,
+            given,
+            settings,
         })
     }
 
@@ -1788,6 +1866,15 @@ impl Registry {
             }
             // The user's own copy is what would go on running, whatever
             // was installed beside it.
+            if runs.outside {
+                bail!(
+                    "{}, and the copy in {} ({}) runs in place of it. Take that directory out \
+                     of the ones Limen searches, or bring the copy to a version that will do",
+                    need.said(),
+                    runs.full_name,
+                    runs.version
+                );
+            }
             if runs.whose == Whose::Own {
                 bail!(
                     "{}, and your own copy {} ({}) runs in place of it. Remove that copy \

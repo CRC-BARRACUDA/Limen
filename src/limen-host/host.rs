@@ -35,13 +35,31 @@ pub struct Host {
     /// Modules that failed to start (spawn / load / initialize): name -> error.
     /// A failure here is isolated — other modules still start.
     failed: HashMap<String, String>,
+    /// The copies of a module that are not run, because another of the same
+    /// name came before them in the directories given.
+    in_place: Vec<InPlace>,
+}
+
+/// Two copies of one module: the one that runs, and one that does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InPlace {
+    pub name: String,
+    /// Where the copy that runs is, and its version.
+    pub runs: PathBuf,
+    pub runs_version: String,
+    /// Where the copy it runs in place of is, and its version.
+    pub hidden: PathBuf,
+    pub hidden_version: String,
 }
 
 impl Host {
     /// Load module manifests from the given directories and resolve their
     /// startup order. Does not spawn anything yet — call [`Host::start`].
+    ///
+    /// Of two copies of one module the one whose directory comes first in
+    /// `dirs` runs: the order is the caller's, and is what decides.
     pub fn load(dirs: &[PathBuf]) -> Result<Self> {
-        let (specs, unreadable) = discover(dirs);
+        let (specs, unreadable, in_place) = discover(dirs);
         let (order, mut failed) = resolve_order(&specs);
         failed.extend(unreadable);
         Ok(Self {
@@ -51,7 +69,14 @@ impl Host {
             logger: stderr_logger(),
             missing_runtimes: Vec::new(),
             failed,
+            in_place,
         })
+    }
+
+    /// The copies that are not run because another of the name is: which
+    /// runs in place of which.
+    pub fn in_place(&self) -> &[InPlace] {
+        &self.in_place
     }
 
     /// Install a log sink for host + module log lines (defaults to stderr).
@@ -166,7 +191,8 @@ impl Host {
     /// A module that is running keeps its capabilities: one found now that
     /// claims the same capability is the one that is refused.
     pub fn refresh(&mut self, dirs: &[PathBuf], restart: &[String]) -> Result<()> {
-        let (found, unreadable) = discover(dirs);
+        let (found, unreadable, in_place) = discover(dirs);
+        self.in_place = in_place;
 
         // What is running, first and in its order; then what is not.
         let mut specs: Vec<ModuleSpec> = Vec::new();
@@ -228,8 +254,12 @@ impl Host {
 
 /// Read the manifests in `dirs` into specs: the ones that run on this machine,
 /// each once. What could not be read is returned beside them, by folder name.
-fn discover(dirs: &[PathBuf]) -> (Vec<ModuleSpec>, HashMap<String, String>) {
-    let mut specs = Vec::with_capacity(dirs.len());
+///
+/// Of two with one name the first in `dirs` is the module; the other is
+/// returned as the copy it runs in place of.
+fn discover(dirs: &[PathBuf]) -> (Vec<ModuleSpec>, HashMap<String, String>, Vec<InPlace>) {
+    let mut in_place: Vec<InPlace> = Vec::new();
+    let mut specs: Vec<ModuleSpec> = Vec::with_capacity(dirs.len());
     let mut seen_names = std::collections::HashSet::new();
     let mut unreadable: HashMap<String, String> = HashMap::new();
     for dir in dirs {
@@ -260,9 +290,19 @@ fn discover(dirs: &[PathBuf]) -> (Vec<ModuleSpec>, HashMap<String, String>) {
         // it isn't mistaken for a duplicate-capability conflict.
         if seen_names.insert(spec.name.clone()) {
             specs.push(spec);
+        } else if let Some(runs) = specs.iter().find(|s| s.name == spec.name)
+            && runs.cwd != spec.cwd
+        {
+            in_place.push(InPlace {
+                name: spec.name.clone(),
+                runs: runs.cwd.clone(),
+                runs_version: runs.version.clone(),
+                hidden: spec.cwd.clone(),
+                hidden_version: spec.version.clone(),
+            });
         }
     }
-    (specs, unreadable)
+    (specs, unreadable, in_place)
 }
 
 impl Host {

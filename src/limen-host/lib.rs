@@ -34,7 +34,7 @@ pub mod runtimes;
 
 pub use broker::Broker;
 pub use connection::ModuleConnection;
-pub use host::Host;
+pub use host::{Host, InPlace};
 pub use gpg::{set_file_signer, FileSigner, SignedFile, SignerIdentity};
 pub use secrets::{set_secret_store, SecretError, SecretStore};
 pub use spec::{native_library, optional_met, Launch, ModuleSpec};

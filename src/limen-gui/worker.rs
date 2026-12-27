@@ -333,6 +333,7 @@ impl Drop for Worker {
 
 fn start_engine(dirs: &[PathBuf], evt_tx: &Sender<Event>) -> Result<Engine, String> {
     let mut engine = Engine::load(dirs).map_err(|e| format!("{e:#}"))?;
+    which_copies_run(&engine, evt_tx);
     // Route all host + module logs into the debug console.
     let log_tx = evt_tx.clone();
     engine.set_logger(Arc::new(move |line: &str| {
@@ -632,6 +633,18 @@ fn which_runs(evt_tx: &Sender<Event>) {
     }
 }
 
+/// And the copies outside Limen's own folder — a directory of the
+/// settings, `./modules` — once the modules are read: which runs in place
+/// of which.
+fn which_copies_run(engine: &Engine, evt_tx: &Sender<Event>) {
+    let own = limen_registry::loadable(&paths::home()).notes;
+    for note in engine.in_place() {
+        if !own.contains(&note) {
+            let _ = evt_tx.send(Event::Log(format!("[modules] {note}")));
+        }
+    }
+}
+
 /// Restart the engine after the installed set changed.
 fn reload(engine: &mut Engine, dirs: &[PathBuf], evt_tx: &Sender<Event>) -> bool {
     engine.shutdown();
@@ -647,6 +660,7 @@ fn reload(engine: &mut Engine, dirs: &[PathBuf], evt_tx: &Sender<Event>) -> bool
             return false;
         }
     };
+    which_copies_run(&e, evt_tx);
     let log_tx = evt_tx.clone();
     e.set_logger(Arc::new(move |line: &str| {
         let _ = log_tx.send(Event::Log(line.to_string()));

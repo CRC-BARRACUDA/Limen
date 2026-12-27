@@ -260,11 +260,15 @@ impl Config {
         Some(url.trim_end_matches('/').to_string())
     }
 
-    /// The directories to search for modules: the default modules dir first,
-    /// then any configured extras.
+    /// The directories to search for modules, in the order that decides
+    /// which of two copies of one module runs: the user's own in
+    /// `modules/local/`, then the settings' `module_dirs` in their order,
+    /// then what Limen installed. (`--modules-dir` comes before all of
+    /// these and `./modules` after: both are the caller's to add.)
     pub fn search_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs = vec![paths::modules_dir()];
+        let mut dirs = vec![paths::modules_dir().join("local")];
         dirs.extend(self.module_dirs.iter().cloned());
+        dirs.push(paths::modules_dir());
         dirs
     }
 }

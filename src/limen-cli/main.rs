@@ -197,12 +197,12 @@ fn run() -> Result<()> {
             std::process::exit(code);
         }
         Command::Modules => {
-            let engine = Engine::load(&dirs)?;
+            let engine = load(&dirs)?;
             print_modules(&engine);
             print_not_loaded(&engine);
         }
         Command::Describe { capability } => {
-            let mut engine = Engine::load(&dirs)?;
+            let mut engine = load(&dirs)?;
             // Describing starts every module, as running does: none that
             // was not approved.
             consent_gate(&engine, cli.allow_untrusted)?;
@@ -231,7 +231,7 @@ fn run() -> Result<()> {
             if !targets.is_empty() {
                 map.insert("targets".into(), json!(targets));
             }
-            let mut engine = Engine::load(&dirs)?;
+            let mut engine = load(&dirs)?;
             consent_gate(&engine, cli.allow_untrusted)?;
             engine.start()?;
             let out = engine
@@ -308,6 +308,8 @@ fn run() -> Result<()> {
             if locked.is_empty() && by_hand.is_empty() {
                 println!("no modules installed");
             } else {
+                // What runs, to mark what does not: read, not started.
+                let engine = Engine::load(&dirs).ok();
                 // MARK: whose it is — "official" is the team's signature on
                 // the team's module, with its files unchanged since.
                 set_the_website();
@@ -328,7 +330,15 @@ fn run() -> Result<()> {
                         } else {
                             reg.standing(e).word()
                         },
-                        e.origin()
+                        // Installed, and another copy is what runs.
+                        match reg
+                            .dir_of(e)
+                            .and_then(|dir| { engine.as_ref()?.runs_in_place_of(&e.name, &dir) })
+                        {
+                            Some(by) =>
+                                format!("{}  [not run: {by} runs in place of it]", e.origin()),
+                            None => e.origin(),
+                        }
                     );
                 }
                 for (dir, name, version) in &by_hand {
@@ -360,8 +370,12 @@ fn run() -> Result<()> {
                     );
                 }
                 // Of two with one name, which runs.
-                for note in limen_registry::loadable(&paths::home()).notes {
-                    println!("{note}");
+                match &engine {
+                    Some(engine) => engine.in_place().iter().for_each(|note| println!("{note}")),
+                    None => limen_registry::loadable(&paths::home())
+                        .notes
+                        .iter()
+                        .for_each(|note| println!("{note}")),
                 }
             }
         }
@@ -437,7 +451,7 @@ fn run() -> Result<()> {
             }
         }
         Command::Permissions => {
-            let engine = Engine::load(&dirs)?;
+            let engine = load(&dirs)?;
             let trust = TrustStore::load(&paths::home())?;
             println!("{:<14} {:<10} PERMISSIONS", "MODULE", "STATUS");
             for spec in engine.modules() {
@@ -462,7 +476,7 @@ fn run() -> Result<()> {
             print_not_loaded(&engine);
         }
         Command::Trust { name } => {
-            let engine = Engine::load(&dirs)?;
+            let engine = load(&dirs)?;
             // By its name, or by its full name as `list` prints it.
             let (owner, name) = match name.split_once('/') {
                 Some((owner, plain)) => (Some(owner), plain),
@@ -541,7 +555,7 @@ fn run() -> Result<()> {
             }
         }
         Command::Demo => {
-            let engine = Engine::load(&dirs)?;
+            let engine = load(&dirs)?;
             consent_gate(&engine, cli.allow_untrusted)?;
             drop(engine);
             run_demo(&dirs)?;
@@ -595,11 +609,27 @@ fn short_digest(digest: &str) -> String {
 
 /// Search paths: `--modules-dir` if given, else the configured paths; plus a
 /// local `./modules` for in-repo development.
+///
+/// The order is which of two copies of one module runs: the directories of
+/// `--modules-dir` as given; or the user's own in `modules/local/`, the
+/// settings' `module_dirs`, what Limen installed. `./modules` is last in
+/// both: nobody named it, and it replaces nothing.
 fn resolve_search_dirs(cli: &Cli) -> Result<Vec<PathBuf>> {
     paths::ensure_dirs();
     let mut dirs = if cli.modules_dir.is_empty() {
-        Config::load()?.search_dirs()
+        let config = Config::load()?;
+        limen_registry::set_other_copies(Vec::new(), config.module_dirs.clone());
+        config.search_dirs()
     } else {
+        // A directory that was named and is not there is a mistake to be
+        // told of, not a place with no modules in it.
+        if let Some(missing) = cli.modules_dir.iter().find(|dir| !dir.is_dir()) {
+            bail!(
+                "--modules-dir {}: there is no such directory; nothing was done",
+                missing.display()
+            );
+        }
+        limen_registry::set_other_copies(cli.modules_dir.clone(), Vec::new());
         cli.modules_dir.clone()
     };
     let local = PathBuf::from("modules");
@@ -607,6 +637,16 @@ fn resolve_search_dirs(cli: &Cli) -> Result<Vec<PathBuf>> {
         dirs.push(local);
     }
     Ok(dirs)
+}
+
+/// The modules in `dirs`, with a line for each copy that is not run because
+/// another of its name is: which runs in place of which.
+fn load(dirs: &[PathBuf]) -> Result<Engine> {
+    let engine = Engine::load(dirs)?;
+    for line in engine.in_place() {
+        eprintln!("limen: {line}");
+    }
+    Ok(engine)
 }
 
 fn print_modules(engine: &Engine) {

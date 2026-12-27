@@ -2399,3 +2399,59 @@ fn add_of_nothing_says_that_nothing_was_named() {
     }
     assert_eq!(web.requests("").len(), asked, "nobody was asked");
 }
+
+/// A dependency is checked against the copy that runs: one in a directory
+/// that is searched before what Limen installed — the settings'
+/// `module_dirs`, `--modules-dir` — is that copy, as one in `local/` is.
+#[test]
+fn a_dependency_is_checked_against_a_copy_in_a_searched_directory() {
+    let (_held, web) = site();
+    let needs = |name: &str, requirement: &str| {
+        let dir = module(name, "1.0.0");
+        let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+        std::fs::write(
+            dir.join("limen.toml"),
+            format!("{manifest}\n[dependencies]\nsrch-helper = \"{requirement}\"\n"),
+        )
+        .unwrap();
+        dir
+    };
+    let extra = tmp("searched");
+    copy(&module("srch-helper", "0.1.0"), &extra.join("helper-dir"));
+    let reg = registry();
+    web.catalogue(&[("srch-user", "", "1.0.0"), ("srch-strict", "", "1.0.0")]);
+    web.release("srch-user", "", "1.0.0", &needs("srch-user", "*"));
+    web.release("srch-strict", "", "1.0.0", &needs("srch-strict", ">=0.2"));
+
+    for (given, settings) in [(vec![], vec![extra.clone()]), (vec![extra.clone()], vec![])] {
+        limen_registry::set_other_copies(given, settings);
+        // Any version will do: the copy that is there is it, and nothing
+        // is asked for.
+        let report = reg.add("srch-user");
+        // A newer one is needed: the copy would go on running.
+        let err = reg.add("srch-strict");
+        limen_registry::set_other_copies(Vec::new(), Vec::new());
+        let names: Vec<_> = report
+            .unwrap()
+            .installed
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        assert!(names.is_empty() || names == ["srch-user"], "{names:?}");
+        let err = format!("{:#}", err.unwrap_err());
+        assert!(
+            err.contains("srch-strict 1.0.0 needs srch-helper >=0.2")
+                && err.contains(&format!(
+                    "the copy in {} (0.1.0) runs in place of it",
+                    extra.join("helper-dir").display()
+                )),
+            "{err}"
+        );
+    }
+    assert!(
+        web.asked(&format!("{P}/modules/barracuda/srch-helper"))
+            .is_empty(),
+        "what is here was not asked for"
+    );
+    assert!(reg.list().unwrap().iter().all(|m| m.name != "srch-strict"));
+}
