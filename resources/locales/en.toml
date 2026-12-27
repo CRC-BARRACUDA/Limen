@@ -205,6 +205,28 @@ unsigned_none = "no signature"
 unsigned_unknown = "signed by an unknown key ({key})"
 unsigned_hint = "Limen installs from the website only what the Limen team signed. A module of your own is not installed from there: put it into modules/local/, or add it from its folder with `limen-cli add ./dir`."
 
+# The question before an organization's module is installed. It is not the
+# routine "install?": the fingerprints are what the user is asked to look at,
+# and "no" is the answer unless they pick the other.
+[organization]
+first_title = "A module from {name}"
+first_lead = "{module} is published by {name}, not by the Limen team."
+first_keys = "{name}'s signing keys:"
+first_ask = "Do you agree to receive {name}'s modules and their updates?"
+first_yes = "I agree"
+new_title = "A new signing key of {name}"
+new_lead = "{module} {version} is signed with a key of {name} that you have not confirmed."
+new_keys = "The new keys of {name}:"
+new_ask = "Do you confirm these keys as {name}'s?"
+new_yes = "I confirm"
+no = "No"
+compare = "Compare the fingerprints with the ones {name}'s administrator gave you. If one differs, answer no."
+added = "added {date}"
+retired = "retired"
+signed_this = "this module is signed with it"
+refused_title = "Not installed: not signed by {slug}"
+refused_hint = "Limen installs a module of {slug} only when it is signed with a key from {slug}'s own list. There is no installing it all the same."
+
 # A button that needs a module the user does not have: the window that offers
 # it. Shown by the host, about a module's function, so it names no function —
 # the user has just pressed the button and knows which.

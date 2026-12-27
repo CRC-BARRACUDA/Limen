@@ -538,6 +538,16 @@ impl Registry {
         self
     }
 
+    /// Install a module by what it is called on the website: a name alone
+    /// is the team's, `owner/name` is that owner's. Never a directory —
+    /// for the window, where what is asked for is a name on a card.
+    pub fn add_named(&self, name: &str) -> Result<InstallReport> {
+        match crate::source::full_name(name) {
+            Some(_) => self.add(name),
+            None => self.add_by_name(name, None),
+        }
+    }
+
     /// Check against these keys instead of the team's.
     #[doc(hidden)]
     pub fn with_keys(mut self, keys: std::sync::Arc<limen_sign::Keyring>) -> Self {

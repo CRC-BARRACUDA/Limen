@@ -33,6 +33,7 @@ mod vault;
 mod brand;
 mod dialogs;
 mod optional;
+mod organization;
 // Nothing to re-export: it holds the `eframe::App` impl and no names of its
 // own.
 mod frame;
@@ -44,6 +45,7 @@ mod tabs;
 pub use brand::*;
 pub(crate) use dialogs::*;
 pub use optional::*;
+pub use organization::*;
 pub(crate) use pages::*;
 pub use search::*;
 pub use tabs::*;
@@ -66,6 +68,14 @@ pub struct LimenApp {
     /// name → what Limen says of the module (official, modified, third-party,
     /// local) and where it was installed from.
     pub(crate) standing: HashMap<String, (limen_registry::Standing, String)>,
+    /// An install that stopped at the question about an organization: what
+    /// was asked for, the question, and its words. Kept while the window
+    /// closes; `organization_open` is whether it is up.
+    pub(crate) organization: Option<(String, limen_registry::OrganizationQuestion, Asking)>,
+    pub(crate) organization_open: bool,
+    /// A module refused as not its organization's: the title and the text.
+    pub(crate) not_owners: Option<(String, String)>,
+    pub(crate) not_owners_open: bool,
     /// A refused install to show: (name, installed from, asked for from).
     pub(crate) name_taken: Option<String>,
     pub(crate) name_taken_title: String,
@@ -385,6 +395,10 @@ impl LimenApp {
             git_installed: HashSet::new(),
             git_meta: HashMap::new(),
             standing: HashMap::new(),
+            organization: None,
+            organization_open: false,
+            not_owners: None,
+            not_owners_open: false,
             name_taken: None,
             name_taken_title: String::new(),
             name_taken_text: None,
@@ -1076,6 +1090,51 @@ impl LimenApp {
         }
     }
 
+    /// Draw the question about an organization, and what was asked for
+    /// with the user's agreement once they give it. "No" — the button, Esc,
+    /// the close control, Enter — keeps nothing and installs nothing.
+    /// Called every frame, so that it can fade out.
+    pub(crate) fn agreed_organization(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<(String, limen_registry::Agreement)> {
+        let asking = self.organization.as_ref().map(|(_, _, asking)| asking);
+        let answer = organization_dialog(ctx, self.organization_open, asking, self.content_rect);
+        let agreed = match answer {
+            Some(yes) => {
+                self.organization_open = false;
+                let (asked, question, _) = self.organization.as_ref()?;
+                if !yes {
+                    self.push_log(format!(
+                        "[modules] {} was not installed: declined",
+                        question.module
+                    ));
+                    return None;
+                }
+                Some((asked.clone(), agreement(question)))
+            }
+            None => None,
+        };
+        // A module refused as not its organization's: told, not asked.
+        let (title, text) = match &self.not_owners {
+            Some((title, text)) => (title.as_str(), Some(text.as_str())),
+            None => ("", None),
+        };
+        let closed = ui::notice_dialog(
+            ctx,
+            "not_the_owners",
+            self.not_owners_open,
+            title,
+            text,
+            &i18n::t("confirm.unsigned_close"),
+            self.content_rect,
+        );
+        if closed {
+            self.not_owners_open = false;
+        }
+        agreed
+    }
+
     /// Draw the notice of modules that were refused as not signed by the
     /// team. There is nothing to answer: it says which, and what to do with
     /// a module of one's own. Called every frame, as the removal's question
@@ -1169,6 +1228,27 @@ impl LimenApp {
                     // A reload follows a completed install/remove — clear the spinner.
                     self.installing = None;
                     self.status = format!("{} module(s) loaded", self.modules.len());
+                }
+                Event::OrganizationQuestion { asked, question } => {
+                    self.push_log(format!("[modules] {question}"));
+                    let asking = asking(&question);
+                    self.organization = Some((asked, question, asking));
+                    self.organization_open = true;
+                }
+                Event::NotTheOwners(refused) => {
+                    self.push_log(format!("[modules] {refused}"));
+                    let owner = refused.module.split('/').next().unwrap_or_default();
+                    self.not_owners = Some((
+                        i18n::t("organization.refused_title").replace("{slug}", owner),
+                        format!(
+                            "{} {}\n\n{}\n\n{}",
+                            refused.module,
+                            refused.version,
+                            refused.why,
+                            i18n::t("organization.refused_hint").replace("{slug}", owner)
+                        ),
+                    ));
+                    self.not_owners_open = true;
                 }
                 Event::NameTaken { name, installed, wanted } => {
                     self.name_taken_title = i18n::t("confirm.taken_title").replace("{name}", &name);

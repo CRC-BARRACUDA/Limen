@@ -114,6 +114,12 @@ pub enum Command {
     /// Install the website's module `name` (and its dependencies), as its
     /// card has it.
     AddModule { name: String },
+    /// [`Command::AddModule`] again, after [`Event::OrganizationQuestion`]
+    /// and the user's yes: the organization and the keys they agreed to.
+    AddAgreed {
+        name: String,
+        agreed: limen_registry::Agreement,
+    },
     /// Re-install an installed module from its locked source (update in place).
     UpdateModule { name: String },
     /// Install the modules an optional function needs, each from the entry in
@@ -186,6 +192,17 @@ pub enum Event {
     ModulesUnsigned {
         modules: Vec<limen_registry::UnsignedModule>,
     },
+    /// An install stopped at a question: the module is an organization's,
+    /// signed by a key of its own, and the user has not agreed to that
+    /// organization or not confirmed that key. Nothing was installed.
+    /// `asked`: what was asked for, to ask for it again on a yes.
+    OrganizationQuestion {
+        asked: String,
+        question: limen_registry::OrganizationQuestion,
+    },
+    /// An install was refused: the module is not signed by the organization
+    /// it is said to be of. Told, not asked.
+    NotTheOwners(limen_registry::NotTheOwners),
     /// An install was refused: a module of that name is already installed
     /// from another repository. To be shown, with removing it as the way on.
     NameTaken { name: String, installed: String, wanted: String },
@@ -300,7 +317,7 @@ impl Worker {
     }
 
     /// The worker and nothing it does unasked: no update check, no interpreter
-    /// fetched at start. For a test, which must not reach the network because
+    /// fetched at start or after an install. For a test, which must not reach the network because
     /// it started.
     #[doc(hidden)]
     pub fn spawn_bare(dirs: Vec<PathBuf>) -> Self {
@@ -349,6 +366,20 @@ fn start_engine(dirs: &[PathBuf], evt_tx: &Sender<Event>) -> Result<Engine, Stri
 /// What to say of an install that did not go through. Refused as not signed
 /// by the team: the GUI is told, to show which; anything else is a failure.
 fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sender<Event>) -> String {
+    if let Some(question) = e.downcast_ref::<limen_registry::OrganizationQuestion>() {
+        // Only an install that was asked for by name can be asked again.
+        if let HeldInstall::Add { name } = &what {
+            let _ = evt.send(Event::OrganizationQuestion {
+                asked: name.clone(),
+                question: question.clone(),
+            });
+        }
+        return format!("not installed: {question}");
+    }
+    if let Some(refused) = e.downcast_ref::<limen_registry::NotTheOwners>() {
+        let _ = evt.send(Event::NotTheOwners(refused.clone()));
+        return format!("not installed: {refused}");
+    }
     if let Some(taken) = e.downcast_ref::<limen_registry::NameTaken>() {
         let _ = evt.send(Event::NameTaken {
             name: taken.name.clone(),
@@ -770,7 +801,12 @@ fn run(
                     .map_err(|e| format!("{e:#}"));
                 let _ = evt_tx.send(Event::RunDone { tag, result });
             }
-            Command::AddModule { name } => {
+            cmd @ (Command::AddModule { .. } | Command::AddAgreed { .. }) => {
+                let (name, agreed) = match cmd {
+                    Command::AddAgreed { name, agreed } => (name, Some(agreed)),
+                    Command::AddModule { name } => (name, None),
+                    _ => unreachable!("matched above"),
+                };
                 // Download on its own thread so the worker keeps serving other
                 // commands (e.g. running another module's UI). The reload — which
                 // needs the live engine — is marshaled back via `FinishAdd`.
@@ -778,10 +814,15 @@ fn run(
                 let evt = evt_tx.clone();
                 thread::spawn(move || {
                     let registry = Registry::new(paths::home());
-                    // By its name in the catalogue, and nothing else: a
+                    // What the user said yes to, when they were asked.
+                    let registry = match agreed {
+                        Some(agreed) => registry.agreeing(agreed),
+                        None => registry,
+                    };
+                    // By its name on the website, and nothing else: a
                     // directory that happens to be called the same is not
                     // what the card stood for.
-                    let installed = registry.add_by_name(&name, None);
+                    let installed = registry.add_named(&name);
                     let (status, ok) = match installed {
                         Ok(report) => (
                             format!("installed {} module(s)", report.installed.len()),
@@ -890,7 +931,10 @@ fn run(
                 }
                 // Ensure a portable interpreter is bundled for any scripted module
                 // (even if the system has one) so the install stays self-contained.
-                bundle_runtimes(&engine, &evt_tx, &cmd_tx, false);
+                // (Not by a bare worker: a test's install fetches no interpreter.)
+                if bundle_at_start {
+                    bundle_runtimes(&engine, &evt_tx, &cmd_tx, false);
+                }
             }
             Command::FinishRuntimes { status, soft } => {
                 if !status.is_empty() {

@@ -197,6 +197,28 @@ unsigned_none = "без підпису"
 unsigned_unknown = "підписано невідомим ключем ({key})"
 unsigned_hint = "Limen встановлює з вебсайту лише те, що підписала команда Limen. Власний модуль звідти не встановлюється: покладіть його в modules/local/ або додайте з його теки командою `limen-cli add ./dir`."
 
+# Питання перед встановленням модуля організації. Це не звичайне
+# «встановити?»: користувача просять подивитися на відбитки, і відповідь —
+# «ні», якщо він не обере іншу.
+[organization]
+first_title = "Модуль від {name}"
+first_lead = "{module} опубліковано {name}, а не командою Limen."
+first_keys = "Ключі підпису {name}:"
+first_ask = "Чи погоджуєтеся ви отримувати модулі {name} та їх оновлення?"
+first_yes = "Погоджуюся"
+new_title = "Новий ключ підпису {name}"
+new_lead = "{module} {version} підписано ключем {name}, який ви не підтверджували."
+new_keys = "Нові ключі {name}:"
+new_ask = "Чи підтверджуєте ви, що ці ключі належать {name}?"
+new_yes = "Підтверджую"
+no = "Ні"
+compare = "Порівняйте відбитки з тими, які вам дав адміністратор {name}. Якщо хоч один відрізняється, відповідайте «ні»."
+added = "додано {date}"
+retired = "виведений з ужитку"
+signed_this = "цей модуль підписано ним"
+refused_title = "Не встановлено: не підписано {slug}"
+refused_hint = "Limen встановлює модуль {slug} лише тоді, коли його підписано ключем із власного списку {slug}. Встановити його попри це не можна."
+
 # A button that needs a module the user does not have: the window that offers
 # it. Shown by the host, about a module's function, so it names no function —
 # the user has just pressed the button and knows which.

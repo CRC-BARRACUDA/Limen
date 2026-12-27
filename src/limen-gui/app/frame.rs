@@ -1218,6 +1218,13 @@ impl eframe::App for LimenApp {
         }
         // Modules the team did not sign were refused: said, not asked.
         self.unsigned_frame(ctx);
+        // An organization's module: asked about, and installed on a yes.
+        if let Some((name, agreed)) = self.agreed_organization(ctx) {
+            self.busy = true;
+            self.installing = Some(name.clone());
+            self.status = format!("installing {name}…");
+            self.worker.send(Command::AddAgreed { name, agreed });
+        }
         if let Some(name) = add_module {
             // A module is its name: installed by it, from the website.
             self.busy = true;
