@@ -15,7 +15,7 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::http::{self, Ask};
@@ -161,6 +161,12 @@ fn by_status(answer: http::Response) -> R<http::Response> {
             Err(_) => format!("HTTP {other}"),
         })),
     }
+}
+
+/// Whether a public request was refused for want of a sign-in: `401`, as
+/// [`by_status`] words it. The website has things only a member is shown.
+fn wants_a_sign_in(no: &WebError) -> bool {
+    matches!(no, WebError::Unavailable(why) if why.ends_with("(HTTP 401)"))
 }
 
 /// A `200` that is not what was asked for is a failure: a captive portal or a
@@ -313,6 +319,138 @@ pub fn workspaces(who: &dyn SignedIn) -> Result<Vec<Workspace>, MemberError> {
     }
     let answer: Answer = parse(&member_as(&[], who)?)?;
     Ok(answer.workspaces)
+}
+
+/// One of an organization's signing keys, as its list on the website has
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigningKey {
+    /// The primary key's fingerprint: what the key is trusted by, and what
+    /// the user compares with what the organization's administrator says.
+    pub fingerprint: String,
+    /// The key's own user id, for the screen.
+    #[serde(default)]
+    pub key_user_id: String,
+    /// `active`: signed with. `retired`: no longer signed with, and what
+    /// it signed stays. `compromised`: nothing it signed is to be trusted.
+    #[serde(default)]
+    pub state: String,
+    /// The public key, ASCII-armored.
+    #[serde(default)]
+    pub armored: String,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+}
+
+impl SigningKey {
+    /// Whether what it signed is accepted: an active key, or a retired
+    /// one. A compromised key, and one in a state this Limen does not
+    /// know, verify nothing.
+    pub fn verifies(&self) -> bool {
+        matches!(self.state.as_str(), "active" | "retired")
+    }
+
+    /// The fingerprint as forty hex digits in upper case, or `None` when
+    /// it is not one.
+    pub fn fingerprint_hex(&self) -> Option<String> {
+        let hex: String = self
+            .fingerprint
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        (hex.len() == 40 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| hex.to_uppercase())
+    }
+}
+
+/// An organization's signing keys: the list its modules are checked
+/// against, and no other's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyList {
+    /// The workspace the list is of, as the website says.
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
+    pub keys: Vec<SigningKey>,
+}
+
+impl KeyList {
+    /// The keys to verify with — those that [verify](SigningKey::verifies)
+    /// — and why each of the others that should have was left out: not a
+    /// key, or not the key its fingerprint says.
+    pub fn ring(&self) -> (limen_sign::Keyring, Vec<String>) {
+        let given: Vec<limen_sign::GivenKey> = self
+            .keys
+            .iter()
+            .filter(|key| key.verifies())
+            .map(|key| limen_sign::GivenKey {
+                name: key.key_user_id.clone(),
+                fingerprint: key.fingerprint.clone(),
+                armored: key.armored.clone(),
+                status: match key.state.as_str() {
+                    "retired" => limen_sign::KeyStatus::Retired,
+                    _ => limen_sign::KeyStatus::Active,
+                },
+            })
+            .collect();
+        limen_sign::Keyring::from_given(&given)
+    }
+}
+
+fn keys_address(workspace: &str) -> R<String> {
+    member_address(&[workspace, "keys"])
+}
+
+/// The signing keys of the workspace `id`: its owner's list, which its
+/// modules are verified against.
+///
+/// Asked as anybody first: the keys of a workspace with public modules are
+/// public, and then nothing says who asks. A workspace whose modules are
+/// all private shows its keys to members only; that is asked as `who`,
+/// when somebody is signed in. The answer is kept, with its `ETag`, and a
+/// list that has not changed is not sent again.
+pub fn keys(id: &str, who: Option<&dyn SignedIn>, wait: Wait) -> Result<KeyList, MemberError> {
+    let address = keys_address(id)?;
+    let list: KeyList = match get_kept(&address, wait) {
+        Ok(list) => list,
+        Err(no) if wants_a_sign_in(&no) => {
+            let Some(who) = who else {
+                return Err(MemberError::NotSignedIn(
+                    "the signing keys of this workspace are shown to its members only".into(),
+                ));
+            };
+            let body = member_as(&[id, "keys"], who)?;
+            let list: KeyList = parse(&body)?;
+            if let Ok(body) = String::from_utf8(body) {
+                let mut cache = crate::cache::load_cache();
+                let etag = String::new();
+                cache.insert(address, crate::cache::CacheEntry { etag, body });
+                crate::cache::save_cache(&cache);
+            }
+            list
+        }
+        Err(no) => return Err(no.into()),
+    };
+    // The list of the workspace that was asked about, or not a list to
+    // check anything against.
+    if !list.workspace_id.is_empty() && !list.workspace_id.eq_ignore_ascii_case(id) {
+        return Err(WebError::Unavailable(format!(
+            "asked for the keys of workspace {id}, answered with those of {}",
+            list.workspace_id
+        ))
+        .into());
+    }
+    Ok(list)
+}
+
+/// The signing keys of the workspace `id` as they were last read, from
+/// what is kept on the disk: no request is made. `None` when they never
+/// were.
+pub fn remembered_keys(id: &str) -> Option<KeyList> {
+    let address = keys_address(id).ok()?;
+    let kept = crate::cache::load_cache().get(&address)?.body.clone();
+    serde_json::from_str(&kept).ok()
 }
 
 /// Ask the website as the signed-in user: `GET /workspaces` and `under` it,

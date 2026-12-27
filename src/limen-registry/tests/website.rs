@@ -869,7 +869,13 @@ fn the_sign_in_goes_to_workspaces_on_the_website_and_nowhere_else() {
         website::member(&["w-1", "modules"], token).unwrap(),
         br#"{"modules":[]}"#
     );
-    let asked = web.requests("/workspaces");
+    // These two: a workspace's keys, in another test, are asked as anybody.
+    let mut asked = web.requests("/workspaces/w-1/");
+    asked.extend(
+        web.requests("/workspaces")
+            .into_iter()
+            .filter(|head| head.starts_with(&format!("GET {P}/workspaces HTTP"))),
+    );
     assert!(asked.len() >= 2);
     for head in &asked {
         assert!(
@@ -975,4 +981,138 @@ fn a_redirect_is_never_followed_with_the_sign_in() {
     website::catalogue(Wait::No).unwrap();
     assert!(!web.requests("modules-moved").is_empty());
     no_public_request_carried_a_token(web);
+}
+
+/// A sign-in that always has this token.
+struct As(&'static str);
+
+impl website::SignedIn for As {
+    fn token(&self) -> Result<String, MemberError> {
+        Ok(self.0.to_string())
+    }
+    fn renewed(&self) -> Result<String, MemberError> {
+        Ok(self.0.to_string())
+    }
+}
+
+fn key_json(signer: &limen_sign::testing::Signer, who: &str, state: &str) -> String {
+    serde_json::json!({
+        "fingerprint": signer.fingerprint, "key_user_id": who, "state": state,
+        "armored": signer.armored, "added_at": "2026-12-01T10:00:00Z", "revoked_at": null,
+    })
+    .to_string()
+}
+
+/// An organization's key list is its owner's: asked by the owner's id,
+/// kept with its ETag, read back with no website, and made into the keys
+/// its modules are checked against — those that still verify.
+#[test]
+fn an_organizations_keys_are_fetched_and_kept() {
+    use limen_sign::testing::Signer;
+    let (_held, web) = site();
+    limen_registry::set_registry_cache_dir(tmp("keys"));
+    let (first, second, leaked) = (
+        Signer::new("org1 a"),
+        Signer::new("org1 b"),
+        Signer::new("org1 c"),
+    );
+    let list = format!(
+        r#"{{"workspace_id":"w-keys","keys":[{},{},{},{}]}}"#,
+        key_json(&first, "org1 release", "active"),
+        key_json(&second, "org1 old", "retired"),
+        key_json(&leaked, "org1 leaked", "compromised"),
+        r#"{"fingerprint":"ABCD","key_user_id":"junk","state":"active","armored":"not a key"}"#,
+    );
+    let at = format!("{P}/workspaces/w-keys/keys");
+    web.say(
+        &at,
+        vec![Reply::new(200, list.clone()).header("ETag", "\"k1\"")],
+    );
+    assert_eq!(website::remembered_keys("w-keys"), None, "never asked");
+
+    let keys = website::keys("w-keys", None, Wait::No).unwrap();
+    assert_eq!(keys.keys.len(), 4);
+    assert_eq!(
+        keys.keys[0].fingerprint_hex().as_deref(),
+        Some(first.fingerprint)
+    );
+    assert_eq!(keys.keys[3].fingerprint_hex(), None);
+    // Public: asked as anybody, with nothing of the user.
+    for head in web.requests("/workspaces/w-keys/keys") {
+        assert!(!head.to_lowercase().contains("authorization"), "{head}");
+    }
+    // Asked again with the ETag: unchanged, and what was kept is the list.
+    let again = website::keys("w-keys", None, Wait::No).unwrap();
+    assert_eq!(again, keys);
+    let asked = web.requests("/workspaces/w-keys/keys");
+    assert!(
+        asked.last().unwrap().contains("If-None-Match: \"k1\""),
+        "{asked:?}"
+    );
+    // And with no website at all it is still there to read.
+    assert_eq!(website::remembered_keys("w-keys"), Some(keys.clone()));
+
+    // The ring: the active and the retired key verify, the compromised one
+    // and the one that is no key do not — and the last is said.
+    let (ring, left_out) = keys.ring();
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert!(ring.verify(b"x", Some(&first.sign(b"x"))).is_valid());
+    assert!(ring.verify(b"x", Some(&second.sign(b"x"))).is_valid());
+    assert!(!ring.verify(b"x", Some(&leaked.sign(b"x"))).is_valid());
+    assert_eq!(ring.keys().len(), 2);
+
+    // A list of another workspace than the one asked about is no list.
+    web.put(&format!("{P}/workspaces/w-other/keys"), 200, list);
+    let no = website::keys("w-other", None, Wait::No).unwrap_err();
+    assert!(
+        matches!(&no, MemberError::Web(WebError::Unavailable(why)) if why.contains("w-keys")),
+        "{no}"
+    );
+    // What is not an id is not asked for.
+    let before = web.requests("").len();
+    assert!(website::keys("../modules", None, Wait::No).is_err());
+    assert!(website::keys("", None, Wait::No).is_err());
+    assert_eq!(web.requests("").len(), before);
+}
+
+/// A workspace whose modules are all private shows its keys to members:
+/// asked as anybody it says `401`, and then — only then — as the user.
+#[test]
+fn the_keys_of_a_private_workspace_are_asked_as_a_member() {
+    let (_held, web) = site();
+    limen_registry::set_registry_cache_dir(tmp("keys-private"));
+    let at = format!("{P}/workspaces/w-private/keys");
+    let unauthorized = Reply::new(401, r#"{"error":"unauthorized","error_description":"x"}"#);
+    let list = r#"{"workspace_id":"w-private","keys":[]}"#;
+    web.say(&at, vec![unauthorized.clone(), Reply::new(200, list)]);
+
+    // Nobody signed in: said as that, and nothing more is asked.
+    let no = website::keys("w-private", None, Wait::No).unwrap_err();
+    assert!(
+        matches!(&no, MemberError::NotSignedIn(why) if why.contains("members only")),
+        "{no}"
+    );
+    assert_eq!(web.requests("/workspaces/w-private/").len(), 1);
+
+    // Signed in: asked as anybody first, then with the token.
+    web.say(&at, vec![unauthorized, Reply::new(200, list)]);
+    let keys = website::keys("w-private", Some(&As("tok-of-the-user")), Wait::No).unwrap();
+    assert_eq!(keys.workspace_id, "w-private");
+    let asked = web.requests("/workspaces/w-private/");
+    assert_eq!(asked.len(), 3);
+    assert!(
+        !asked[1].to_lowercase().contains("authorization"),
+        "{}",
+        asked[1]
+    );
+    assert!(
+        asked[2].contains("Authorization: Bearer tok-of-the-user"),
+        "{}",
+        asked[2]
+    );
+    assert_eq!(
+        website::remembered_keys("w-private"),
+        Some(keys),
+        "kept, as the public one is"
+    );
 }
