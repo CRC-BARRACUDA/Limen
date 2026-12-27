@@ -440,6 +440,28 @@ impl Fake {
         );
     }
 
+    /// [`Fake::offers`], of an organization's module as the members of
+    /// the workspace `id` are shown it: these versions, oldest first.
+    pub fn offers_in(&self, id: &str, org: &Org, name: &str, versions: &[&str]) {
+        let listed: Vec<String> = versions
+            .iter()
+            .map(|version| format!(r#"{{"version":"{version}","platforms":[]}}"#))
+            .collect();
+        let latest = versions
+            .last()
+            .map(|v| format!(r#""{v}""#))
+            .unwrap_or("null".into());
+        self.put(
+            &format!("/site/api/v1/workspaces/{id}/modules/{}/{name}", org.slug),
+            200,
+            format!(
+                r#"{{"name":"{name}","owner":{},"repo":"","latest":{latest},"versions":[{}]}}"#,
+                org.owner(),
+                listed.join(",")
+            ),
+        );
+    }
+
     /// The website's API root on this server: one corner of it a test, so
     /// that tests do not answer each other's questions. The registry asks
     /// one website at a time, so [`site`] is held while a test uses it.

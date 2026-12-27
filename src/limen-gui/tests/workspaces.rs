@@ -324,6 +324,69 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
     assert_eq!(ended(&worker, "updat"), "updated 1 module(s)");
     assert_eq!(has().as_deref(), Some("0.4.0"));
 
+    // A module that needs another organization's: the user is asked about
+    // each in turn, and the first yes still stands when the second is
+    // given — the two are installed.
+    let (third, fourth) = (
+        Org::new("third", "Org Three"),
+        Org::new("fourth", "Org Four"),
+    );
+    let (key3, key4) = (Signer::new("third"), Signer::new("fourth"));
+    web.keys_of(&third, &[(&key3, "active")]);
+    web.keys_of(&fourth, &[(&key4, "active")]);
+    let chained = |org: &Org, key: &Signer, name: &str, more: &str| {
+        let dir = support::tmp(&format!("gui-chain-{name}"));
+        support::copy(&support::module(name, "1.0.0"), &dir);
+        let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+        std::fs::write(dir.join("limen.toml"), format!("{manifest}{more}")).unwrap();
+        let signature = support::signed_as(key, &org.slug, &dir);
+        web.publish_in(
+            "id-dev",
+            org,
+            name,
+            "1.0.0",
+            &dir,
+            Some(&signature),
+            "private",
+        );
+        web.offers_in("id-dev", org, name, &["1.0.0"]);
+    };
+    chained(&fourth, &key4, "chain-tool", "");
+    chained(
+        &third,
+        &key3,
+        "chain-panel",
+        "\n[dependencies]\n\"fourth/chain-tool\" = \">=1\"\n",
+    );
+    let asked_about = |worker: &Worker, cmd: Command| {
+        worker.send(cmd);
+        let question = wait(worker, |e| match e {
+            Event::OrganizationQuestion { question, .. } => Some(question),
+            _ => None,
+        });
+        ended(worker, "install");
+        question.slug
+    };
+    let yes = |org: &Org, key: &Signer| Command::AddAgreed {
+        name: "third/chain-panel".into(),
+        agreed: limen_registry::Agreement {
+            workspace_id: org.id.clone(),
+            fingerprints: vec![key.fingerprint.to_string()],
+        },
+    };
+    let first = asked_about(
+        &worker,
+        Command::AddModule {
+            name: "third/chain-panel".into(),
+        },
+    );
+    assert_eq!(first, "third");
+    assert_eq!(asked_about(&worker, yes(&third, &key3)), "fourth");
+    worker.send(yes(&fourth, &key4));
+    assert_eq!(ended(&worker, "install"), "installed 2 module(s)");
+    let lock = limen_registry::Lockfile::load(&home.join("limen.lock")).unwrap();
+    assert!(lock.by_id("third/chain-panel").is_some() && lock.by_id("fourth/chain-tool").is_some());
+
     // Somebody else signed in: the token in memory was the last user's,
     // and is not used for them.
     worker.send(Command::SignInChanged);

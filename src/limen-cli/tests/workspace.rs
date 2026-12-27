@@ -326,3 +326,86 @@ fn a_private_module_is_installed_and_updated_in_the_workspace() {
         "{signed:?}"
     );
 }
+
+/// A module that needs another organization's: each organization is asked
+/// about — here, named by the fingerprint of its key — and with one of
+/// the two unanswered nothing is installed.
+#[test]
+fn each_organization_of_one_install_is_agreed_to() {
+    use limen_registry::Lockfile;
+    use limen_sign::testing::Signer;
+    use support::{Org, copy, module, signed_as, tmp};
+    let web = support::server();
+    let mut stand = Stand::new(web, "chain");
+    stand.site = web.site_api();
+    web.put("/site/api/v1/workspaces", 200, MINE);
+    web.members_only("/site/api/v1/workspaces/", "*");
+    let (org1, org2) = (Org::new("first", "Org One"), Org::new("second", "Org Two"));
+    let (key1, key2) = (Signer::new("first"), Signer::new("second"));
+    web.keys_of(&org1, &[(&key1, "active")]);
+    web.keys_of(&org2, &[(&key2, "active")]);
+    let publish = |org: &Org, key: &Signer, name: &str, more: &str| {
+        let dir = tmp(&format!("cli-chain-{name}"));
+        copy(&module(name, "1.0.0"), &dir);
+        let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+        std::fs::write(dir.join("limen.toml"), format!("{manifest}{more}")).unwrap();
+        let signature = signed_as(key, &org.slug, &dir);
+        web.publish_in(
+            "id-dev",
+            org,
+            name,
+            "1.0.0",
+            &dir,
+            Some(&signature),
+            "private",
+        );
+        web.offers_in("id-dev", org, name, &["1.0.0"]);
+    };
+    publish(&org2, &key2, "chain-tool", "");
+    publish(
+        &org1,
+        &key1,
+        "chain-panel",
+        "\n[dependencies]\n\"second/chain-tool\" = \">=1\"\n",
+    );
+    let installed = || {
+        let lock = Lockfile::load(&stand.home.join("limen.lock")).unwrap_or_default();
+        let mut all: Vec<String> = lock.modules.iter().map(|e| e.full_name()).collect();
+        all.sort();
+        all
+    };
+
+    // (Organizations of this test's own: the tests of this file share
+    // one website.)
+    // The first organization's key alone: the second is asked about, by
+    // its own name and with its own key — and nothing is installed.
+    let (out, said) = stand.limen(&[
+        "--workspace",
+        "dev",
+        "add",
+        "first/chain-panel",
+        "--trust-key",
+        key1.fingerprint,
+    ]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("second/chain-tool is published by Org Two (second), not by the Limen team."),
+        "{said}"
+    );
+    assert_eq!(installed(), Vec::<String>::new());
+    assert!(!stand.home.join("organizations.json").exists());
+
+    // Both: installed, the two of them.
+    let (out, said) = stand.limen(&[
+        "--workspace",
+        "dev",
+        "add",
+        "first/chain-panel",
+        "--trust-key",
+        key1.fingerprint,
+        "--trust-key",
+        key2.fingerprint,
+    ]);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(installed(), ["first/chain-panel", "second/chain-tool"]);
+}

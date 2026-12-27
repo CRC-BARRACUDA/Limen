@@ -328,20 +328,31 @@ fn run() -> Result<()> {
             no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
             let reg = registry_of(cli.workspace.as_deref())?;
-            let report = match reg.add(reference) {
-                // An organization's module, and the user has not said yes
-                // to that organization or to that key: asked here, and
-                // installed again with the answer.
-                Err(e) => match e.downcast_ref::<limen_registry::OrganizationQuestion>() {
-                    Some(question) => {
-                        let agreed = agree_to(question, reference, trust_key)?;
-                        registry_of(cli.workspace.as_deref())?
-                            .agreeing(agreed)
-                            .add(reference)
-                    }
-                    None => Err(e),
-                },
-                done => done,
+            // An organization's module, and the user has not said yes to
+            // that organization or to that key: asked here, and installed
+            // again with the answer. A module may need another
+            // organization's: each is asked about, once.
+            let mut agreed: Vec<limen_registry::Agreement> = Vec::new();
+            let mut tried = reg.add(reference);
+            let report = loop {
+                let e = match tried {
+                    Ok(done) => break Ok(done),
+                    Err(e) => e,
+                };
+                let question = e
+                    .downcast_ref::<limen_registry::OrganizationQuestion>()
+                    .filter(|q| agreed.iter().all(|yes| yes.workspace_id != q.workspace_id));
+                let Some(question) = question else {
+                    break Err(e);
+                };
+                agreed.push(agree_to(question, reference, trust_key)?);
+                let again = agreed
+                    .iter()
+                    .cloned()
+                    .fold(registry_of(cli.workspace.as_deref())?, |registry, yes| {
+                        registry.agreeing(yes)
+                    });
+                tried = again.add(reference);
             }
             .map_err(explain_unsigned)
             .context("installing module")?;

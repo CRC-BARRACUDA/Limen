@@ -833,6 +833,9 @@ fn run(
     // another.
     let mut session: Option<std::sync::Arc<limen_core::account::Session>> = None;
     let mut workspace = limen_core::workspace::current();
+    // What the user said yes to in an install that is still asking: by
+    // the name that was asked for.
+    let mut said_yes: HashMap<String, Vec<limen_registry::Agreement>> = HashMap::new();
     let mut here = InWorkspace::default();
     here.now(member_now(&workspace, &mut session));
     // Before any module is loaded: what an older Limen installed is moved
@@ -881,10 +884,12 @@ fn run(
             Command::SignInChanged => {
                 session = None;
                 here.now(member_now(&workspace, &mut session));
+                said_yes.clear();
             }
             Command::Workspace(to) => {
                 workspace = to;
                 here.now(member_now(&workspace, &mut session));
+                said_yes.clear();
                 // What this workspace is shown as newer, and not the last
                 // one's.
                 let snap = snapshot(&engine);
@@ -964,9 +969,19 @@ fn run(
                 let _ = evt_tx.send(Event::RunDone { tag, result });
             }
             cmd @ (Command::AddModule { .. } | Command::AddAgreed { .. }) => {
+                // A module may need another organization's: the user is
+                // then asked about each in turn, and each yes of the one
+                // install is kept until it is asked for anew.
                 let (name, agreed) = match cmd {
-                    Command::AddAgreed { name, agreed } => (name, Some(agreed)),
-                    Command::AddModule { name } => (name, None),
+                    Command::AddAgreed { name, agreed } => {
+                        let said = said_yes.entry(name.clone()).or_default();
+                        said.push(agreed);
+                        (name, said.clone())
+                    }
+                    Command::AddModule { name } => {
+                        said_yes.remove(&name);
+                        (name, Vec::new())
+                    }
                     _ => unreachable!("matched above"),
                 };
                 // Download on its own thread so the worker keeps serving other
@@ -979,10 +994,9 @@ fn run(
                 let registry = here.registry();
                 thread::spawn(move || {
                     // What the user said yes to, when they were asked.
-                    let registry = match agreed {
-                        Some(agreed) => registry.agreeing(agreed),
-                        None => registry,
-                    };
+                    let registry = agreed
+                        .into_iter()
+                        .fold(registry, |registry, yes| registry.agreeing(yes));
                     // By its name on the website, and nothing else: a
                     // directory that happens to be called the same is not
                     // what the card stood for.

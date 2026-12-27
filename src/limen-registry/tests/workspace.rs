@@ -539,3 +539,232 @@ fn an_organizations_public_version_holds_no_native_code_whatever_it_says() {
     let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
     assert_eq!(lock.by_id("org1/probe").unwrap().version(), "1.0.0");
 }
+
+/// A module with these lines after its `[module]`.
+fn needing(name: &str, version: &str, whose: &str, lines: &str) -> std::path::PathBuf {
+    let dir = tree(name, version, whose);
+    let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+    std::fs::write(dir.join("limen.toml"), format!("{manifest}{lines}")).unwrap();
+    dir
+}
+
+/// An organization's module may need the team's, and another
+/// organization's: each is installed by its own owner's rules — the
+/// team's by the team's keys, the other organization's by its own keys
+/// and after its own question. One the user is not shown is an error that
+/// names both modules, and nothing is installed.
+#[test]
+fn a_dependency_on_another_owners_module_goes_by_that_owners_rules() {
+    let (_held, web) = site();
+    let home = tmp("ws-deps");
+    set_registry_cache_dir(home.clone());
+    website::let_organizations_through(false);
+    web.open_to_anybody();
+    web.members_only("/site/api/v1/workspaces/", "member-token");
+    let (org1, org2) = (Org::new("org1", "Org One"), Org::new("org2", "Org Two"));
+    let (key1, key2) = (Signer::new("org1"), Signer::new("org2"));
+    web.keys_of(&org1, &[(&key1, "active")]);
+    web.keys_of(&org2, &[(&key2, "active")]);
+    // The team's `ws-tool`, and org2's module of the same name: two
+    // modules, both needed by org1's panel.
+    let teams = tree("ws-tool", "1.0.0", "team");
+    web.release("ws-tool", "", "1.0.0", &teams);
+    web.offers("ws-tool", &[("1.0.0", None)]);
+    let publish = |org: &Org, key: &Signer, name: &str, version: &str, dir: &std::path::Path| {
+        web.publish_in(
+            DEV,
+            org,
+            name,
+            version,
+            dir,
+            Some(&signed_as(key, &org.slug, dir)),
+            "private",
+        );
+    };
+    for version in ["1.0.0", "1.4.0", "2.0.0"] {
+        publish(
+            &org2,
+            &key2,
+            "ws-tool",
+            version,
+            &tree("ws-tool", version, "org2"),
+        );
+    }
+    web.offers_in(DEV, &org2, "ws-tool", &["1.0.0", "1.4.0", "2.0.0"]);
+    let panel = needing(
+        "ws-panel",
+        "1.0.0",
+        "org1",
+        "\n[dependencies]\nws-tool = \">=1.0\"\n\"org2/ws-tool\" = \">=1.0, <2\"\n",
+    );
+    publish(&org1, &key1, "ws-panel", "1.0.0", &panel);
+    let installed = || {
+        let lock = Lockfile::load(&home.join("limen.lock")).unwrap_or_default();
+        let mut all: Vec<String> = lock
+            .modules
+            .iter()
+            .map(|e| format!("{} {}", e.full_name(), e.version()))
+            .collect();
+        all.sort();
+        all
+    };
+    let yes = |org: &Org, key: &Signer| Agreement {
+        workspace_id: org.id.clone(),
+        fingerprints: vec![key.fingerprint.to_string()],
+    };
+    let member = || {
+        Registry::new(&home)
+            .with_keys(team_keys())
+            .in_workspace(DEV, Arc::new(Bearer("member-token")))
+    };
+
+    // Asked about org1, and then — org1 agreed to — about org2: its own
+    // question, with its own keys. Nothing is installed until both.
+    let asked = member().add("org1/ws-panel").unwrap_err();
+    let question = asked.downcast_ref::<OrganizationQuestion>().expect("asked");
+    assert_eq!(
+        (question.slug.as_str(), question.module.as_str()),
+        ("org1", "org1/ws-panel")
+    );
+    let asked = member()
+        .agreeing(yes(&org1, &key1))
+        .add("org1/ws-panel")
+        .unwrap_err();
+    let question = asked
+        .downcast_ref::<OrganizationQuestion>()
+        .expect("asked again");
+    assert_eq!(
+        (question.slug.as_str(), question.module.as_str()),
+        ("org2", "org2/ws-tool")
+    );
+    assert_eq!(question.signed_by, key2.fingerprint);
+    assert!(question.first);
+    // org1's yes is no answer for org2, nor org1's key a key of org2.
+    let asked = member()
+        .agreeing(yes(&org1, &key1))
+        .agreeing(yes(&org2, &key1))
+        .add("org1/ws-panel")
+        .unwrap_err();
+    assert!(
+        asked.downcast_ref::<OrganizationQuestion>().is_some(),
+        "{asked:#}"
+    );
+    assert_eq!(installed(), Vec::<String>::new());
+    assert!(!home.join("organizations.json").exists());
+
+    // Both agreed to: the three are installed — the newest of org2's
+    // that the panel allows, and the team's beside it under its own name.
+    let report = member()
+        .agreeing(yes(&org1, &key1))
+        .agreeing(yes(&org2, &key2))
+        .add("org1/ws-panel")
+        .unwrap();
+    assert_eq!(report.installed.len(), 3);
+    assert_eq!(
+        installed(),
+        [
+            "barracuda/ws-tool 1.0.0",
+            "org1/ws-panel 1.0.0",
+            "org2/ws-tool 1.4.0"
+        ]
+    );
+    let read = |at: &str| std::fs::read_to_string(home.join("modules").join(at)).unwrap();
+    assert_eq!(
+        read("barracuda/ws-tool/1.0.0/main.py"),
+        "# team's ws-tool 1.0.0\n"
+    );
+    assert_eq!(
+        read("org2/ws-tool/1.4.0/main.py"),
+        "# org2's ws-tool 1.4.0\n"
+    );
+    let agreed = Organizations::load(&home).unwrap();
+    assert!(
+        agreed.confirmed(&org1.id, key1.fingerprint)
+            && agreed.confirmed(&org2.id, key2.fingerprint)
+    );
+    // The team's was asked for as anybody asks; org2's as a member.
+    assert_eq!(
+        with_a_token(web, "/modules/barracuda/"),
+        Vec::<String>::new()
+    );
+    assert!(!with_a_token(web, "/modules/org2/ws-tool").is_empty());
+
+    // The dependency signed by somebody who is not its owner — org1's key
+    // on org2's module: refused, with nothing installed.
+    let home2 = tmp("ws-deps-2");
+    let forged = tree("ws-tool", "1.5.0", "forged");
+    web.publish_in(
+        DEV,
+        &org2,
+        "ws-tool",
+        "1.5.0",
+        &forged,
+        Some(&signed_as(&key1, "org2", &forged)),
+        "private",
+    );
+    web.offers_in(DEV, &org2, "ws-tool", &["1.0.0", "1.4.0", "1.5.0", "2.0.0"]);
+    let other = || {
+        Registry::new(&home2)
+            .with_keys(team_keys())
+            .in_workspace(DEV, Arc::new(Bearer("member-token")))
+            .agreeing(yes(&org1, &key1))
+            .agreeing(yes(&org2, &key2))
+            .agreeing(yes(&org2, &key1))
+    };
+    let no = other().add("org1/ws-panel").unwrap_err();
+    assert!(no.downcast_ref::<NotTheOwners>().is_some(), "{no:#}");
+    assert!(!home2.join("limen.lock").exists() && !home2.join("modules/org1").exists());
+    web.offers_in(DEV, &org2, "ws-tool", &["1.0.0", "1.4.0", "2.0.0"]);
+
+    // A module the workspace is not shown: said with both, before
+    // anything is installed — the team's dependency neither.
+    let hidden = needing(
+        "ws-panel",
+        "1.1.0",
+        "org1",
+        "\n[dependencies]\nws-tool = \">=1.0\"\n\"org3/ws-secret\" = \"*\"\n",
+    );
+    publish(&org1, &key1, "ws-panel", "1.1.0", &hidden);
+    web.put(
+        &format!("/site/api/v1/workspaces/{DEV}/modules/org3/ws-secret"),
+        404,
+        r#"{"error":"module_not_found","error_description":"x"}"#,
+    );
+    let no = other().add("org1/ws-panel").unwrap_err();
+    assert_eq!(
+        format!("{no:#}"),
+        "org1/ws-panel 1.1.0 needs org3/ws-secret *, and org3/ws-secret is not a module the \
+         current workspace is shown. Nothing was installed"
+    );
+    assert!(
+        !home2.join("limen.lock").exists() && !home2.join("modules").join("barracuda").exists()
+    );
+    assert!(!home2.join(".tmp").exists());
+    // And an update that would bring such a version leaves what is here.
+    let report = member().update(Some("org1/ws-panel")).unwrap();
+    assert_eq!(report.refused.len(), 1, "{:?}", report.notes);
+    assert!(format!("{:#}", report.refused[0].1).contains("org3/ws-secret is not a module"));
+    assert_eq!(
+        installed(),
+        [
+            "barracuda/ws-tool 1.0.0",
+            "org1/ws-panel 1.0.0",
+            "org2/ws-tool 1.4.0"
+        ]
+    );
+
+    // No version of the other owner's that will do: said, with both.
+    let narrow = needing(
+        "ws-panel",
+        "1.2.0",
+        "org1",
+        "\n[dependencies]\n\"org2/ws-tool\" = \">=3\"\n",
+    );
+    publish(&org1, &key1, "ws-panel", "1.2.0", &narrow);
+    let no = format!("{:#}", other().add("org1/ws-panel").unwrap_err());
+    assert!(
+        no.contains("org1/ws-panel 1.2.0 needs org2/ws-tool >=3")
+            && no.contains("no such version of org2/ws-tool (it has 1.0.0, 1.4.0, 2.0.0)"),
+        "{no}"
+    );
+}

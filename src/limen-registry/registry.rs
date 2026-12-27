@@ -97,6 +97,15 @@ fn as_member(no: crate::website::MemberError) -> anyhow::Error {
     }
 }
 
+/// What a module of this owner and name goes by: [`LockEntry::id`] of
+/// its entry. No owner is the team.
+fn goes_by(owner: Option<&str>, name: &str) -> String {
+    match owner {
+        Some(owner) => format!("{owner}/{name}"),
+        None => name.to_string(),
+    }
+}
+
 /// Which version an install takes.
 #[derive(Debug, Clone)]
 enum Pin {
@@ -200,8 +209,13 @@ impl Catalogue {
     }
 }
 
-/// One fetched-but-not-yet-installed module, held in a temp dir during resolve.
+/// One fetched-but-not-yet-installed module, held in a temp dir during
+/// resolve — under what it will go by ([`LockEntry::id`]): the team's
+/// `sysinfo` and an organization's `org1/sysinfo` are two modules, and one
+/// install may hold both.
 struct Resolved {
+    /// Its name, as its manifest has it.
+    name: String,
     version: String,
     source: SourceSpec,
     tempdir: PathBuf,
@@ -266,7 +280,8 @@ struct Agreed {
 }
 
 /// One module's requirement of another: `by` needs `on`, at a version
-/// `requirement` allows.
+/// `requirement` allows. Each is named by what it goes by: the team's by
+/// its name, an organization's by owner and name (`org1/sysinfo`).
 #[derive(Debug, Clone)]
 struct Need {
     by: String,
@@ -376,6 +391,16 @@ fn copies_in(roots: &[PathBuf]) -> BTreeMap<String, (String, String)> {
 }
 
 impl Here {
+    /// The version here of the module that goes by `id`, if there is one:
+    /// what runs under a name, or an organization's as it is on record.
+    fn has(&self, id: &str) -> Option<String> {
+        if id.contains('/') {
+            let entry = self.lock.by_id(id).filter(|e| e.active.is_some())?;
+            return Some(entry.version().to_string());
+        }
+        self.running(id).map(|runs| runs.version)
+    }
+
     /// What runs under `name`, if anything does: the user's own copy
     /// first, on record or not, as the loader takes them.
     fn running(&self, name: &str) -> Option<Runs> {
@@ -427,23 +452,24 @@ impl Here {
     }
 }
 
-/// The module `[dependencies]` of a manifest, as needs of the module
-/// `by`: the team's by name. A line that cannot be read is no need — it is
-/// for whoever installs that module to refuse.
-fn needs_of(manifest: &Manifest) -> Vec<Need> {
+/// The module `[dependencies]` of a manifest, as needs of the module —
+/// which goes by `by`: the team's by name, another owner's by owner and
+/// name. A line that cannot be read is no need — it is for whoever
+/// installs that module to refuse.
+fn needs_of(manifest: &Manifest, by: &str) -> Vec<Need> {
     manifest
         .dependencies
         .iter()
         .filter_map(|(key, spec)| {
             match limen_proto::dependency("dependencies", key, spec).ok()? {
                 limen_proto::Dependency::Module {
-                    owner: None,
+                    owner,
                     name,
                     requirement,
                 } => Some(Need {
-                    by: manifest.module.name.clone(),
+                    by: by.to_string(),
                     by_version: manifest.module.version.clone(),
-                    on: name,
+                    on: goes_by(owner.as_deref(), &name),
                     requirement,
                 }),
                 _ => None,
@@ -658,6 +684,26 @@ impl Registry {
             }
         }
         Some(updates)
+    }
+
+    /// An organization's module and its versions, as this user is shown
+    /// them: in the current workspace, what its members are; with none,
+    /// what anybody is — where this Limen installs such a module at all.
+    /// `None`: they are not shown it.
+    fn shown_of(&self, owner: &str, name: &str) -> Result<Option<crate::website::Module>> {
+        use crate::website::{self, MemberError, Wait, WebError};
+        let asked = match self.member() {
+            Some(member) => website::module_in(&member, owner, name),
+            None if website::organizations_installable() => {
+                website::module(owner, name, Wait::Yes).map_err(MemberError::Web)
+            }
+            None => bail!("{}", crate::source::no_other_publishers(owner, name)),
+        };
+        match asked {
+            Ok(found) => Ok(Some(found)),
+            Err(MemberError::Web(WebError::Missing { .. })) => Ok(None),
+            Err(no) => Err(as_member(no)),
+        }
     }
 
     /// The user's answer to an [`crate::OrganizationQuestion`]: an install
@@ -1715,18 +1761,18 @@ impl Registry {
             let Some(entry) = lock.by_id(&id) else {
                 continue;
             };
-            seen.push(id);
             if let Some(dir) = self.dir_of(entry)
                 && let Ok(manifest) = Manifest::from_dir(&dir)
             {
-                needs.extend(needs_of(&manifest));
+                needs.extend(needs_of(&manifest, &id));
             }
+            seen.push(id);
         }
         // And the user's own that are on no record: a directory put into
         // `local/` by hand is a module that runs.
         let mut by_hand = BTreeMap::new();
         for (dir_name, manifest) in self.put_by_hand(&lock) {
-            needs.extend(needs_of(&manifest));
+            needs.extend(needs_of(&manifest, &manifest.module.name));
             by_hand.insert(
                 manifest.module.name.clone(),
                 (manifest.module.version.clone(), dir_name),
@@ -1795,7 +1841,8 @@ impl Registry {
         // that runs.
         let modules = self.modules_dir();
         let mut replaced = Vec::new();
-        for (name, r) in &resolved {
+        for r in resolved.values() {
+            let name = &r.name;
             // The name is a directory's name, made and deleted by it — the
             // manifest's own word, so checked: `..` would be Limen's folder.
             if !plain_name(name) {
@@ -1886,12 +1933,15 @@ impl Registry {
 
         // Is all of it the team's? What is not is refused, and nobody is
         // asked: a module of the user's own is added from its directory.
-        let verdicts: Vec<_> =
-            resolved.iter().map(|(name, r)| (name.clone(), r.version.clone(), r.signature.clone())).collect();
+        let verdicts: Vec<_> = resolved
+            .values()
+            .map(|r| (r.name.clone(), r.version.clone(), r.signature.clone()))
+            .collect();
         if let Err(mut e) = crate::signing::admit(&verdicts) {
             // Say where each comes from.
             if let Some(held) = e.downcast_mut::<crate::signing::UnsignedModules>() {
-                for (name, r) in &resolved {
+                for r in resolved.values() {
+                    let name = &r.name;
                     if let Some(m) = held.modules.iter_mut().find(|m| &m.name == name) {
                         m.repo = r.origin();
                     }
@@ -1922,7 +1972,8 @@ impl Registry {
 
         // What each took the place of, where an older Limen left it.
         let mut leftovers = Vec::new();
-        for (name, r) in &resolved {
+        for r in resolved.values() {
+            let name = &r.name;
             // The user's own is the one directory `modules/local/<name>/`;
             // anything else a directory of its version under its owner's.
             // What is fetched is whole and checked by now, and is renamed
@@ -2110,20 +2161,10 @@ impl Registry {
             Pin::Website { owner, .. } => owner.clone(),
             Pin::AsGiven => None,
         };
-        if let Some(existing) = acc.get(&name) {
-            // One install puts one module of a name in place: the team's
-            // and an organization's of the same name are two installs.
-            let same_owner = match &existing.organization {
-                Some(of) => of_organization.as_deref() == Some(of.slug.as_str()),
-                None => of_organization.is_none(),
-            };
-            if !same_owner {
-                let _ = std::fs::remove_dir_all(&tempdir);
-                bail!(
-                    "{name} is needed here both as the team's module and as an organization's \
-                     of the same name: install the two one after the other"
-                );
-            }
+        // What it goes by: the team's `sysinfo` and an organization's
+        // `org1/sysinfo` are two modules, and may be installed together.
+        let id = goes_by(of_organization.as_deref(), &name);
+        if let Some(existing) = acc.get(&id) {
             if existing.version != version {
                 limen_proto::say!(
                     "[registry] warning: {name} resolved to v{} and v{version}; keeping v{}",
@@ -2137,40 +2178,23 @@ impl Registry {
         // Its dependencies, read before anything of it is kept: a line
         // written as a repository — as manifests were before modules came
         // from the website — is one to change, and the module is not
-        // installed with it. Nor with a module of another publisher's to
-        // install, which this Limen does not do.
+        // installed with it.
         let refused = |why: String| {
             let _ = std::fs::remove_dir_all(&tempdir);
-            anyhow::anyhow!("{name} {version} was not installed: {why}")
+            anyhow::anyhow!("{id} {version} was not installed: {why}")
         };
         let dependencies = manifest.dependencies_read().map_err(&refused)?;
-        for (_, dependency, optional) in &dependencies {
-            if let limen_proto::Dependency::Module {
-                owner: Some(owner),
-                name: other,
-                ..
-            } = dependency
-                && !optional
-            {
-                return Err(refused(format!(
-                    "it needs {}",
-                    crate::source::no_other_publishers(owner, other)
-                )));
-            }
-        }
         // And the modules here that need this one: a version that takes
         // from one of them what it has is not installed.
         // (What needs a module by its name needs the team's: an
-        // organization's of that name is another module.)
+        // organization's of that name is another module, needed by its
+        // owner and name.)
         if from_website.is_some()
-            && of_organization.is_none()
             && let Some(broken) = here.needs.iter().find(|need| {
-                need.on == name
-                    && need.by != name
+                need.on == id
+                    && need.by != id
                     && !acc.contains_key(&need.by)
-                    && here
-                        .running(&name)
-                        .is_some_and(|now| need.allows(&now.version))
+                    && here.has(&id).is_some_and(|now| need.allows(&now))
                     && !need.allows(&version)
             })
         {
@@ -2305,8 +2329,9 @@ impl Registry {
 
         // Record before recursing so a dependency cycle terminates.
         acc.insert(
-            name.clone(),
+            id.clone(),
             Resolved {
+                name: name.clone(),
                 version,
                 source: spec,
                 tempdir: tempdir.clone(),
@@ -2327,7 +2352,7 @@ impl Registry {
                         _ => LockOwner::Team,
                     }),
                 organization,
-                needs: needs_of(&manifest),
+                needs: needs_of(&manifest, &id),
                 wanted_by,
             },
         );
@@ -2348,15 +2373,18 @@ impl Registry {
                     self.resolve(SourceSpec::Path { path }, None, None, here, catalogue, acc)
                         .with_context(|| format!("dependency {key} of {name}"))?;
                 }
+                // Another module: the team's by its name, another
+                // owner's by owner and name — each by its own owner's
+                // rules.
                 limen_proto::Dependency::Module {
+                    owner,
                     name: on,
                     requirement,
-                    ..
                 } => {
                     let need = Need {
-                        by: name.clone(),
+                        by: id.clone(),
                         by_version: manifest.module.version.clone(),
-                        on,
+                        on: goes_by(owner.as_deref(), &on),
                         requirement,
                     };
                     self.resolve_need(need, here, catalogue, acc)?;
@@ -2382,6 +2410,11 @@ impl Registry {
     ) -> Result<()> {
         use crate::website::{self, Wait, WebError};
         let on = need.on.clone();
+        // Whose it is: a name alone is the team's.
+        let (owner, plain) = match on.split_once('/') {
+            Some((owner, name)) => (Some(owner.to_string()), name.to_string()),
+            None => (None, on.clone()),
+        };
         // Being installed with it: the one version there will be.
         if let Some(coming) = acc.get(&on) {
             if need.allows(&coming.version) {
@@ -2401,8 +2434,27 @@ impl Registry {
                 ),
             }));
         }
+        // An organization's, here already at a version that will do.
+        if owner.is_some() && here.has(&on).is_some_and(|now| need.allows(&now)) {
+            return Ok(());
+        }
+        // Another owner's module is installed in a workspace: with none,
+        // this Limen does not install one, as a dependency either.
+        if let Some(owner) = &owner
+            && self.member().is_none()
+            && !website::organizations_installable()
+        {
+            bail!(
+                "{} {} was not installed: it needs {}",
+                need.by,
+                need.by_version,
+                crate::source::no_other_publishers(owner, &plain)
+            );
+        }
         // What runs here under that name.
-        if let Some(runs) = here.running(&on) {
+        if owner.is_none()
+            && let Some(runs) = here.running(&on)
+        {
             // A name alone is the team's module. Somebody else's of that
             // name does not stand in for it, whatever its version: said,
             // as when the team's is asked for by itself.
@@ -2450,19 +2502,42 @@ impl Registry {
             .filter(|n| n.on == on && n.by != need.by)
             .collect();
 
-        let offered = match website::module(website::TEAM_SLUG, &on, Wait::Yes) {
-            Ok(offered) => offered,
-            Err(WebError::Missing { .. }) => {
-                bail!("{}, and the catalogue has no module {on}", need.said())
-            }
-            Err(no) => {
-                return Err(anyhow::Error::from(no).context(format!(
-                    "{on}, which {} needs, was not installed; try again later",
-                    need.by
-                )));
-            }
+        let offered = match &owner {
+            None => match website::module(website::TEAM_SLUG, &on, Wait::Yes) {
+                Ok(offered) => offered,
+                Err(WebError::Missing { .. }) => {
+                    bail!("{}, and the catalogue has no module {on}", need.said())
+                }
+                Err(no) => {
+                    return Err(anyhow::Error::from(no).context(format!(
+                        "{on}, which {} needs, was not installed; try again later",
+                        need.by
+                    )));
+                }
+            },
+            // Another owner's: what this user is shown of it. One they
+            // are not shown is said with both modules, and nothing is
+            // installed.
+            Some(owner) => match self.shown_of(owner, &plain) {
+                Ok(Some(offered)) => offered,
+                Ok(None) => bail!(
+                    "{}, and {on} is not a module {} shown. Nothing was installed",
+                    need.said(),
+                    match self.member() {
+                        Some(_) => "the current workspace is",
+                        None => "you are",
+                    }
+                ),
+                Err(e) => {
+                    return Err(
+                        e.context(format!("{on}, which {} needs, was not installed", need.by))
+                    );
+                }
+            },
         };
-        if let Some(why) = website::needs_newer_limen(&on, &offered.owner) {
+        if owner.is_none()
+            && let Some(why) = website::needs_newer_limen(&on, &offered.owner)
+        {
             bail!("{why}");
         }
         // Newest first; those for another Limen than this are not offered.
@@ -2548,10 +2623,12 @@ impl Registry {
                 has()
             )));
         };
-        let spec = SourceSpec::Website { name: on.clone() };
+        let spec = SourceSpec::Website {
+            name: plain.clone(),
+        };
         let pin = Pin::Website {
-            owner: None,
-            name: on,
+            owner,
+            name: plain,
             version: version.to_string(),
         };
         self.resolve(spec, Some(pin), Some(need), here, catalogue, acc)
@@ -2797,7 +2874,12 @@ impl Registry {
         use crate::organizations::fingerprint;
         let on_record = crate::Organizations::load(&self.home)?;
         let mut to_record = Vec::new();
-        for (name, r) in resolved {
+        // What was asked for first, and then what it needs: the user is
+        // asked about the organization they chose before any other.
+        let mut all: Vec<&Resolved> = resolved.values().collect();
+        all.sort_by_key(|r| r.wanted_by.is_some());
+        for r in all {
+            let name = &r.name;
             let Some(of) = &r.organization else {
                 continue;
             };

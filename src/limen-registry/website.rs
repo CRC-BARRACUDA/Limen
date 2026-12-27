@@ -324,6 +324,23 @@ impl Member<'_> {
     }
 }
 
+/// A module and its versions, as a member of this workspace is shown
+/// them: [`module`], with the workspace's private versions among them.
+pub fn module_in(member: &Member, owner: &str, name: &str) -> Result<Module, MemberError> {
+    plain("module", owner)?;
+    plain("module", name)?;
+    let found: Module = member.get(&["modules", owner, name])?;
+    if found.name != name || found.owner.slug() != Some(owner) {
+        return Err(WebError::Unavailable(format!(
+            "asked for {owner}/{name}, answered with {}/{}",
+            found.owner.slug().unwrap_or("?"),
+            found.name
+        ))
+        .into());
+    }
+    Ok(found)
+}
+
 /// One version of a module, as a member of this workspace is shown it:
 /// [`version`], with the workspace's private versions among those there
 /// are. `latest` is the newest this workspace is shown.
