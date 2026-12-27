@@ -285,7 +285,7 @@ fn quoted(value: &str) -> String {
 /// another address of this one — and is an error, so the token is never
 /// sent on by what an answer says. Which addresses may be asked this way
 /// is the caller's to keep narrow: the website's `/workspaces…` only.
-pub(crate) fn ask_signed_in(url: &str, token: &str) -> Result<Response> {
+pub(crate) fn ask_signed_in(url: &str, token: &str, to_file: Option<&Path>) -> Result<Response> {
     use std::io::Write;
     use std::process::Stdio;
     // One line of the config is one header: a token that is not one line
@@ -298,14 +298,26 @@ pub(crate) fn ask_signed_in(url: &str, token: &str) -> Result<Response> {
         quoted(url),
         quoted(&format!("Authorization: Bearer {token}"))
     );
-    let mut child = Command::new("curl")
-        .args(["-sS", "--globoff", "--proto", "=http,https"])
-        .args(["--connect-timeout", "10", "--max-time"])
-        .arg(
-            PATIENCE
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .to_string(),
-        )
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "--globoff", "--proto", "=http,https"])
+        .args(["--connect-timeout", "10"]);
+    // A file is given as long as it keeps coming; an answer, so long.
+    match to_file {
+        Some(file) => {
+            let _ = std::fs::remove_file(file);
+            cmd.args(["--speed-limit", "1024", "--speed-time", "30"])
+                .arg("-o")
+                .arg(file);
+        }
+        None => {
+            cmd.arg("--max-time").arg(
+                PATIENCE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .to_string(),
+            );
+        }
+    }
+    let mut child = cmd
         .arg("-w")
         .arg("\n@@LIMEN_META@@ %{http_code} %header{retry-after}|%header{etag}|%{redirect_url}")
         .args(["--config", "-"])
@@ -323,12 +335,34 @@ pub(crate) fn ask_signed_in(url: &str, token: &str) -> Result<Response> {
         .context("handing curl its request")?;
     let out = child.wait_with_output().context("waiting for curl")?;
     if !out.status.success() {
+        if let Some(file) = to_file {
+            let _ = std::fs::remove_file(file);
+            if out.status.code() == Some(23) {
+                return Err(CannotWrite(format!(
+                    "{} could not be written ({}): is the disk full, or the folder read-only?",
+                    file.display(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ))
+                .into());
+            }
+        }
         bail!(
             "no answer from {url}: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let (answer, onward) = answered(out.stdout, url)?;
+    let (mut answer, onward) = answered(out.stdout, url)?;
+    // What went to the file in place of what was asked for — an error's
+    // body — is the answer's body, and is not left to be taken for a
+    // download.
+    if let Some(file) = to_file
+        && !(200..300).contains(&answer.status)
+    {
+        if std::fs::metadata(file).is_ok_and(|m| m.len() <= MAX_ERROR_BODY) {
+            answer.body = std::fs::read(file).unwrap_or_default();
+        }
+        let _ = std::fs::remove_file(file);
+    }
     if matches!(answer.status, 300..=399) && answer.status != 304 {
         bail!(
             "{url} sends the request on{}, and a request that carries the sign-in is never \

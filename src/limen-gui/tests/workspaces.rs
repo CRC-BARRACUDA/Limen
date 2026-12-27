@@ -113,6 +113,32 @@ fn wait<T>(worker: &Worker, mut want: impl FnMut(Event) -> Option<T>) -> T {
     }
 }
 
+/// What one asking for the list of modules brought: the modules, and
+/// why the workspace's own were not among them, if they were not.
+fn modules(
+    worker: &Worker,
+) -> (
+    Vec<limen_registry::RemoteModule>,
+    Option<(String, MemberError)>,
+) {
+    worker.send(Command::ListRemote);
+    let (mut found, mut no) = (Vec::new(), None);
+    wait(worker, |e| match e {
+        Event::RemoteFound(m) => {
+            found.push(m);
+            None
+        }
+        Event::NoWorkspaceList { workspace, why } => {
+            no = Some((workspace, why));
+            None
+        }
+        Event::RemoteDone(end) => Some(end),
+        _ => None,
+    })
+    .expect("the list");
+    (found, no)
+}
+
 fn listed(worker: &Worker) -> Result<Vec<Workspace>, MemberError> {
     worker.send(Command::ListWorkspaces);
     wait(worker, |e| match e {
@@ -172,6 +198,59 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
     assert_eq!(used[0], used[1]);
     assert_eq!(state.lock().unwrap().given, 1, "one refresh");
 
+    // With no workspace the list is the one anybody is shown, asked with
+    // no sign-in. In a workspace it is that workspace's: its private
+    // modules among them, each marked, with the workspace it is through.
+    use support::{Org, TEAM, entry};
+    let org1 = Org::new("org1", "Org One");
+    web.catalogue(&[("sysinfo", "", "1.0.0")]);
+    web.members_only("/site/api/v1/workspaces/id-dev/", "*");
+    web.listed_in(
+        "id-dev",
+        &[
+            entry(TEAM, "sysinfo", "1.0.0", "public"),
+            entry(&org1.owner(), "secret-probe", "0.3.0", "private"),
+        ],
+    );
+    let names = |found: &[limen_registry::RemoteModule]| -> Vec<String> {
+        found.iter().map(|m| m.name.clone()).collect()
+    };
+    let (found, no) = modules(&worker);
+    assert_eq!(names(&found), ["sysinfo"]);
+    assert!(no.is_none() && found[0].through.is_none());
+    assert!(
+        web.requests("/site/api/v1/modules")
+            .iter()
+            .all(|head| !head.contains("Authorization"))
+    );
+    worker.send(Command::Workspace(Some(current(
+        "id-dev",
+        "dev",
+        "Development",
+    ))));
+    let (found, no) = modules(&worker);
+    assert!(no.is_none(), "{no:?}");
+    assert_eq!(names(&found), ["org1/secret-probe", "sysinfo"]);
+    let private = &found[0];
+    assert!(private.private);
+    assert_eq!(private.owner.as_ref().unwrap().name, "Org One");
+    assert_eq!(private.through.as_deref(), Some("Development"));
+    assert!(!found[1].private && found[1].owner.is_none());
+    // A workspace this user has no access to: said, and the list is the
+    // one anybody is shown.
+    web.members_only("/site/api/v1/workspaces/id-other/", "nobody-has-this");
+    worker.send(Command::Workspace(Some(current(
+        "id-other", "other", "Other",
+    ))));
+    let (found, no) = modules(&worker);
+    assert_eq!(names(&found), ["sysinfo"]);
+    assert_eq!(no, Some(("Other".to_string(), MemberError::AccessEnded)));
+    worker.send(Command::Workspace(Some(current(
+        "id-dev",
+        "dev",
+        "Development",
+    ))));
+
     // Somebody else signed in: the token in memory was the last user's,
     // and is not used for them.
     worker.send(Command::SignInChanged);
@@ -187,6 +266,13 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
     let no = listed(&worker).unwrap_err();
     assert!(matches!(no, MemberError::NotSignedIn(_)), "{no:?}");
     assert_eq!(bearers().len(), asked);
+    // And the workspace's modules are not shown to them: the list is the
+    // one anybody is shown, and the private module is not in it.
+    let (found, no) = modules(&worker);
+    assert_eq!(names(&found), ["sysinfo"]);
+    let (through, why) = no.expect("said");
+    assert_eq!(through, "Development");
+    assert!(matches!(why, MemberError::NotSignedIn(_)), "{why:?}");
     assert!(
         state.lock().unwrap().refused.is_empty(),
         "no spent token was sent"

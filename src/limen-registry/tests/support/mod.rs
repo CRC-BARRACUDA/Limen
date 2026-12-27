@@ -61,6 +61,9 @@ pub struct Fake {
     routes: Mutex<HashMap<String, Vec<Reply>>>,
     /// Every request: its path, and its headers as they were sent.
     asked: Mutex<Vec<(String, String)>>,
+    /// What only a member is shown: a path's beginning, and the token of
+    /// the one who is a member there (`*`: whoever is signed in).
+    members: Mutex<Vec<(String, String)>>,
 }
 
 /// The team, as the website names the owner of its modules.
@@ -97,7 +100,38 @@ impl Fake {
         let head = String::from_utf8_lossy(&seen).into_owned();
         let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
         self.asked.lock().unwrap().push((path.clone(), head.clone()));
-        let mut reply = {
+        // What only a member is shown: nobody without a token, and not
+        // somebody with another's.
+        let bearer = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Authorization: Bearer "))
+            .map(|t| t.trim().to_string());
+        let guard = {
+            let members = self.members.lock().unwrap();
+            let lower = path.to_lowercase();
+            members
+                .iter()
+                .find(|(prefix, _)| lower.starts_with(prefix))
+                .cloned()
+        };
+        let refused = match (&guard, &bearer) {
+            (None, _) => None,
+            (Some(_), None) => Some(
+                Reply::new(
+                    401,
+                    r#"{"error":"unauthorized","error_description":"sign in"}"#,
+                )
+                .header("WWW-Authenticate", "Bearer"),
+            ),
+            (Some((_, token)), Some(sent)) if token == "*" || token == sent => None,
+            (Some(_), Some(_)) => Some(Reply::new(
+                404,
+                r#"{"error":"workspace_not_found","error_description":"no such workspace"}"#,
+            )),
+        };
+        let mut reply = if let Some(refused) = refused {
+            refused
+        } else {
             let mut routes = self.routes.lock().unwrap();
             match routes.get_mut(&path.to_lowercase()) {
                 Some(turns) if turns.len() > 1 => turns.remove(0),
@@ -128,6 +162,59 @@ impl Fake {
             std::thread::sleep(reply.pause);
         }
         let _ = stream.write_all(rest);
+    }
+
+    /// What is under `prefix` is shown to the one whose token is `token`
+    /// only (`*`: to whoever is signed in): asked with no token it answers
+    /// `401`, with another's `404 workspace_not_found` — as the website
+    /// does for one who is not a member.
+    pub fn members_only(&self, prefix: &str, token: &str) {
+        let mut members = self.members.lock().unwrap();
+        members.retain(|(p, _)| p != &prefix.to_lowercase());
+        members.push((prefix.to_lowercase(), token.to_string()));
+    }
+
+    /// What a member of the workspace `id` is shown as the list of
+    /// modules: these entries ([`entry`]), under `/site`.
+    pub fn listed_in(&self, id: &str, entries: &[String]) {
+        self.put(
+            &format!("/site/api/v1/workspaces/{id}/modules"),
+            200,
+            format!(r#"{{"modules":[{}]}}"#, entries.join(",")),
+        );
+    }
+
+    /// [`Fake::publish_of`], on the member's routes of the workspace `id`:
+    /// a version its members are shown, `visibility` `private` or
+    /// `public`. It is also the latest there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_in(
+        &self,
+        id: &str,
+        org: &Org,
+        name: &str,
+        version: &str,
+        dir: &Path,
+        signature: Option<&[u8]>,
+        visibility: &str,
+    ) {
+        let source = archive(&format!("{name}-{version}"), dir);
+        let module = format!("/site/api/v1/workspaces/{id}/modules/{}/{name}", org.slug);
+        let at = format!("{module}/versions/{version}");
+        let signed = signature
+            .map(|s| format!(r#""{}""#, base64(s)))
+            .unwrap_or("null".into());
+        let document = format!(
+            r#"{{"name":"{name}","owner":{},"repo":"","version":"{version}",
+                "visibility":"{visibility}","commit":"0123456789abcdef",
+                "signature":{signed},"source":{{"size":{},"sha256":"{}"}},"assets":[]}}"#,
+            org.owner(),
+            source.len(),
+            sha256(&source),
+        );
+        self.put(&format!("{at}/source"), 200, source);
+        self.put(&at, 200, document.clone());
+        self.put(&format!("{module}/versions/latest"), 200, document);
     }
 
     pub fn put(&self, path: &str, status: u16, body: impl Into<Vec<u8>>) {
@@ -480,6 +567,27 @@ pub fn team() -> &'static limen_sign::testing::Signer {
 pub fn stranger() -> &'static limen_sign::testing::Signer {
     static KEY: OnceLock<limen_sign::testing::Signer> = OnceLock::new();
     KEY.get_or_init(|| limen_sign::testing::Signer::new("a stranger"))
+}
+
+/// A module as a list of the website's has it: `owner` as the website
+/// names it ([`TEAM`], [`Org::owner`]), `visibility` `public` or `private`.
+pub fn entry(owner: &str, name: &str, version: &str, visibility: &str) -> String {
+    format!(
+        r#"{{"name":"{name}","owner":{owner},"repo":"","version":"{version}",
+            "visibility":"{visibility}","language":"python"}}"#
+    )
+}
+
+/// Somebody signed in, with this token and no other.
+pub struct Bearer(pub &'static str);
+
+impl limen_registry::SignedIn for Bearer {
+    fn token(&self) -> Result<String, limen_registry::MemberError> {
+        Ok(self.0.to_string())
+    }
+    fn renewed(&self) -> Result<String, limen_registry::MemberError> {
+        Ok(self.0.to_string())
+    }
 }
 
 /// An organization, as the website knows it.

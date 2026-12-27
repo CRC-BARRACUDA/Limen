@@ -5,7 +5,7 @@ use crate::website::{self, Wait, WebError};
 
 /// A module of the website's catalogue, as it is shown **before** it is
 /// installed. Everything here is what the catalogue says of it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RemoteModule {
     /// The module's name: what it is installed by, and what tells one module
     /// from another.
@@ -27,6 +27,27 @@ pub struct RemoteModule {
     /// Why it cannot be installed here, if it cannot: it needs another
     /// Limen than this one — "needs Limen >=1.2.0; this is Limen 1.0.0".
     pub needs_limen: Option<String>,
+    /// The organization that publishes it; `None` for the team's. An
+    /// organization's module is installed by its full name, which is what
+    /// `name` then holds: `org1/sysinfo`.
+    pub owner: Option<RemoteOwner>,
+    /// The version offered is private: shown to this workspace's members,
+    /// not to everybody.
+    pub private: bool,
+    /// The workspace it is shown through, by its name: the one Limen works
+    /// in. `None` for a list that was asked for with no workspace.
+    pub through: Option<String>,
+}
+
+/// The organization a module in the list is published by, as the website
+/// names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteOwner {
+    pub slug: String,
+    /// Its name, for showing; its short name when it has none.
+    pub name: String,
+    /// The organization no longer exists: the module gets no updates.
+    pub gone: bool,
 }
 
 /// The modules there are to install on this machine, by name.
@@ -46,6 +67,30 @@ pub fn list_modules(wait: Wait) -> Result<Vec<RemoteModule>, WebError> {
 /// Empty when it never was.
 pub fn remembered_modules() -> Vec<RemoteModule> {
     shown(website::remembered_team_modules())
+}
+
+/// The modules there are to install for a member of a workspace: the
+/// team's, and the organizations' that this workspace is shown — public
+/// ones, and its private ones, each marked. A module of an owner of a kind
+/// this Limen does not know is left out, as from [`list_modules`].
+///
+/// Asked as that member, and never from what is kept: an error says which
+/// it is — not signed in, access ended, or the website away.
+pub fn list_modules_in(
+    member: &website::Member,
+) -> Result<Vec<RemoteModule>, website::MemberError> {
+    let listed = website::catalogue_in(member)?;
+    Ok(shown(
+        listed
+            .into_iter()
+            .filter(|m| {
+                matches!(
+                    m.owner,
+                    website::Owner::Team | website::Owner::Workspace { .. }
+                )
+            })
+            .collect(),
+    ))
 }
 
 fn shown(listed: Vec<website::CatalogueEntry>) -> Vec<RemoteModule> {
@@ -84,7 +129,27 @@ fn shown(listed: Vec<website::CatalogueEntry>) -> Vec<RemoteModule> {
                 },
                 needs_limen: limen_proto::needs_another_limen(m.limen.as_deref()),
                 version: Some(m.version),
-                name: m.name,
+                private: m.visibility == "private",
+                through: None,
+                // An organization's goes by its full name.
+                name: match m.owner.slug() {
+                    Some(slug) if !m.owner.is_team() => format!("{slug}/{}", m.name),
+                    _ => m.name,
+                },
+                owner: match &m.owner {
+                    website::Owner::Workspace {
+                        slug, name, gone, ..
+                    } => Some(RemoteOwner {
+                        slug: slug.clone(),
+                        name: if name.is_empty() {
+                            slug.clone()
+                        } else {
+                            name.clone()
+                        },
+                        gone: *gone,
+                    }),
+                    _ => None,
+                },
                 repo: m.repo,
                 capabilities: m.capabilities,
                 tags: m.tags,

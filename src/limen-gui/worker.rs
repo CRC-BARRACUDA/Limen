@@ -114,6 +114,8 @@ pub enum Command {
     /// Ask the website which workspaces the signed-in user belongs to:
     /// answered with [`Event::Workspaces`].
     ListWorkspaces,
+    /// The workspace Limen works in is now this one; `None`: no workspace.
+    Workspace(Option<limen_core::workspace::CurrentWorkspace>),
     /// Somebody signed in, or out: what the worker holds of the sign-in
     /// was the last user's, and is let go of.
     SignInChanged,
@@ -201,6 +203,13 @@ pub enum Event {
     /// The signed-in user's workspaces that use Limen, as the website has
     /// them — or why it did not say.
     Workspaces(Result<Vec<limen_registry::website::Workspace>, limen_registry::MemberError>),
+    /// The current workspace's modules were not listed — nobody is signed
+    /// in, or access to it ended: the list that follows is the one anybody
+    /// is shown. `workspace` is its name.
+    NoWorkspaceList {
+        workspace: String,
+        why: limen_registry::MemberError,
+    },
     /// An install stopped at a question: the module is an organization's,
     /// signed by a key of its own, and the user has not agreed to that
     /// organization or not confirmed that key. Nothing was installed.
@@ -383,6 +392,17 @@ fn the_session(
         *slot = limen_core::workspace::session(&config);
     }
     slot.clone()
+}
+
+/// The workspace Limen works in and the sign-in to ask in it with, if
+/// there is a workspace and signing in is set up at all.
+fn member_now(
+    workspace: &Option<limen_core::workspace::CurrentWorkspace>,
+    session: &mut Option<std::sync::Arc<limen_core::account::Session>>,
+) -> Option<limen_core::workspace::Member> {
+    let workspace = workspace.clone()?;
+    let session = the_session(session)?;
+    Some(limen_core::workspace::Member { workspace, session })
 }
 
 /// What to say of an install that did not go through. Refused as not signed
@@ -746,8 +766,11 @@ fn run(
     cmd_tx: Sender<Command>,
     bundle_at_start: bool,
 ) {
-    // The sign-in to ask the website with as a member, once it is needed.
+    // The sign-in to ask the website with as a member, once it is needed,
+    // and the workspace to ask in: the setting's, until the window says
+    // another.
     let mut session: Option<std::sync::Arc<limen_core::account::Session>> = None;
+    let mut workspace = limen_core::workspace::current();
     // Before any module is loaded: what an older Limen installed is moved
     // to where this one keeps it.
     prepare_modules(&evt_tx);
@@ -794,6 +817,9 @@ fn run(
             Command::SignInChanged => {
                 session = None;
             }
+            Command::Workspace(to) => {
+                workspace = to;
+            }
             Command::ListWorkspaces => {
                 let evt = evt_tx.clone();
                 let who = the_session(&mut session);
@@ -811,7 +837,33 @@ fn run(
                 // Off-thread so the worker stays responsive: the website's
                 // catalogue is the whole list in one answer.
                 let evt = evt_tx.clone();
+                let member = member_now(&workspace, &mut session);
                 thread::spawn(move || {
+                    // In a workspace: what its members are shown — its
+                    // private modules among them. Asked as a member, or the
+                    // list is the one anybody is shown, and that is said.
+                    if let Some(member) = member {
+                        use limen_registry::{MemberError, WebError};
+                        match limen_registry::list_modules_in(&member.asking()) {
+                            Ok(modules) => {
+                                for mut m in modules {
+                                    m.through = Some(member.workspace.name.clone());
+                                    let _ = evt.send(Event::RemoteFound(m));
+                                }
+                                let _ = evt.send(Event::RemoteDone(Ok(())));
+                                return;
+                            }
+                            // The website away is the website away: said
+                            // by the public list's own failure, below.
+                            Err(MemberError::Web(WebError::Unavailable(_) | WebError::Busy)) => {}
+                            Err(why) => {
+                                let _ = evt.send(Event::NoWorkspaceList {
+                                    workspace: member.workspace.name.clone(),
+                                    why,
+                                });
+                            }
+                        }
+                    }
                     match limen_registry::list_modules(limen_registry::Wait::Yes) {
                         Ok(modules) => {
                             for m in modules {

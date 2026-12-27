@@ -83,6 +83,7 @@ mod tests {
             capabilities: vec![],
             tags: vec![],
             needs_limen: None,
+            ..Default::default()
         }
     }
 

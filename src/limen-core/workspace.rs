@@ -27,6 +27,16 @@ pub struct Member {
     pub session: Arc<Session>,
 }
 
+impl Member {
+    /// As the website's client takes it.
+    pub fn asking(&self) -> website::Member<'_> {
+        website::Member {
+            workspace: &self.workspace.id,
+            who: self.session.as_ref(),
+        }
+    }
+}
+
 /// The sign-in made in Limen's window, from the keychain: `None` when
 /// signing in is not set up for this platform. Nothing is asked of anybody
 /// until a token is.

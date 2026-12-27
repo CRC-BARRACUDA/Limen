@@ -291,10 +291,46 @@ pub trait SignedIn {
 /// [`MemberError::SignedOut`]. Nothing else is asked twice: an outage is
 /// not a reason to spend a refresh.
 pub fn member_as(under: &[&str], who: &dyn SignedIn) -> Result<Vec<u8>, MemberError> {
-    match member(under, &who.token()?) {
-        Err(MemberError::SignedOut) => member(under, &who.renewed()?),
+    member_as_to(under, who, None)
+}
+
+/// [`member_as`], with the answer written to `to_file` when it is a file
+/// that was asked for.
+fn member_as_to(
+    under: &[&str],
+    who: &dyn SignedIn,
+    to_file: Option<&Path>,
+) -> Result<Vec<u8>, MemberError> {
+    match member_to(under, &who.token()?, to_file) {
+        Err(MemberError::SignedOut) => member_to(under, &who.renewed()?, to_file),
         answer => answer,
     }
+}
+
+/// A workspace to ask the website in, as one of its members: the
+/// workspace's id, and the sign-in.
+#[derive(Clone, Copy)]
+pub struct Member<'a> {
+    pub workspace: &'a str,
+    pub who: &'a dyn SignedIn,
+}
+
+impl Member<'_> {
+    /// What is at `under` this workspace, as this member is shown it.
+    fn get<T: DeserializeOwned>(&self, under: &[&str]) -> Result<T, MemberError> {
+        let mut parts = vec![self.workspace];
+        parts.extend_from_slice(under);
+        Ok(parse(&member_as(&parts, self.who)?)?)
+    }
+}
+
+/// The modules a member of this workspace is shown: the public catalogue,
+/// and the workspace's private versions — its own, and those passed on to
+/// it. Asked each time and kept nowhere: what one user may see is not left
+/// on the disk for the next.
+pub fn catalogue_in(member: &Member) -> Result<Vec<CatalogueEntry>, MemberError> {
+    let listed: Catalogue = member.get(&["modules"])?;
+    Ok(listed.entries())
 }
 
 /// A workspace the user belongs to that uses Limen, as the website lists
@@ -464,9 +500,17 @@ pub fn remembered_keys(id: &str) -> Option<KeyList> {
 ///
 /// What a refusal means is told apart here: see [`MemberError`].
 pub fn member(under: &[&str], token: &str) -> Result<Vec<u8>, MemberError> {
+    member_to(under, token, None)
+}
+
+fn member_to(under: &[&str], token: &str, to_file: Option<&Path>) -> Result<Vec<u8>, MemberError> {
     let address = member_address(under)?;
-    let answer = http::ask_signed_in(&address, token)
-        .map_err(|e| WebError::Unavailable(format!("{e:#}")))?;
+    let answer = http::ask_signed_in(&address, token, to_file).map_err(|e| match e
+        .downcast_ref::<http::CannotWrite>()
+    {
+        Some(here) => WebError::NotSaved(here.0.clone()),
+        None => WebError::Unavailable(format!("{e:#}")),
+    })?;
     match answer.status {
         401 => Err(MemberError::SignedOut),
         404 if serde_json::from_slice::<ErrorBody>(&answer.body)

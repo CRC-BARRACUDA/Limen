@@ -117,6 +117,12 @@ none_match = "No modules match."
 none_favorite = "No favourites yet — star a module to keep it at the top."
 favorite_add = "Add to favourites"
 favorite_remove = "Remove from favourites"
+mark_private = "private"
+by_organization = "by {name}"
+organization_hint = "Published by {name} ({slug}), not by the Limen team. Its signature is checked against {name}'s own keys on install."
+organization_gone = "The organization that published it no longer exists. It gets no updates."
+private_hint = "A private version: shown to the members of {workspace}, not to everybody."
+private_hint_plain = "A private version: shown to the members of a workspace, not to everybody."
 
 [modules.category]
 button = "Categories"
@@ -219,6 +225,9 @@ unsigned_hint = "Limen installs from the website only what the Limen team signed
 [workspace]
 none = "No workspace"
 hint = "The workspace Limen works in. Its modules are offered, its private ones among them."
+signed_out = "{name}: you are not signed in, so its modules are not shown. The list is the one everybody sees."
+no_access = "{name}: you no longer have access to this workspace. The list is the one everybody sees."
+not_listed = "{name}: the website did not list its modules. The list is the one everybody sees."
 
 # The question before an organization's module is installed. It is not the
 # routine "install?": the fingerprints are what the user is asked to look at,

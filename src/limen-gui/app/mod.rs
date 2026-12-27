@@ -1319,6 +1319,19 @@ impl LimenApp {
                     // "no workspace".
                     self.push_log(format!("[workspace] the workspaces were not listed: {no}"));
                 }
+                Event::NoWorkspaceList { workspace, why } => {
+                    use limen_registry::MemberError;
+                    let key = match &why {
+                        MemberError::AccessEnded => "workspace.no_access",
+                        MemberError::NotSignedIn(_) | MemberError::SignedOut => {
+                            "workspace.signed_out"
+                        }
+                        MemberError::Web(_) => "workspace.not_listed",
+                    };
+                    let text = i18n::t(key).replace("{name}", &workspace);
+                    self.push_log(format!("[workspace] {workspace}: {why}"));
+                    self.pending_notice = Some((ui::toast::Level::Warning, text));
+                }
                 Event::OrganizationQuestion { asked, question } => {
                     self.push_log(format!("[modules] {question}"));
                     let asking = asking(&question);

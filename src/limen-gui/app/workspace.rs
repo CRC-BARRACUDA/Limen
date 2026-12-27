@@ -98,6 +98,11 @@ impl LimenApp {
         if who == self.workspaces_for {
             return;
         }
+        // Whose modules are listed changes with who is signed in — once a
+        // workspace is the current one.
+        if self.workspaces_for.is_some() || self.workspace.is_some() {
+            self.remote_fetched = false;
+        }
         self.workspaces_for = who.clone();
         self.workspaces.clear();
         // What the worker holds of the sign-in is the last user's.
@@ -113,7 +118,8 @@ impl LimenApp {
     }
 
     /// The user picked a workspace, or none: kept in the settings, for
-    /// `limen-cli` too.
+    /// `limen-cli` too, and told to the worker. The list of modules is
+    /// asked for again: it is that workspace's now.
     pub(crate) fn choose_workspace(&mut self, to: Option<CurrentWorkspace>) {
         if let Err(e) = limen_core::workspace::set_current(to.as_ref()) {
             self.status = format!("the workspace was not changed: {e:#}");
@@ -125,6 +131,8 @@ impl LimenApp {
             None => "no workspace".to_string(),
         };
         self.push_log(format!("[workspace] {}", self.status));
-        self.workspace = to;
+        self.workspace = to.clone();
+        self.worker.send(Command::Workspace(to));
+        self.remote_fetched = false;
     }
 }

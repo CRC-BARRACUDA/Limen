@@ -596,6 +596,39 @@ fn button_size(ui: &egui::Ui, labels: &[&str]) -> egui::Vec2 {
     egui::vec2(widest + 40.0, ui.spacing().interact_size.y)
 }
 
+/// Whose a module in the list is, when it is an organization's: its name.
+fn owner_badge(ui: &mut egui::Ui, owner: &limen_registry::RemoteOwner) {
+    let text = i18n::t("modules.by_organization").replace("{name}", &owner.name);
+    let hint = if owner.gone {
+        i18n::t("modules.organization_gone")
+    } else {
+        i18n::t("modules.organization_hint")
+            .replace("{name}", &owner.name)
+            .replace("{slug}", &owner.slug)
+    };
+    ui.label(
+        egui::RichText::new(text)
+            .size(11.0)
+            .color(ui::color::ACCENT),
+    )
+    .on_hover_text(hint);
+}
+
+/// The mark of a private version, with the workspace it is shown through.
+fn private_badge(ui: &mut egui::Ui, through: Option<&str>) {
+    let text = i18n::t("modules.mark_private");
+    let hint = match through {
+        Some(workspace) => i18n::t("modules.private_hint").replace("{workspace}", workspace),
+        None => i18n::t("modules.private_hint_plain"),
+    };
+    ui.label(
+        egui::RichText::new(text)
+            .size(11.0)
+            .color(ui::color::WARNING),
+    )
+    .on_hover_text(hint);
+}
+
 /// An "available in the org, not installed" card, with an Install action.
 pub(crate) fn available_card(
     ui: &mut egui::Ui,
@@ -644,8 +677,16 @@ pub(crate) fn available_card(
                                         .color(ui::color::TEXT_MUTED),
                                 );
                             }
-                            // The list is the team's modules only.
-                            mark_badge_pending(ui, true);
+                            // The team's, or the organization it is
+                            // published by, named.
+                            match &r.owner {
+                                None => mark_badge_pending(ui, true),
+                                Some(owner) => owner_badge(ui, owner),
+                            }
+                            // Private: shown to this workspace's members.
+                            if r.private {
+                                private_badge(ui, r.through.as_deref());
+                            }
                             for cap in &r.capabilities {
                                 badge(ui, cap);
                             }
@@ -923,6 +964,7 @@ mod no_answer {
             capabilities: vec![],
             tags: vec![],
             needs_limen: None,
+            ..Default::default()
         }
     }
 
@@ -1071,6 +1113,45 @@ mod no_answer {
         let page = frame(&ctx, &remote, &Some(NoAnswer::Busy), true, false, vec![]);
         assert!(page.says(&i18n::t("modules.website_busy")));
         assert!(!page.says(&i18n::t("modules.website_down")));
+    }
+
+    /// A card says whose the module is — the organization, by its name,
+    /// in place of "official" — and marks a private version.
+    #[test]
+    fn a_card_names_the_organization_and_marks_a_private_version() {
+        let ctx = egui::Context::default();
+        ui::apply_theme(&ctx);
+        let theirs = RemoteModule {
+            name: "org1/probe".into(),
+            owner: Some(limen_registry::RemoteOwner {
+                slug: "org1".into(),
+                name: "Org One".into(),
+                gone: false,
+            }),
+            private: true,
+            through: Some("Development".into()),
+            ..listed("org1/probe")
+        };
+        let remote = [listed("alpha"), theirs];
+        let _ = frame(&ctx, &remote, &None, false, false, vec![]);
+        let page = frame(&ctx, &remote, &None, false, false, vec![]);
+        let official = i18n::t("modules.mark_official");
+        let by = i18n::t("modules.by_organization").replace("{name}", "Org One");
+        let private = i18n::t("modules.mark_private");
+        assert!(
+            page.says("org1/probe") && page.says(&by) && page.says(&private),
+            "{:?}",
+            page.texts
+        );
+        // One of each: the team's is official and not private, the
+        // organization's is neither called official.
+        let count = |text: &str| page.texts.iter().filter(|(t, _)| t == text).count();
+        assert_eq!(
+            (count(&official), count(&by), count(&private)),
+            (1, 1, 1),
+            "{:?}",
+            page.texts
+        );
     }
 
     /// "Try again" asks again — once, and not while the answer is awaited.
