@@ -11,6 +11,9 @@ use std::time::Duration;
 
 use limen_core::account::*;
 
+#[path = "../../limen-registry/tests/support/mod.rs"]
+mod support;
+
 #[test]
 fn base64url_is_rfc4648_without_padding() {
     for (raw, want) in [
@@ -432,6 +435,12 @@ fn keychain(dir: &std::path::Path, api: &str, token: &str) -> std::path::PathBuf
     file
 }
 
+fn keychain_named(dir: &std::path::Path, name: &str, api: &str, token: &str) -> std::path::PathBuf {
+    let file = dir.join(name);
+    std::fs::write(&file, serde_json::json!({ api: token }).to_string()).unwrap();
+    file
+}
+
 fn kept_in(file: &std::path::Path, api: &str) -> Option<String> {
     let all: HashMap<String, String> =
         serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
@@ -532,6 +541,17 @@ fn the_other_program() {
             assert!(!remember(&p, "rt-x"));
             assert!(matches!(restore(&p), Ok(None)));
         }
+        // Asking the website as a member, with the sign-in the keychain
+        // holds: each workspace named, and what came of it, on a line.
+        "member" => {
+            limen_registry::set_website(std::env::var("LIMEN_ACCOUNT_SITE").ok());
+            let session = Session::from_keychain(p);
+            for id in std::env::var("LIMEN_ACCOUNT_ASK").unwrap().split(',') {
+                let answer = limen_registry::website::member_as(&[id, "modules"], &session)
+                    .map(|body| String::from_utf8_lossy(&body).into_owned());
+                println!("ASKED {id} => {answer:?}");
+            }
+        }
         other => panic!("no such role: {other}"),
     }
 }
@@ -599,6 +619,192 @@ fn a_refused_token_is_forgotten_and_no_keychain_is_nobody_signed_in() {
         state.lock().unwrap().given,
         0,
         "nothing was asked for with no keychain"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another Limen asks the website for the modules of each workspace in
+/// `ask`, as the user the keychain is signed in as: what it said of each.
+fn asks_as_a_member(
+    api: &str,
+    home: &std::path::Path,
+    keychain: &std::path::Path,
+    site: &str,
+    ask: &[&str],
+) -> Vec<String> {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "the_other_program",
+            "--exact",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .env("LIMEN_ACCOUNT_ROLE", "member")
+        .env("LIMEN_ACCOUNT_PLATFORM", api)
+        .env("LIMEN_ACCOUNT_START", "0")
+        .env("LIMEN_ACCOUNT_SITE", site)
+        .env("LIMEN_ACCOUNT_ASK", ask.join(","))
+        .env("LIMEN_HOME", home)
+        .env("LIMEN_KEYCHAIN_FILE", keychain)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{said}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The test harness writes on the first of these lines before it.
+    said.lines()
+        .filter_map(|l| l.split_once("ASKED ").map(|(_, asked)| asked.to_string()))
+        .collect()
+}
+
+/// The bearer of each request the website got for `workspace`, in order.
+fn bearers(web: &support::Fake, workspace: &str) -> Vec<String> {
+    web.requests(&format!("/workspaces/{workspace}/"))
+        .iter()
+        .map(|head| {
+            head.lines()
+                .find_map(|l| l.strip_prefix("Authorization: Bearer "))
+                .unwrap_or("(none)")
+                .trim()
+                .to_string()
+        })
+        .collect()
+}
+
+/// What the website's answers to a member mean, each told from the others:
+/// `401` is answered by one refresh and one more question, and is "signed
+/// out" only after that; `404 workspace_not_found` is access ended, not a
+/// missing module and not an outage; `503` is an outage, which spends no
+/// refresh and changes nothing.
+#[test]
+fn the_websites_refusals_to_a_member_are_told_apart() {
+    let (_held, web) = support::site();
+    let (api, state) = rotating_platform("rt-0");
+    let dir = temp("member");
+    let keychain = keychain(&dir, &api, "rt-0");
+    let at = |id: &str| format!("/site/api/v1/workspaces/{id}/modules");
+    let no = |status: u16, code: &str| {
+        support::Reply::new(
+            status,
+            format!(r#"{{"error":"{code}","error_description":"x"}}"#),
+        )
+        .header("WWW-Authenticate", "Bearer")
+    };
+    web.put(&at("m-ok"), 200, "fine");
+    web.say(
+        &at("m-once"),
+        vec![
+            no(401, "unauthorized"),
+            support::Reply::new(200, "fine now"),
+        ],
+    );
+    web.say(&at("m-out"), vec![no(401, "unauthorized")]);
+    web.say(&at("m-gone"), vec![no(404, "workspace_not_found")]);
+    web.say(&at("m-nomodule"), vec![no(404, "module_not_found")]);
+    web.say(&at("m-down"), vec![no(503, "workspace_unavailable")]);
+    web.say(&at("m-idp"), vec![no(503, "idp_unavailable")]);
+    web.say(&at("m-odd"), vec![no(404, "not_found")]);
+
+    let ask = [
+        "m-ok",
+        "m-once",
+        "m-out",
+        "m-gone",
+        "m-nomodule",
+        "m-down",
+        "m-idp",
+        "m-odd",
+    ];
+    let said = asks_as_a_member(&api, &dir, &keychain, &web.site_api(), &ask);
+    let of = |id: &str| -> &str {
+        said.iter()
+            .find_map(|l| l.strip_prefix(&format!("{id} => ")))
+            .unwrap_or_else(|| panic!("{id} was asked: {said:?}"))
+    };
+
+    // The first question needs a token: one refresh, from the keychain.
+    assert_eq!(of("m-ok"), r#"Ok("fine")"#);
+    assert_eq!(bearers(web, "m-ok"), ["at-1"]);
+    // 401: one refresh, the question once more, and it is answered.
+    assert_eq!(of("m-once"), r#"Ok("fine now")"#);
+    assert_eq!(bearers(web, "m-once"), ["at-1", "at-2"]);
+    // 401 again with the fresh token: signed out, and not asked a third time.
+    assert_eq!(of("m-out"), "Err(SignedOut)");
+    assert_eq!(bearers(web, "m-out"), ["at-2", "at-3"]);
+    // The workspace is not there for this user: access ended.
+    assert_eq!(of("m-gone"), "Err(AccessEnded)");
+    // A module that is not there is that, as for anybody.
+    assert!(
+        of("m-nomodule").starts_with("Err(Web(Missing { code: \"module_not_found\""),
+        "{}",
+        of("m-nomodule")
+    );
+    // 503, whatever its code: an outage.
+    for id in ["m-down", "m-idp"] {
+        assert!(
+            of(id).starts_with("Err(Web(Unavailable("),
+            "{id}: {}",
+            of(id)
+        );
+    }
+    // A 404 that is not the registry's is not "access ended" either.
+    assert!(
+        of("m-odd").starts_with("Err(Web(Unavailable("),
+        "{}",
+        of("m-odd")
+    );
+    // None of those was asked twice, or spent a refresh.
+    for id in ["m-gone", "m-nomodule", "m-down", "m-idp", "m-odd"] {
+        assert_eq!(bearers(web, id), ["at-3"], "{id}");
+    }
+    let given = state.lock().unwrap().given;
+    assert_eq!(
+        given, 3,
+        "one refresh to begin with, and one for each 401 answered"
+    );
+    assert_eq!(state.lock().unwrap().refused, Vec::<String>::new());
+    // The sign-in is still there after all of it — a 401 from the website
+    // and an outage erase nothing.
+    assert_eq!(kept_in(&keychain, &api).as_deref(), Some("rt-3"));
+
+    // The platform no longer renews the sign-in: signed out, the website
+    // is not asked at all, and the dead token is gone.
+    let stale = keychain_named(&dir, "stale.json", &api, "rt-long-gone");
+    let said = asks_as_a_member(&api, &dir, &stale, &web.site_api(), &["m-stale"]);
+    assert_eq!(said, ["m-stale => Err(SignedOut)"]);
+    assert_eq!(kept_in(&stale, &api), None);
+    // Nobody signed in, and no keychain: said as that, and nobody is asked.
+    let empty = dir.join("empty.json");
+    let said = asks_as_a_member(&api, &dir, &empty, &web.site_api(), &["m-nobody"]);
+    assert!(
+        said[0].starts_with("m-nobody => Err(NotSignedIn(\"nobody is signed in"),
+        "{said:?}"
+    );
+    let said = asks_as_a_member(
+        &api,
+        &dir,
+        std::path::Path::new("unavailable"),
+        &web.site_api(),
+        &["m-nokeys"],
+    );
+    assert!(
+        said[0].contains("Err(NotSignedIn(") && said[0].contains("no keychain here"),
+        "{said:?}"
+    );
+    for id in ["m-stale", "m-nobody", "m-nokeys"] {
+        assert!(
+            bearers(web, id).is_empty(),
+            "{id}: the website was not asked"
+        );
+    }
+    assert_eq!(
+        state.lock().unwrap().given,
+        given,
+        "and no refresh was made"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

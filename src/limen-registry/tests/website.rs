@@ -4,7 +4,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use limen_registry::website::{self, Wait, WebError};
+use limen_registry::website::{self, MemberError, Wait, WebError};
 use support::{site, tmp, Reply};
 
 const P: &str = "/site/api/v1";
@@ -895,7 +895,10 @@ fn the_sign_in_goes_to_workspaces_on_the_website_and_nowhere_else() {
     // A token that is not one line of one word is not sent.
     for bad in ["", "two words", "a\nheader = \"X-Evil: 1\"", "a\r\nb"] {
         assert!(
-            matches!(website::member(&[], bad), Err(WebError::Unavailable(_))),
+            matches!(
+                website::member(&[], bad),
+                Err(MemberError::Web(WebError::Unavailable(_)))
+            ),
             "{bad:?}"
         );
     }
@@ -949,7 +952,7 @@ fn a_redirect_is_never_followed_with_the_sign_in() {
         );
         let no = website::member(&["w-2", "modules"], token).unwrap_err();
         assert!(
-            matches!(&no, WebError::Unavailable(why) if why.contains("never sent on")),
+            matches!(&no, MemberError::Web(WebError::Unavailable(why)) if why.contains("never sent on")),
             "{code} to {to}: {no}"
         );
     }

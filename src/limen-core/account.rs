@@ -702,3 +702,143 @@ pub fn restore(p: &Platform) -> Result<Option<(Tokens, Account)>> {
     let who = me(p, &t.access_token)?;
     Ok(Some((t, who)))
 }
+
+// --------------------------------------------------------------------------- //
+// The session, as the website is asked with it.
+// --------------------------------------------------------------------------- //
+
+/// Why there is no session to ask the website with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoSession {
+    /// The sign-in is kept in the system keychain, and there is none here
+    /// to read it from: a machine without one, or one that refused.
+    NoKeychain(String),
+    /// Nobody is signed in: the keychain holds nothing for this platform.
+    NotSignedIn,
+    /// The platform no longer renews the sign-in — it expired, or was
+    /// revoked: its own words. The keychain's entry is gone.
+    Ended(String),
+    /// The sign-in could not be renewed now — no network, the platform is
+    /// down, another Limen is in the middle of it. It is still there.
+    Unreachable(String),
+}
+
+impl std::fmt::Display for NoSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoSession::NoKeychain(why) => write!(
+                f,
+                "the sign-in made in Limen's window is kept in the system keychain, and there is \
+                 no keychain here to read it from ({why})"
+            ),
+            NoSession::NotSignedIn => {
+                write!(f, "nobody is signed in. Sign in in Limen's window first")
+            }
+            NoSession::Ended(said) => write!(
+                f,
+                "the platform no longer accepts the sign-in ({said}). Sign in again in Limen's window"
+            ),
+            NoSession::Unreachable(why) => write!(f, "the sign-in could not be renewed now: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for NoSession {}
+
+/// A sign-in to ask the website with: the access token, renewed when it is
+/// about to expire or when the website refused it.
+///
+/// `limen-cli` has one [from the keychain](Session::from_keychain) — the
+/// sign-in made in the window; it has none of its own. The token it gives
+/// is for the website's `/workspaces…` and nothing else
+/// (`limen_registry::website::member_as`).
+pub struct Session {
+    platform: Platform,
+    tokens: Mutex<Option<Tokens>>,
+}
+
+impl Session {
+    /// The sign-in the keychain holds, with nothing in memory yet: the
+    /// first token asked for is got by a refresh.
+    pub fn from_keychain(platform: Platform) -> Self {
+        Self {
+            platform,
+            tokens: Mutex::new(None),
+        }
+    }
+
+    /// A sign-in this Limen already has the tokens of.
+    pub fn holding(platform: Platform, tokens: Tokens) -> Self {
+        Self {
+            platform,
+            tokens: Mutex::new(Some(tokens)),
+        }
+    }
+
+    /// The access token. With `fresh`, a new one whatever time the last has
+    /// left: the website refused that one.
+    ///
+    /// A refresh is made in turn with every other Limen on this home, with
+    /// the keychain's token as it is at that moment ([`renew`]).
+    pub fn access(&self, fresh: bool) -> Result<String, NoSession> {
+        let mut held = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        if !fresh
+            && let Some(t) = held.as_ref()
+            && !t.expiring()
+        {
+            return Ok(t.access_token.clone());
+        }
+        let mine = held.as_ref().and_then(|t| t.refresh_token.clone());
+        let p = &self.platform;
+        let _turn = turn().map_err(|e| NoSession::Unreachable(e.to_string()))?;
+        // No keychain is only the end of it when nothing is in memory.
+        if mine.is_none() {
+            match kept(p) {
+                Err(NoKeychain(why)) => return Err(NoSession::NoKeychain(why)),
+                Ok(None) => return Err(NoSession::NotSignedIn),
+                Ok(Some(_)) => {}
+            }
+        }
+        match renew_in_turn(p, mine.as_deref()) {
+            Ok(Some((t, _))) => {
+                let token = t.access_token.clone();
+                *held = Some(t);
+                Ok(token)
+            }
+            Ok(None) => Err(NoSession::NotSignedIn),
+            // Refused outright: it will never work again, here or in the
+            // window. Erased with the turn still held.
+            Err(e) if refused(&e) => {
+                erase(p);
+                *held = None;
+                let said = e.downcast_ref::<PlatformSaid>().map(|s| s.said.clone());
+                Err(NoSession::Ended(said.unwrap_or_default()))
+            }
+            Err(e) => Err(NoSession::Unreachable(format!("{e:#}"))),
+        }
+    }
+}
+
+impl From<NoSession> for limen_registry::MemberError {
+    fn from(no: NoSession) -> Self {
+        use limen_registry::{MemberError, WebError};
+        match no {
+            NoSession::NoKeychain(_) | NoSession::NotSignedIn => {
+                MemberError::NotSignedIn(no.to_string())
+            }
+            NoSession::Ended(_) => MemberError::SignedOut,
+            // Not the user's sign-in at fault: an outage, asked again later.
+            NoSession::Unreachable(_) => MemberError::Web(WebError::Unavailable(no.to_string())),
+        }
+    }
+}
+
+impl limen_registry::SignedIn for Session {
+    fn token(&self) -> Result<String, limen_registry::MemberError> {
+        Ok(self.access(false)?)
+    }
+
+    fn renewed(&self) -> Result<String, limen_registry::MemberError> {
+        Ok(self.access(true)?)
+    }
+}

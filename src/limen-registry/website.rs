@@ -216,6 +216,81 @@ fn member_address(under: &[&str]) -> R<String> {
     Ok(address)
 }
 
+/// Why the website did not give a signed-in member what they asked for.
+/// Each of these calls for something else, which is why they are apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberError {
+    /// There is no sign-in to ask with: nobody signed in, or no keychain
+    /// to take it from. Nothing was asked of the website.
+    NotSignedIn(String),
+    /// `401`: the website does not take the token — and did not take a
+    /// fresh one either — or the platform no longer renews the sign-in.
+    /// The user signs in again.
+    SignedOut,
+    /// `404 workspace_not_found`: there is no such workspace for this user
+    /// any more — it is gone, or they are no longer a member of it. Access
+    /// ended; it is not "no such module", and not an outage.
+    AccessEnded,
+    /// Anything else, as for a request anybody makes. `503`, whatever code
+    /// comes with it, and a website that cannot be reached are
+    /// [`WebError::Unavailable`]: an outage, which changes nothing — what
+    /// is installed stays, the sign-in stays — and is asked again later.
+    Web(WebError),
+}
+
+impl std::fmt::Display for MemberError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MemberError::NotSignedIn(why) => write!(f, "not signed in: {why}"),
+            MemberError::SignedOut => {
+                write!(
+                    f,
+                    "signed out: the sign-in is no longer accepted. Sign in again in Limen's window"
+                )
+            }
+            MemberError::AccessEnded => write!(
+                f,
+                "the website: there is no such workspace for this user any more (access ended)"
+            ),
+            MemberError::Web(no) => no.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for MemberError {}
+
+impl From<WebError> for MemberError {
+    fn from(no: WebError) -> Self {
+        MemberError::Web(no)
+    }
+}
+
+/// The code with which the website says a workspace is not there for the
+/// one who asks. Not one of [`MISSING`]: those are of modules and files.
+const WORKSPACE_GONE: &str = "workspace_not_found";
+
+/// Who is asking as a member: where the access token comes from. Limen's
+/// sign-in is this (`limen_core::account::Session`); the registry does not
+/// know how a token is got, only that one can be asked for again.
+pub trait SignedIn {
+    /// The access token to ask with, refreshed if it is about to expire.
+    fn token(&self) -> Result<String, MemberError>;
+    /// A new one, after the website refused the last: the sign-in is
+    /// refreshed whatever time the old token had left.
+    fn renewed(&self) -> Result<String, MemberError>;
+}
+
+/// [`member`], asked as `who`. A `401` is answered by refreshing the
+/// sign-in once and asking once more; a second `401` is
+/// [`MemberError::SignedOut`]. Nothing else is asked twice: an outage is
+/// not a reason to spend a refresh.
+pub fn member_as(under: &[&str], who: &dyn SignedIn) -> Result<Vec<u8>, MemberError> {
+    match member(under, &who.token()?) {
+        Err(MemberError::SignedOut) => member(under, &who.renewed()?),
+        answer => answer,
+    }
+}
+
 /// Ask the website as the signed-in user: `GET /workspaces` and `under` it,
 /// with `token`. The body of a success.
 ///
@@ -224,11 +299,21 @@ fn member_address(under: &[&str]) -> R<String> {
 /// error, whether it leads to another site or to another address of this
 /// one. Every other request — the catalogue, a module, a download, Limen's
 /// own releases — carries none.
-pub fn member(under: &[&str], token: &str) -> R<Vec<u8>> {
+///
+/// What a refusal means is told apart here: see [`MemberError`].
+pub fn member(under: &[&str], token: &str) -> Result<Vec<u8>, MemberError> {
     let address = member_address(under)?;
     let answer = http::ask_signed_in(&address, token)
         .map_err(|e| WebError::Unavailable(format!("{e:#}")))?;
-    Ok(by_status(answer)?.body)
+    match answer.status {
+        401 => Err(MemberError::SignedOut),
+        404 if serde_json::from_slice::<ErrorBody>(&answer.body)
+            .is_ok_and(|e| e.error == WORKSPACE_GONE) =>
+        {
+            Err(MemberError::AccessEnded)
+        }
+        _ => Ok(by_status(answer)?.body),
+    }
 }
 
 // --------------------------------------------------------------------------- //
