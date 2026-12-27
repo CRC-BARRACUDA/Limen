@@ -191,6 +191,28 @@ impl LockEntry {
         format!("{}/{}", self.owner_dir(), self.name)
     }
 
+    /// The organization whose module this is — its slug, the first half of
+    /// the full name. `None` for the team's module, the user's own copy and
+    /// one an older Limen installed from a repository.
+    pub fn organization(&self) -> Option<String> {
+        let owner = self.owner_dir();
+        (!matches!(owner.as_str(), LOCAL_DIR | TEAM_DIR | GITHUB_DIR)).then_some(owner)
+    }
+
+    /// What the module goes by in Limen, and what everything of its own is
+    /// kept under: its secrets in the vault, its data, its approval.
+    ///
+    /// The team's module, the user's own and one from a repository go by
+    /// the name alone, as they always did: nothing of theirs has to be
+    /// moved. An organization's goes by owner and name, `org1/sysinfo`, so
+    /// that it shares nothing with the team's `sysinfo`.
+    pub fn id(&self) -> String {
+        match self.organization() {
+            Some(owner) => format!("{owner}/{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     /// Which of several modules with one name runs: the lower, the sooner.
     /// The user's own first; then the team's.
     pub(crate) fn rank(&self) -> u8 {
@@ -226,6 +248,17 @@ impl LockEntry {
             (_, Some(LockOwner::Team)) => Some(TEAM_OWNER.to_string()),
             (_, None) => None,
         }
+    }
+}
+
+/// What the module written as `given` goes by ([`LockEntry::id`]): the
+/// team's, the user's own and a repository's by the name alone, whether
+/// written `sysinfo` or `barracuda/sysinfo`; an organization's by owner and
+/// name, `org1/sysinfo`, and never by less.
+pub fn goes_by(given: &str) -> String {
+    match given.split_once('/') {
+        Some((LOCAL_DIR | TEAM_DIR | GITHUB_DIR, name)) => name.to_string(),
+        _ => given.to_string(),
     }
 }
 
@@ -404,13 +437,25 @@ impl Lockfile {
         write_whole(path, text.as_bytes())
     }
 
-    /// The module called `name` that runs: with several of one name — the
+    /// The module that runs as `name`: with several of that name — the
     /// team's and the user's own copy, say — the user's own, then the
-    /// team's.
+    /// team's. Never an organization's: that one goes by its owner and
+    /// name ([`Lockfile::by_id`]), and a name alone does not mean it.
     pub fn entry(&self, name: &str) -> Option<&LockEntry> {
         self.modules
             .iter()
-            .filter(|m| m.name == name)
+            .filter(|m| m.name == name && m.organization().is_none())
+            .min_by_key(|m| m.rank())
+    }
+
+    /// The module that goes by `id` ([`LockEntry::id`]): `org1/sysinfo` is
+    /// that organization's and nobody else's; `sysinfo` is the one of that
+    /// name that runs among the team's, the user's own and a repository's —
+    /// never an organization's, whatever else is or is not installed.
+    pub fn by_id(&self, id: &str) -> Option<&LockEntry> {
+        self.modules
+            .iter()
+            .filter(|m| m.id() == id)
             .min_by_key(|m| m.rank())
     }
 

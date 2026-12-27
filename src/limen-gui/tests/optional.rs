@@ -7,6 +7,7 @@ use limen_proto::manifest::{DetailedOptionalDep, OptionalDep};
 fn module(name: &str, version: &str) -> ModuleSpec {
     ModuleSpec {
         name: name.into(),
+        owner: None,
         display_name: None,
         version: version.into(),
         description: None,

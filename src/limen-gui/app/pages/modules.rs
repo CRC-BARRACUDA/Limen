@@ -791,6 +791,7 @@ mod entrance {
     fn spec(name: &str) -> ModuleSpec {
         ModuleSpec {
             name: name.into(),
+            owner: None,
             display_name: None,
             version: "1".into(),
             description: Some("a module".into()),

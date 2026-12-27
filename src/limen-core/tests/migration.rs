@@ -528,6 +528,8 @@ fn the_whole_move_loses_nothing_and_asks_nothing_of_the_network() {
     // A lockfile left by an earlier move: written anew, not kept.
     std::fs::write(old.home.join("limen.lock.v1"), "from another time").unwrap();
     let asked = web.requests("").len();
+    // What was fetched before this test began, by another in this run.
+    let fetched = web.asked("/tarball").len() + web.asked("/source").len();
 
     let moved = done(migrate_as(&old.home, false, None).unwrap());
     assert_eq!(
@@ -679,7 +681,11 @@ fn the_whole_move_loses_nothing_and_asks_nothing_of_the_network() {
     old.nothing_lost("after the entries became the website's");
     old.approvals_kept("after the entries became the website's");
     old.secrets_kept("after the entries became the website's");
-    assert!(web.asked("/tarball").is_empty() && web.asked("/source").is_empty());
+    assert_eq!(
+        web.asked("/tarball").len() + web.asked("/source").len(),
+        fetched,
+        "nothing was fetched"
+    );
 }
 
 /// A crash can come after any change to the disk. Whenever it comes, every
@@ -1480,4 +1486,349 @@ fn a_module_called_as_an_owners_directory_is_moved_out_of_its_way() {
         check(&home);
         whole(&home, &files, &format!("{when}, then finished"));
     }
+}
+
+// --------------------------------------------------------------------------- //
+// Full names: an organization's module beside the team's of the same name.
+// Nothing of the team's or the user's own is moved for it.
+// --------------------------------------------------------------------------- //
+
+/// `<slug>/<name>` installed in `home`, as Limen will install an
+/// organization's module: its directory, and its entry in the lockfile.
+fn put_organizations(home: &Path, slug: &str, name: &str, version: &str) -> PathBuf {
+    use limen_registry::{Installed, LockEntry, LockOwner};
+    let dir = home.join("modules").join(slug).join(name).join(version);
+    write_module(&dir, name, version, false);
+    // Another module than the team's, whatever it is called.
+    std::fs::write(
+        dir.join("main.py"),
+        format!("# {slug}'s {name} {version}\n"),
+    )
+    .unwrap();
+    let mut lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+    lock.upsert(LockEntry {
+        name: name.into(),
+        source: "website".into(),
+        repo: String::new(),
+        path: String::new(),
+        active: Some(version.into()),
+        owner: Some(LockOwner::Workspace {
+            id: format!("id-of-{slug}"),
+            slug: slug.into(),
+        }),
+        active_in: Default::default(),
+        installed: vec![Installed {
+            version: version.into(),
+            digest: digest_dir(&dir).unwrap(),
+            signed_by: String::new(),
+            fingerprint: String::new(),
+            commit: String::new(),
+            branch: String::new(),
+        }],
+    });
+    lock.save(&home.join("limen.lock")).unwrap();
+    dir
+}
+
+/// What the modules of `home` go by when they are loaded: name → directory.
+fn goes_by_in(home: &Path) -> BTreeMap<String, PathBuf> {
+    let found = limen_core::engine::collect_owned_in(&[home.join("modules")], home).unwrap();
+    let host = limen_host::Host::load_of(&found).unwrap();
+    assert!(host.in_place().is_empty(), "{:?}", host.in_place());
+    host.module_specs()
+        .iter()
+        .map(|m| (m.name.clone(), m.cwd.clone()))
+        .collect()
+}
+
+/// `home` has the team's `name` installed, with a secret, an approval and a
+/// file in its data folder. An organization's module of the same name is
+/// put beside it, used, and removed: the team's has what it had, where it
+/// had it, at every step — and the organization's had its own.
+fn an_organizations_module_stands_beside(home: &Path, keys: &MemKeys, name: &str, when: &str) {
+    let open = || {
+        let mut vault = Vault::load(&home.join("vault.json"), Box::new(keys.clone())).unwrap();
+        vault.unlock("correct horse").unwrap();
+        vault
+    };
+    let own = format!("org1/{name}");
+    let teams_entry = || {
+        Lockfile::load(&home.join("limen.lock"))
+            .unwrap()
+            .exact("barracuda", name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{when}: barracuda/{name} is on record"))
+    };
+
+    // As it is before: what the team's module has.
+    let before = goes_by_in(home);
+    let teams_dir = before[name].clone();
+    let teams_files = tree(&teams_dir);
+    let teams_digest = digest_dir(&teams_dir).unwrap();
+    let entry = teams_entry();
+    let mut trust = TrustStore::load(home).unwrap();
+    trust.approve_version(name, entry.version(), &teams_digest);
+    trust.save(home).unwrap();
+    let data = home.join("state/modules").join(name);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("made-by-the-user.json"), "the team's").unwrap();
+    let mut vault = open();
+    claim_for_module(&mut vault, name, home).unwrap();
+    vault
+        .set(&module_ns(name), "api_key", "the team's")
+        .unwrap();
+    drop(vault);
+    let approvals = TrustStore::load(home).unwrap().approvals().clone();
+    let the_teams_is_as_it_was = |at: &str| {
+        let at = format!("{when}, {at}");
+        assert_eq!(teams_entry(), entry, "{at}: the lockfile's entry");
+        assert_eq!(tree(&teams_dir), teams_files, "{at}: its files");
+        assert_eq!(
+            std::fs::read_to_string(data.join("made-by-the-user.json")).unwrap(),
+            "the team's",
+            "{at}: its data"
+        );
+        let trust = TrustStore::load(home).unwrap();
+        assert!(trust.is_trusted(name, &teams_digest), "{at}: its approval");
+        for (module, digest) in &approvals {
+            assert_eq!(
+                trust.approvals().get(module),
+                Some(digest),
+                "{at}: the approval of {module}"
+            );
+        }
+        let mut vault = open();
+        claim_for_module(&mut vault, name, home).unwrap();
+        assert_eq!(
+            vault.get(&module_ns(name), "api_key").unwrap().as_deref(),
+            Some("the team's"),
+            "{at}: its secret"
+        );
+        assert_eq!(
+            migrate(home).unwrap(),
+            Migration::NotNeeded,
+            "{at}: nothing to move"
+        );
+    };
+    the_teams_is_as_it_was("before");
+
+    // The organization's, beside it.
+    let org_dir = put_organizations(home, "org1", name, "7.0.0");
+    let loaded = goes_by_in(home);
+    assert_eq!(
+        loaded.get(name),
+        Some(&teams_dir),
+        "{when}: the team's still runs"
+    );
+    assert_eq!(
+        loaded.get(&own),
+        Some(&org_dir),
+        "{when}: and the organization's beside it"
+    );
+    assert_eq!(loaded.len(), before.len() + 1, "{when}: {loaded:?}");
+    the_teams_is_as_it_was("with the organization's installed");
+
+    // The organization's module is started and keeps what a module keeps:
+    // it reaches for its compartment by what it goes by.
+    let mut vault = open();
+    claim_for_module(&mut vault, &own, home).unwrap();
+    assert_eq!(
+        vault.get(&module_ns(&own), "api_key").unwrap(),
+        None,
+        "{when}: it finds nothing of the team's"
+    );
+    vault.set(&module_ns(&own), "api_key", "org1's").unwrap();
+    drop(vault);
+    let org_digest = digest_dir(&org_dir).unwrap();
+    let mut trust = TrustStore::load(home).unwrap();
+    assert!(
+        !trust.is_trusted(&own, &teams_digest),
+        "{when}: the team's approval is not org1's"
+    );
+    trust.approve_version(&own, "7.0.0", &org_digest);
+    trust.save(home).unwrap();
+    let trust = TrustStore::load(home).unwrap();
+    assert!(trust.is_trusted(&own, &org_digest));
+    assert!(
+        !trust.is_trusted(name, &org_digest),
+        "{when}: org1's approval is not the team's"
+    );
+    the_teams_is_as_it_was("with the organization's in use");
+    let mut vault = open();
+    claim_for_module(&mut vault, &own, home).unwrap();
+    assert_eq!(
+        vault.get(&module_ns(&own), "api_key").unwrap().as_deref(),
+        Some("org1's")
+    );
+    drop(vault);
+
+    // Removed, with what it kept: the team's is left alone.
+    assert!(Registry::new(home).remove(&own).unwrap());
+    assert!(!org_dir.exists());
+    let mut vault = open();
+    vault.remove_ns(&module_ns(&own)).unwrap();
+    drop(vault);
+    let mut trust = TrustStore::load(home).unwrap();
+    assert!(trust.revoke(&own));
+    trust.save(home).unwrap();
+    assert_eq!(
+        goes_by_in(home),
+        before,
+        "{when}: what loads is what loaded before"
+    );
+    the_teams_is_as_it_was("with the organization's removed");
+
+    // And the other way: the team's removed, the organization's stays.
+    let org_dir = put_organizations(home, "org1", name, "7.0.0");
+    let mut vault = open();
+    claim_for_module(&mut vault, &own, home).unwrap();
+    vault.set(&module_ns(&own), "api_key", "org1's").unwrap();
+    drop(vault);
+    assert!(
+        Registry::new(home)
+            .remove(&format!("barracuda/{name}"))
+            .unwrap()
+    );
+    let loaded = goes_by_in(home);
+    assert_eq!(loaded.get(&own), Some(&org_dir), "{when}: {loaded:?}");
+    assert!(!loaded.contains_key(name), "{when}: {loaded:?}");
+    let mut vault = open();
+    claim_for_module(&mut vault, &own, home).unwrap();
+    assert_eq!(
+        vault.get(&module_ns(&own), "api_key").unwrap().as_deref(),
+        Some("org1's")
+    );
+    // The secret the team's module left behind is not the organization's
+    // to find, and is not wiped for it: nobody of that name runs.
+    assert_eq!(
+        vault.get(&module_ns(name), "api_key").unwrap().as_deref(),
+        Some("the team's"),
+        "{when}: what the team's module left"
+    );
+}
+
+/// In a home as 0.36.0 left it, moved by this Limen.
+#[test]
+fn full_names_move_nothing_in_a_home_0_36_0_left() {
+    let old = Old::new("fullnames-old");
+    done(migrate_as(&old.home, false, None).unwrap());
+    old.moved();
+    old.nothing_lost("moved");
+    old.secrets_kept("moved");
+    old.approvals_kept("moved");
+    let lock = std::fs::read(old.home.join("limen.lock")).unwrap();
+
+    // `devices` is the team's there: native, with data, a secret, tools.
+    an_organizations_module_stands_beside(&old.home, &old.keys, "devices", "0.36.0's home");
+
+    // Every other module of that home: where it was, with what it had.
+    let secrets: Vec<&str> = SECRETS
+        .iter()
+        .copied()
+        .filter(|n| *n != "devices")
+        .collect();
+    let mut vault = Vault::load(&old.home.join("vault.json"), Box::new(old.keys.clone())).unwrap();
+    vault.unlock("correct horse").unwrap();
+    for name in secrets {
+        claim_for_module(&mut vault, name, &old.home).unwrap();
+        assert_eq!(
+            vault.get(&module_ns(name), "api_key").unwrap().as_deref(),
+            Some(format!("secret-of-{name}").as_str()),
+            "the secret of {name}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(old.home.join("state/modules/devices/cache.json")).unwrap(),
+        "{}"
+    );
+    // The lockfile, before anything of the organization's: the same file
+    // that the move wrote, but for the team's `devices`, removed at the end.
+    let now = Lockfile::load(&old.home.join("limen.lock")).unwrap();
+    let was = Lockfile::parse(&String::from_utf8(lock).unwrap()).unwrap();
+    for entry in &was.modules {
+        if entry.name != "devices" {
+            assert_eq!(now.exact(&entry.owner_dir(), &entry.name), Some(entry));
+        }
+    }
+}
+
+/// In a home this Limen — 1.0.0-rc.1 — made: the team's module installed
+/// from the website, on record as the team's in the vault.
+#[test]
+fn full_names_move_nothing_in_a_home_1_0_0_rc_1_made() {
+    let (_held, web) = site();
+    let home = tmp("fullnames-rc1");
+    let reg = Registry::new(&home).with_keys(support::team_keys());
+    let source = support::module("sysinfo", "0.9.0");
+    web.catalogue(&[("sysinfo", "", "0.9.0")]);
+    web.release("sysinfo", "", "0.9.0", &source);
+    let report = reg.add("sysinfo").unwrap();
+    assert_eq!(report.installed[0].full_name(), "barracuda/sysinfo");
+    assert!(
+        home.join("modules/barracuda/sysinfo/0.9.0/limen.toml")
+            .is_file()
+    );
+
+    let keys = MemKeys::default();
+    let mut vault = Vault::load(&home.join("vault.json"), Box::new(keys.clone())).unwrap();
+    vault.create("correct horse", Kdf::TEST).unwrap();
+    // On record as the team's, as rc.1 leaves it once the module ran.
+    claim_for_module(&mut vault, "sysinfo", &home).unwrap();
+    drop(vault);
+    let asked = web.requests("").len();
+
+    an_organizations_module_stands_beside(&home, &keys, "sysinfo", "1.0.0-rc.1's home");
+    assert_eq!(
+        web.requests("").len(),
+        asked,
+        "and nobody was asked anything"
+    );
+}
+
+/// A module the user put there by hand, called as an organization's
+/// installed module is: it is the user's own, by the plain name, and does
+/// not take — or lose — the compartment of a module Limen installed.
+#[test]
+fn a_plain_name_is_never_an_organizations_module() {
+    let home = tmp("fullnames-plain");
+    std::fs::create_dir_all(home.join("modules")).unwrap();
+    Lockfile::default().save(&home.join("limen.lock")).unwrap();
+    put_organizations(&home, "org1", "sysinfo", "7.0.0");
+    let keys = MemKeys::default();
+    let mut vault = Vault::load(&home.join("vault.json"), Box::new(keys.clone())).unwrap();
+    vault.create("correct horse", Kdf::TEST).unwrap();
+    // The team's `sysinfo` was here once, on record, and left its secret.
+    vault
+        .claim(&module_ns("sysinfo"), "team", limen_registry::same_owner)
+        .unwrap();
+    vault
+        .set(&module_ns("sysinfo"), "api_key", "the team's")
+        .unwrap();
+
+    // Whoever now runs as plain `sysinfo` — a copy the user made — is not
+    // on record at all: the organization's entry says nothing of it.
+    claim_for_module(&mut vault, "sysinfo", &home).unwrap();
+    assert_eq!(
+        vault
+            .get(&module_ns("sysinfo"), "api_key")
+            .unwrap()
+            .as_deref(),
+        Some("the team's"),
+        "not wiped on the word of another module's entry"
+    );
+    // And the organization's takes its own, which is empty.
+    claim_for_module(&mut vault, "org1/sysinfo", &home).unwrap();
+    assert_eq!(
+        vault.get(&module_ns("org1/sysinfo"), "api_key").unwrap(),
+        None
+    );
+    let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+    assert!(lock.by_id("sysinfo").is_none());
+    assert_eq!(
+        lock.by_id("org1/sysinfo").map(|e| e.full_name()).as_deref(),
+        Some("org1/sysinfo")
+    );
+    assert_eq!(limen_registry::goes_by("barracuda/sysinfo"), "sysinfo");
+    assert_eq!(limen_registry::goes_by("local/sysinfo"), "sysinfo");
+    assert_eq!(limen_registry::goes_by("org1/sysinfo"), "org1/sysinfo");
 }

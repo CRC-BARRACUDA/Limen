@@ -93,7 +93,10 @@ fn stage_copy_in(base: &Path, name: &str, lib_path: &str) -> Result<PathBuf> {
         }
     }
     let dir = made.with_context(|| format!("creating native staging dir for {name}"))?;
-    let dst = dir.join(format!("{name}.{ext}"));
+    // The file is called by the module's own name: of `org1/sysinfo`,
+    // `sysinfo` — the directory is this load's alone.
+    let file = name.rsplit('/').next().unwrap_or(name);
+    let dst = dir.join(format!("{file}.{ext}"));
     if let Err(e) = std::fs::copy(src, &dst) {
         let _ = std::fs::remove_dir_all(&dir);
         return Err(e).with_context(|| format!("staging native lib {name} from {lib_path}"));

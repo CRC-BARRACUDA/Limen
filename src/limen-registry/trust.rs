@@ -12,6 +12,13 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// The approvals the user gave.
+///
+/// A module is on record under what it goes by
+/// ([`crate::LockEntry::id`]): the team's and the user's own under the name
+/// alone, as they always were, and an organization's under owner and name —
+/// `org1/sysinfo`. Approving one of two modules called `sysinfo` says
+/// nothing of the other.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrustStore {
     /// module name -> approved `sha256:` digest: the approval given last.

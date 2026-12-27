@@ -331,8 +331,11 @@ fn the_teams_repository_and_the_team_are_one_owner_of_a_compartment() {
     assert!(!same_owner("someone/limen-m", "other/limen-m"));
 
     // A workspace is its id; a local copy claims nothing.
-    let of_workspace = every_kind()
-        .entry("org1-scan")
+    // It goes by its owner and name, and by nothing less.
+    let kinds = every_kind();
+    assert!(kinds.entry("org1-scan").is_none() && kinds.by_id("org1-scan").is_none());
+    let of_workspace = kinds
+        .by_id("org1/org1-scan")
         .unwrap()
         .vault_owner()
         .unwrap();

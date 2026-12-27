@@ -31,7 +31,15 @@ pub enum Launch {
 /// `limen.toml`.
 #[derive(Debug, Clone)]
 pub struct ModuleSpec {
+    /// What the module goes by in Limen, and what everything of its own is
+    /// kept under — its secrets, its data, its approval. The name its
+    /// manifest gives, for the team's modules and the user's own; an
+    /// organization's module goes by owner and name, `org1/sysinfo`, so that
+    /// it is never taken for the team's `sysinfo` or another organization's.
     pub name: String,
+    /// The organization whose module this is; `None` for the team's and the
+    /// user's own.
+    pub owner: Option<String>,
     /// Pretty display name for the module list (falls back to `name`).
     pub display_name: Option<String>,
     pub version: String,
@@ -65,9 +73,35 @@ pub struct ModuleSpec {
 }
 
 impl ModuleSpec {
-    /// Build a spec from the `limen.toml` in `dir`.
+    /// Build a spec from the `limen.toml` in `dir`: the team's module, or
+    /// the user's own.
     pub fn from_manifest_dir(dir: &Path) -> Result<Self> {
+        Self::from_manifest_dir_of(dir, None)
+    }
+
+    /// Build a spec from the `limen.toml` in `dir`, the module being
+    /// `owner`'s — an organization's — or, with none, the team's or the
+    /// user's own. Whose it is comes from where Limen installed it, never
+    /// from what the module says of itself.
+    pub fn from_manifest_dir_of(dir: &Path, owner: Option<&str>) -> Result<Self> {
         let manifest = Manifest::from_dir(dir)?;
+        if let Some(owner) = owner {
+            // Each half is one plain word: together they are a name no
+            // module's own name can be, and a folder's name twice over.
+            let plain = |s: &str| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    && s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            };
+            if !plain(owner) || !plain(&manifest.module.name) {
+                bail!(
+                    "{:?} of {owner:?} cannot be loaded: an owner and a module's name are letters, \
+                     digits, '-', '_' and '.'",
+                    manifest.module.name
+                );
+            }
+        }
         // A module that cannot be launched is still a module. Failing here
         // would abort the whole load — one un-built folder among ten and the
         // app has no modules at all — so the reason is carried on the spec and
@@ -82,7 +116,11 @@ impl ModuleSpec {
                 .unwrap_or_else(|e| Launch::Unavailable(format!("{e:#}"))),
         };
         Ok(Self {
-            name: manifest.module.name,
+            name: match owner {
+                Some(owner) => format!("{owner}/{}", manifest.module.name),
+                None => manifest.module.name,
+            },
+            owner: owner.map(str::to_string),
             display_name: manifest.module.display_name,
             version: manifest.module.version,
             description: manifest.module.description,
@@ -99,6 +137,15 @@ impl ModuleSpec {
             launch,
             cwd: dir.to_path_buf(),
         })
+    }
+
+    /// The name the module's own manifest gives it: `sysinfo` of
+    /// `org1/sysinfo`.
+    pub fn manifest_name(&self) -> &str {
+        match &self.owner {
+            Some(_) => self.name.rsplit('/').next().unwrap_or(&self.name),
+            None => &self.name,
+        }
     }
 
     /// Whether this module is loaded in-process as a dynamic library. Such

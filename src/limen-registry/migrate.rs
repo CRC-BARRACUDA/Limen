@@ -540,6 +540,9 @@ pub fn prepare(home: &Path) -> Result<Migration> {
 pub struct Loadable {
     /// A directory a module.
     pub dirs: Vec<PathBuf>,
+    /// Of those, the ones that hold an organization's module, with the
+    /// organization: it goes by owner and name, `org1/sysinfo`.
+    pub owned: Vec<(PathBuf, String)>,
     /// A line for each module that is not loaded because another of its
     /// name is: "local/x runs in place of barracuda/x".
     pub notes: Vec<String>,
@@ -550,19 +553,30 @@ pub struct Loadable {
 /// Of what Limen installed, the version the lockfile says runs — never
 /// another that happens to be on the disk. Of the user's own, everything in
 /// `local/`, on record or not, and what is still directly in `modules/`.
-/// With several modules of one name, one runs: the user's own before the
-/// team's, the team's before anybody else's.
+/// With several modules that go by one name, one runs: the user's own
+/// before the team's, the team's before a repository's. An organization's
+/// module goes by its owner and name, and stands beside them all.
 ///
 /// A lockfile that cannot be read — a newer Limen's — names no version:
 /// what Limen installed is then not loaded, and it is said why.
 pub fn loadable(home: &Path) -> Loadable {
     let modules = home.join("modules");
-    // By the module's own name: (rank, what it is called in full, where).
+    // By what the module goes by: (rank, what it is called in full, where).
     let mut by_name: BTreeMap<String, Vec<(u8, String, PathBuf)>> = BTreeMap::new();
-    let mut add = |rank: u8, full: String, dir: PathBuf| {
+    let mut owned: Vec<(PathBuf, String)> = Vec::new();
+    let mut add = |rank: u8, full: String, dir: PathBuf, organization: Option<String>| {
         let name = limen_proto::Manifest::from_dir(&dir)
             .map(|m| m.module.name)
             .unwrap_or_else(|_| full.rsplit('/').next().unwrap_or_default().to_string());
+        let name = match organization {
+            Some(owner) => {
+                if !owned.iter().any(|(there, _)| *there == dir) {
+                    owned.push((dir.clone(), owner.clone()));
+                }
+                format!("{owner}/{name}")
+            }
+            None => name,
+        };
         let found = by_name.entry(name).or_default();
         if !found.iter().any(|(_, _, there)| *there == dir) {
             found.push((rank, full, dir));
@@ -587,21 +601,21 @@ pub fn loadable(home: &Path) -> Loadable {
                 };
                 let dir = version_dir(&modules, entry, version);
                 if is_module(&dir) {
-                    add(entry.rank(), entry.full_name(), dir);
+                    add(entry.rank(), entry.full_name(), dir, entry.organization());
                 }
             }
         }
         Err(e) => limen_proto::say!("[engine] installed modules are not loaded: {e:#}"),
     }
     for (name, dir) in children(&modules.join(LOCAL_DIR)) {
-        add(0, format!("{LOCAL_DIR}/{name}"), dir);
+        add(0, format!("{LOCAL_DIR}/{name}"), dir, None);
     }
     for (name, dir) in children(&modules) {
         match name.strip_prefix(STAGING) {
             // Caught halfway through a move: only if nothing else of that
             // name is there.
-            Some(of) => add(9, format!("modules/{of}"), dir),
-            None => add(1, format!("modules/{name}"), dir),
+            Some(of) => add(9, format!("modules/{of}"), dir, None),
+            None => add(1, format!("modules/{name}"), dir, None),
         }
     }
     let mut loadable = Loadable::default();
@@ -618,6 +632,9 @@ pub fn loadable(home: &Path) -> Loadable {
         }
     }
     loadable.dirs.sort();
+    owned.retain(|(dir, _)| loadable.dirs.contains(dir));
+    owned.sort();
+    loadable.owned = owned;
     loadable
 }
 

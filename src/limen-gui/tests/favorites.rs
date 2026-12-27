@@ -16,6 +16,7 @@ fn installed(names: &[&str]) -> Vec<ModuleSpec> {
         .iter()
         .map(|n| ModuleSpec {
             name: (*n).into(),
+            owner: None,
             display_name: None,
             version: "1".into(),
             description: None,

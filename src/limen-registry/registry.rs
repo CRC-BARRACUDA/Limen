@@ -1288,16 +1288,19 @@ impl Registry {
     fn here(&self) -> Result<Here> {
         let lock = Lockfile::load(&self.lock_path())?;
         let mut needs = Vec::new();
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         for listed in &lock.modules {
-            if seen.contains(&listed.name.as_str()) {
+            // By what it goes by: an organization's module is another
+            // module than the team's of its name, with needs of its own.
+            let id = listed.id();
+            if seen.contains(&id) {
                 continue;
             }
-            seen.push(&listed.name);
             // The one that runs under the name.
-            let Some(entry) = lock.entry(&listed.name) else {
+            let Some(entry) = lock.by_id(&id) else {
                 continue;
             };
+            seen.push(id);
             if let Some(dir) = self.dir_of(entry)
                 && let Ok(manifest) = Manifest::from_dir(&dir)
             {

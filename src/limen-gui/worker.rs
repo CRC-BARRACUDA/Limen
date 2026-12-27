@@ -387,12 +387,14 @@ fn running(lock: &Lockfile, registry: &Registry, engine: &Engine) -> Vec<String>
     lock.modules
         .iter()
         .filter(
-            |e| match engine.modules().iter().find(|m| m.name == e.name) {
+            // By what each goes by: an organization's `org1/sysinfo` is not
+            // the team's `sysinfo`, and neither stands in for the other.
+            |e| match engine.modules().iter().find(|m| m.name == e.id()) {
                 Some(loaded) => registry
                     .dir_of(e)
                     .is_some_and(|dir| same(&dir, &loaded.cwd)),
                 None => lock
-                    .entry(&e.name)
+                    .by_id(&e.id())
                     .is_some_and(|first| first.full_name() == e.full_name()),
             },
         )
@@ -415,7 +417,7 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
         let runs = running(&lock, &registry, engine);
         lock.modules.retain(|e| runs.contains(&e.full_name()));
         for e in &lock.modules {
-            standing.insert(e.name.clone(), (registry.standing(e), e.origin()));
+            standing.insert(e.id(), (registry.standing(e), e.origin()));
         }
         // What Limen installed and can update or remove: everything but a
         // local copy.
@@ -424,9 +426,11 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
             let (branch, commit, signed_by) = on_disk
                 .map(|i| (i.branch, i.commit, i.signed_by))
                 .unwrap_or_default();
-            update_refs.push((e.name.clone(), e.repo.clone(), e.version().to_string()));
-            git_meta.insert(e.name.clone(), (branch, commit, signed_by));
-            git_installed.push(e.name);
+            // Under the name the loaded module has ([`ModuleSpec::name`]).
+            let id = e.id();
+            update_refs.push((id.clone(), e.repo.clone(), e.version().to_string()));
+            git_meta.insert(id.clone(), (branch, commit, signed_by));
+            git_installed.push(id);
         }
     }
     // Trust check (digests each sensitive module's dir) — on the worker thread.

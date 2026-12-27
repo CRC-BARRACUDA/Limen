@@ -59,6 +59,14 @@ impl Host {
     /// Of two copies of one module the one whose directory comes first in
     /// `dirs` runs: the order is the caller's, and is what decides.
     pub fn load(dirs: &[PathBuf]) -> Result<Self> {
+        Self::load_of(&unowned(dirs))
+    }
+
+    /// [`Host::load`], each directory with the organization whose module it
+    /// holds — `None` for the team's and the user's own. An organization's
+    /// module goes by owner and name ([`ModuleSpec::name`]), so it stands
+    /// beside the team's module of the same name and shares nothing with it.
+    pub fn load_of(dirs: &[(PathBuf, Option<String>)]) -> Result<Self> {
         let (specs, unreadable, in_place) = discover(dirs);
         let (order, mut failed) = resolve_order(&specs);
         failed.extend(unreadable);
@@ -191,6 +199,16 @@ impl Host {
     /// A module that is running keeps its capabilities: one found now that
     /// claims the same capability is the one that is refused.
     pub fn refresh(&mut self, dirs: &[PathBuf], restart: &[String]) -> Result<()> {
+        self.refresh_of(&unowned(dirs), restart)
+    }
+
+    /// [`Host::refresh`], each directory with whose module it holds: see
+    /// [`Host::load_of`].
+    pub fn refresh_of(
+        &mut self,
+        dirs: &[(PathBuf, Option<String>)],
+        restart: &[String],
+    ) -> Result<()> {
         let (found, unreadable, in_place) = discover(dirs);
         self.in_place = in_place;
 
@@ -252,18 +270,25 @@ impl Host {
     }
 }
 
+/// Directories of the team's modules and the user's own: nobody's but theirs.
+fn unowned(dirs: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
+    dirs.iter().map(|dir| (dir.clone(), None)).collect()
+}
+
 /// Read the manifests in `dirs` into specs: the ones that run on this machine,
 /// each once. What could not be read is returned beside them, by folder name.
 ///
 /// Of two with one name the first in `dirs` is the module; the other is
 /// returned as the copy it runs in place of.
-fn discover(dirs: &[PathBuf]) -> (Vec<ModuleSpec>, HashMap<String, String>, Vec<InPlace>) {
+fn discover(
+    dirs: &[(PathBuf, Option<String>)],
+) -> (Vec<ModuleSpec>, HashMap<String, String>, Vec<InPlace>) {
     let mut in_place: Vec<InPlace> = Vec::new();
     let mut specs: Vec<ModuleSpec> = Vec::with_capacity(dirs.len());
     let mut seen_names = std::collections::HashSet::new();
     let mut unreadable: HashMap<String, String> = HashMap::new();
-    for dir in dirs {
-        let spec = match ModuleSpec::from_manifest_dir(dir) {
+    for (dir, owner) in dirs {
+        let spec = match ModuleSpec::from_manifest_dir_of(dir, owner.as_deref()) {
             Ok(spec) => spec,
             Err(e) => {
                 // The manifest itself is unreadable, so there is no name to
@@ -273,6 +298,12 @@ fn discover(dirs: &[PathBuf]) -> (Vec<ModuleSpec>, HashMap<String, String>, Vec<
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| dir.display().to_string());
+                // An organization's, by the organization too: it is not the
+                // team's module of that folder's name that could not be read.
+                let name = match owner {
+                    Some(owner) => format!("{owner}/{name}"),
+                    None => name,
+                };
                 unreadable.insert(name, format!("{e:#}"));
                 continue;
             }
@@ -421,7 +452,8 @@ impl Host {
                 "initialize",
                 json!({
                     "host": { "name": "limen", "version": env!("CARGO_PKG_VERSION") },
-                    "module": { "name": spec.name, "version": spec.version },
+                    // Its own name, as its manifest has it.
+                    "module": { "name": spec.manifest_name(), "version": spec.version },
                     "capabilities": spec.capabilities,
                 }),
             )

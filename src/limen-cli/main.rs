@@ -477,11 +477,12 @@ fn run() -> Result<()> {
         }
         Command::Trust { name } => {
             let engine = load(&dirs)?;
-            // By its name, or by its full name as `list` prints it.
-            let (owner, name) = match name.split_once('/') {
-                Some((owner, plain)) => (Some(owner), plain),
-                None => (None, name.as_str()),
-            };
+            // By its name, or by its full name as `list` prints it. An
+            // organization's module goes by its full name and by nothing
+            // less: `sysinfo` is never `org1/sysinfo`.
+            let owner = name.split_once('/').map(|(owner, _)| owner);
+            let name = limen_registry::goes_by(name);
+            let name = name.as_str();
             let spec = engine
                 .modules()
                 .iter()
@@ -508,8 +509,10 @@ fn run() -> Result<()> {
         }
         Command::Untrust { name } => {
             let mut trust = TrustStore::load(&paths::home())?;
-            // By its name, or by its full name as `list` prints it.
-            let name = name.rsplit('/').next().unwrap_or(name);
+            // By its name, or by its full name as `list` prints it: what
+            // it goes by. `org1/sysinfo` is not the team's `sysinfo`.
+            let name = limen_registry::goes_by(name);
+            let name = name.as_str();
             if trust.revoke(name) {
                 trust.save(&paths::home())?;
                 println!("untrusted {name}");

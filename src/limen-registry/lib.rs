@@ -44,7 +44,7 @@ pub use cache::set_cache_dir as set_registry_cache_dir;
 pub use listing::{RemoteModule, list_modules, remembered_modules};
 pub use lockfile::{
     FORMAT as LOCKFILE_FORMAT, GITHUB_DIR, Installed, LOCAL_DIR, LockEntry, LockOwner, Lockfile,
-    TEAM_DIR, busy_path, hold, same_owner, set_lock_wait,
+    TEAM_DIR, busy_path, goes_by, hold, same_owner, set_lock_wait,
 };
 pub use migrate::{
     Loadable, Migration, Moved, STAGING, left_in_place, loadable, migrate, migrate_as, module_home,

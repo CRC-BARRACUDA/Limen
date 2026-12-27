@@ -11,6 +11,7 @@ use crate::runtimes::Runtime;
 fn spec(launch: Launch) -> ModuleSpec {
     ModuleSpec {
         name: "m".into(),
+        owner: None,
         display_name: None,
         version: "0".into(),
         description: None,

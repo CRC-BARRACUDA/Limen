@@ -77,9 +77,13 @@ pub fn module_ns(module: &str) -> String {
 /// The team's module was on record by its repository once and is the team's
 /// now. Those are one owner ([`limen_registry::same_owner`]) — or every key
 /// a user saved would be wiped the first time this Limen ran.
+///
+/// `module` is what the module goes by ([`limen_registry::LockEntry::id`]):
+/// `sysinfo` for the team's, `org1/sysinfo` for an organization's. The two
+/// are two compartments, and neither is ever claimed for the other.
 pub fn claim_for_module(v: &mut Vault, module: &str, home: &Path) -> R<()> {
     let lock = limen_registry::Lockfile::load(&home.join("limen.lock")).unwrap_or_default();
-    let Some(owner) = lock.entry(module).and_then(|e| e.vault_owner()) else {
+    let Some(owner) = lock.by_id(module).and_then(|e| e.vault_owner()) else {
         return Ok(());
     };
     if let Some(previous) = v.claim(&module_ns(module), &owner, limen_registry::same_owner)? {

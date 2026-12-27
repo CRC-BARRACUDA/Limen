@@ -27,7 +27,7 @@ impl Engine {
         let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home())?;
         // Zero modules is fine — a fresh or portable install may have none yet.
         // The app starts empty rather than failing.
-        let host = Host::load(&module_dirs)?;
+        let host = Host::load_of(&module_dirs)?;
         Ok(Self {
             host,
             started: false,
@@ -55,7 +55,9 @@ impl Engine {
     pub fn refresh(&mut self, search_dirs: &[PathBuf], restart: &[String]) -> Result<()> {
         let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home())?;
         self.own_notes = own_notes;
-        self.host.refresh(&module_dirs, restart).context("starting modules")
+        self.host
+            .refresh_of(&module_dirs, restart)
+            .context("starting modules")
     }
 
     /// Which copy of a module runs in place of which, a line each: nothing
@@ -153,44 +155,70 @@ pub fn collect_module_dirs_in(
     search_dirs: &[PathBuf],
     home: &std::path::Path,
 ) -> Result<Vec<PathBuf>> {
+    collect_in(search_dirs, home).map(|(dirs, _)| dirs.into_iter().map(|(dir, _)| dir).collect())
+}
+
+/// A module's directory, and the organization whose module it is: `None`
+/// for the team's and the user's own.
+type Found = (PathBuf, Option<String>);
+
+/// [`collect_module_dirs_in`], each directory with the organization whose
+/// module it holds: what [`limen_host::Host::load_of`] is given.
+#[doc(hidden)]
+pub fn collect_owned_in(search_dirs: &[PathBuf], home: &std::path::Path) -> Result<Vec<Found>> {
     collect_in(search_dirs, home).map(|(dirs, _)| dirs)
 }
 
 /// [`collect_module_dirs_in`], with what there is to say of two copies of
-/// one module among those Limen keeps itself.
+/// one module among those Limen keeps itself — and, for each directory,
+/// whose module it holds. Only what Limen installed itself is ever an
+/// organization's: a directory the user points at is their own.
 fn collect_in(
     search_dirs: &[PathBuf],
     home: &std::path::Path,
-) -> Result<(Vec<PathBuf>, Vec<String>)> {
+) -> Result<(Vec<Found>, Vec<String>)> {
     let installed = home.join("modules");
     let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
     {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     };
-    let mut found: Vec<PathBuf> = Vec::new();
+    let mut found: Vec<Found> = Vec::new();
     let mut notes = Vec::new();
     // In the order the roots are given, which is what decides between two
     // copies of one module; within a root, by name.
-    let add = |dirs: Vec<PathBuf>, found: &mut Vec<PathBuf>| {
-        for dir in dirs {
-            if !found.iter().any(|there| same(there, &dir)) {
-                found.push(dir);
+    let add = |dirs: Vec<Found>, found: &mut Vec<Found>| {
+        for (dir, owner) in dirs {
+            if !found.iter().any(|(there, _)| same(there, &dir)) {
+                found.push((dir, owner));
             }
         }
     };
+    let own =
+        |dirs: Vec<PathBuf>| -> Vec<Found> { dirs.into_iter().map(|dir| (dir, None)).collect() };
     for root in search_dirs {
         if !root.exists() {
             continue;
         }
         if root.join("limen.toml").is_file() {
-            add(vec![root.clone()], &mut found);
+            add(own(vec![root.clone()]), &mut found);
             continue;
         }
         if same(root, &installed) {
-            let own = limen_registry::loadable(home);
-            notes.extend(own.notes);
-            add(own.dirs, &mut found);
+            let kept = limen_registry::loadable(home);
+            notes.extend(kept.notes);
+            let whose = |dir: &PathBuf| {
+                kept.owned
+                    .iter()
+                    .find(|(there, _)| there == dir)
+                    .map(|(_, owner)| owner.clone())
+            };
+            let dirs = kept
+                .dirs
+                .iter()
+                .map(|dir| (dir.clone(), whose(dir)))
+                .collect();
+            add(dirs, &mut found);
             continue;
         }
         let entries =
@@ -203,7 +231,7 @@ fn collect_in(
             }
         }
         here.sort();
-        add(here, &mut found);
+        add(own(here), &mut found);
     }
     Ok((found, notes))
 }
