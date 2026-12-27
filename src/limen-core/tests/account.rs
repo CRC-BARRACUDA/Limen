@@ -11,8 +11,11 @@ use std::time::Duration;
 
 use limen_core::account::*;
 
+#[path = "support/platform.rs"]
+mod platform;
 #[path = "../../limen-registry/tests/support/mod.rs"]
 mod support;
+use platform::rotating_platform;
 
 #[test]
 fn base64url_is_rfc4648_without_padding() {
@@ -324,101 +327,6 @@ fn a_debug_build_talks_to_local_and_a_release_build_to_production() {
 // --------------------------------------------------------------------------- //
 // One sign-in, two programs.
 // --------------------------------------------------------------------------- //
-
-/// A platform that rotates as the real one does: of all the refresh tokens
-/// it ever gave, only the last works, once.
-#[derive(Default)]
-struct Rotating {
-    current: String,
-    given: u64,
-    /// The refresh tokens that were sent after they were spent.
-    refused: Vec<String>,
-}
-
-fn rotating_platform(first: &str) -> (String, Arc<Mutex<Rotating>>) {
-    let state = Arc::new(Mutex::new(Rotating {
-        current: first.into(),
-        ..Rotating::default()
-    }));
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!(
-        "http://127.0.0.1:{}/api",
-        listener.local_addr().unwrap().port()
-    );
-    let shared = state.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let state = shared.clone();
-            std::thread::spawn(move || rotate(stream, &state));
-        }
-    });
-    (base, state)
-}
-
-fn rotate(mut s: TcpStream, state: &Mutex<Rotating>) {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let (head, mut body) = loop {
-        let n = s.read(&mut chunk).unwrap_or(0);
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break (
-                String::from_utf8_lossy(&buf[..i]).to_string(),
-                buf[i + 4..].to_vec(),
-            );
-        }
-        if n == 0 {
-            return;
-        }
-    };
-    let len: usize = head
-        .lines()
-        .find_map(|l| {
-            l.to_ascii_lowercase()
-                .strip_prefix("content-length:")
-                .map(|v| v.trim().parse().unwrap())
-        })
-        .unwrap_or(0);
-    while body.len() < len {
-        let n = s.read(&mut chunk).unwrap();
-        body.extend_from_slice(&chunk[..n]);
-    }
-    let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-    let (status, json) = if path == "/api/oauth/token" {
-        let form: HashMap<String, String> =
-            url::form_urlencoded::parse(&body).into_owned().collect();
-        let sent = form.get("refresh_token").cloned().unwrap_or_default();
-        let mut state = state.lock().unwrap();
-        if sent == state.current {
-            state.given += 1;
-            state.current = format!("rt-{}", state.given);
-            let answer = format!(
-                r#"{{"access_token":"at-{n}","token_type":"Bearer","expires_in":900,"refresh_token":"rt-{n}"}}"#,
-                n = state.given
-            );
-            ("200 OK", answer)
-        } else {
-            state.refused.push(sent);
-            (
-                "400 Bad Request",
-                r#"{"error":"invalid_grant","error_description":"refresh token was already used"}"#
-                    .to_string(),
-            )
-        }
-    } else if path == "/api/me" {
-        ("200 OK", r#"{"id":"u-1","username":"jdoe"}"#.to_string())
-    } else {
-        ("404 Not Found", "{}".to_string())
-    };
-    // The answer takes a moment to arrive, as one from a real platform does:
-    // whoever does not wait for it spends a token that is spent.
-    std::thread::sleep(Duration::from_millis(15));
-    let reply = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
-        json.len()
-    );
-    let _ = s.write_all(reply.as_bytes());
-}
 
 fn temp(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("limen-account-{}-{tag}", std::process::id()));

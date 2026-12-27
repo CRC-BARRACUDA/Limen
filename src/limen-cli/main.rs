@@ -87,6 +87,10 @@ enum Command {
     /// Show where modules and updates come from: the Limen website's
     /// address, and whether it answers now.
     Source,
+    /// List the workspaces you belong to that use Limen, as the website
+    /// has them. It is asked with the sign-in made in Limen's window, taken
+    /// from the system keychain: limen-cli has no sign-in of its own.
+    Workspace,
     /// Bring installed modules to their newest release (all, or one by
     /// name). What is not newer, and your own copies, stay as they are.
     Update {
@@ -427,6 +431,41 @@ fn run() -> Result<()> {
                 println!("removed {name}");
             } else {
                 println!("{name} was not installed");
+            }
+        }
+        Command::Workspace => {
+            use limen_registry::{MemberError, WebError};
+            set_the_website();
+            let config = Config::load().unwrap_or_default();
+            let Some(platform) = limen_core::account::Platform::from_config(&config) else {
+                bail!(
+                    "signing in is not set up for this platform: Limen has no client id for it \
+                     (platform_client_id in the settings). Nothing was asked"
+                );
+            };
+            let session = limen_core::account::Session::from_keychain(platform);
+            match limen_registry::website::workspaces(&session) {
+                Ok(list) if list.is_empty() => {
+                    println!("you belong to no workspace that uses Limen");
+                }
+                Ok(list) => {
+                    println!("{:<24} {:<8} NAME", "WORKSPACE", "ROLE");
+                    for workspace in list {
+                        println!(
+                            "{:<24} {:<8} {}",
+                            workspace.slug, workspace.role, workspace.name
+                        );
+                    }
+                }
+                Err(MemberError::NotSignedIn(why)) => bail!(
+                    "limen-cli has no sign-in of its own and uses the one made in Limen's window: \
+                     {why}. Nothing was asked of the website"
+                ),
+                Err(MemberError::Web(WebError::Unavailable(why))) => bail!(
+                    "the website is unavailable: {why}. Nothing was changed, and the sign-in is \
+                     as it was; try again later"
+                ),
+                Err(no) => bail!("{no}"),
             }
         }
         Command::Prefer { name: None } => {

@@ -291,6 +291,30 @@ pub fn member_as(under: &[&str], who: &dyn SignedIn) -> Result<Vec<u8>, MemberEr
     }
 }
 
+/// A workspace the user belongs to that uses Limen, as the website lists
+/// it for them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Workspace {
+    pub id: String,
+    /// Its short name: the owner's half of a module's full name.
+    pub slug: String,
+    #[serde(default)]
+    pub name: String,
+    /// What the user is in it: `admin`, `member`.
+    #[serde(default)]
+    pub role: String,
+}
+
+/// The workspaces `who` belongs to: `GET /workspaces`.
+pub fn workspaces(who: &dyn SignedIn) -> Result<Vec<Workspace>, MemberError> {
+    #[derive(Deserialize)]
+    struct Answer {
+        workspaces: Vec<Workspace>,
+    }
+    let answer: Answer = parse(&member_as(&[], who)?)?;
+    Ok(answer.workspaces)
+}
+
 /// Ask the website as the signed-in user: `GET /workspaces` and `under` it,
 /// with `token`. The body of a success.
 ///
