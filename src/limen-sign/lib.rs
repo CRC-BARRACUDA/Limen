@@ -1,4 +1,11 @@
-//! Whether what Limen is about to install was signed by the team.
+//! Whether what Limen is about to install was signed by the team — or, for
+//! an organization's module, by that organization.
+//!
+//! The team's keys are built in ([`Keyring::team`]). An organization's are
+//! given at run time, from its own list ([`Keyring::from_given`]): a ring is
+//! one publisher's keys, and what it says is of that publisher only. Which
+//! ring a module is checked against is the caller's to choose by the
+//! module's owner, never by who happened to sign it.
 //!
 //! A release — of Limen, of a module — carries a detached OpenPGP signature.
 //! Limen has the team's public keys built in ([`TEAM_KEYS`]), each pinned by
@@ -59,6 +66,19 @@ pub const TEAM_KEYS: &[TrustedKey] = &[TrustedKey {
     armored: include_str!("../../resources/keys/crc-barracuda.asc"),
     status: KeyStatus::Active,
 }];
+
+/// A key given at run time: one of an organization's, as its list on the
+/// website has it. Trusted by its fingerprint, as a built-in one is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GivenKey {
+    /// Who it is, for the screen: the key's own user id.
+    pub name: String,
+    /// The primary key's fingerprint: 40 hex digits.
+    pub fingerprint: String,
+    /// The public key, ASCII-armored.
+    pub armored: String,
+    pub status: KeyStatus,
+}
 
 /// Who signed, when a signature is the team's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,28 +145,62 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 
+/// One key, read and held to its pinned fingerprint.
+fn load(name: &str, pinned: &str, armored: &str, status: KeyStatus) -> Result<Loaded, String> {
+    let (key, _) = SignedPublicKey::from_string(armored)
+        .map_err(|e| format!("{name}: not a public key: {e}"))?;
+    let fingerprint = hex(key.fingerprint().as_bytes());
+    let pinned: String = pinned.chars().filter(|c| !c.is_whitespace()).collect();
+    if !fingerprint.eq_ignore_ascii_case(&pinned) {
+        return Err(format!(
+            "{name}: the key is {fingerprint}, not the pinned {pinned}"
+        ));
+    }
+    key.verify_bindings()
+        .map_err(|e| format!("{name}: the key's own signatures do not hold: {e}"))?;
+    Ok(Loaded {
+        name: name.to_string(),
+        fingerprint,
+        retired: status == KeyStatus::Retired,
+        key,
+    })
+}
+
 impl Keyring {
     /// Read `keys`. Each has to be a public key whose fingerprint is the one
     /// pinned for it, and whose own signatures hold.
     pub fn from_keys(keys: &[TrustedKey]) -> Result<Self, String> {
         let mut loaded = Vec::new();
         for k in keys {
-            let (key, _) = SignedPublicKey::from_string(k.armored)
-                .map_err(|e| format!("{}: not a public key: {e}", k.name))?;
-            let fingerprint = hex(key.fingerprint().as_bytes());
-            let pinned: String = k.fingerprint.chars().filter(|c| !c.is_whitespace()).collect();
-            if !fingerprint.eq_ignore_ascii_case(&pinned) {
-                return Err(format!("{}: the key is {fingerprint}, not the pinned {pinned}", k.name));
-            }
-            key.verify_bindings().map_err(|e| format!("{}: the key's own signatures do not hold: {e}", k.name))?;
-            loaded.push(Loaded {
-                name: k.name.to_string(),
-                fingerprint,
-                retired: k.status == KeyStatus::Retired,
-                key,
-            });
+            loaded.push(load(k.name, k.fingerprint, k.armored, k.status)?);
         }
         Ok(Self { keys: loaded })
+    }
+
+    /// Read keys given at run time: a publisher's list. Each is held to
+    /// what a built-in key is — a public key whose fingerprint is the one
+    /// given for it, with its own signatures holding. One that is not is
+    /// left out, and said: nothing it signed verifies, and the others
+    /// still do. A fingerprint given twice is one key.
+    pub fn from_given(keys: &[GivenKey]) -> (Self, Vec<String>) {
+        let mut loaded: Vec<Loaded> = Vec::new();
+        let mut left_out = Vec::new();
+        for k in keys {
+            match load(&k.name, &k.fingerprint, &k.armored, k.status) {
+                Ok(key)
+                    if loaded
+                        .iter()
+                        .any(|have| have.fingerprint == key.fingerprint) => {}
+                Ok(key) => loaded.push(key),
+                Err(why) => left_out.push(why),
+            }
+        }
+        (Self { keys: loaded }, left_out)
+    }
+
+    /// Whether there is no key in it: nothing verifies against it.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
     }
 
     /// The keys in this ring, in the order they were given.
@@ -331,6 +385,16 @@ pub mod testing {
             }
         }
 
+        /// The key as one given at run time, under `name`.
+        pub fn given(&self, name: &str) -> super::GivenKey {
+            super::GivenKey {
+                name: name.to_string(),
+                fingerprint: self.fingerprint.to_string(),
+                armored: self.armored.to_string(),
+                status: KeyStatus::Active,
+            }
+        }
+
         /// The key as one to trust, under `name`.
         pub fn trusted(&self, name: &'static str) -> TrustedKey {
             TrustedKey {
@@ -354,6 +418,84 @@ pub mod testing {
             .to_armored_bytes(None.into())
             .expect("armoring the signature")
         }
+    }
+
+    /// A ring made from a list given at run time is that publisher's keys
+    /// and no others: the team's built-in keys are not in it, and a key
+    /// that is not what its fingerprint says is left out, alone.
+    #[test]
+    fn a_given_list_is_that_publishers_keys_and_no_others() {
+        let (org1, org2) = (Signer::new("org1"), Signer::new("org2"));
+        let (ring, left_out) = super::Keyring::from_given(&[org1.given("org1 release key")]);
+        assert_eq!(left_out, Vec::<String>::new());
+        let by_org1 = ring.verify(b"content", Some(&org1.sign(b"content")));
+        match &by_org1 {
+            super::Verdict::Valid(signer) => {
+                assert_eq!(signer.name, "org1 release key");
+                assert_eq!(signer.fingerprint, org1.fingerprint);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Another organization's key is a stranger's to it…
+        assert!(matches!(
+            ring.verify(b"content", Some(&org2.sign(b"content"))),
+            super::Verdict::UnknownSigner { .. }
+        ));
+        // …and what this one signed is a stranger's to the team's ring.
+        assert!(matches!(
+            super::Keyring::team().verify(b"content", Some(&org1.sign(b"content"))),
+            super::Verdict::UnknownSigner { .. }
+        ));
+        // The team's keys are in no given list unless they were given.
+        let team: Vec<String> = super::Keyring::team()
+            .keys()
+            .into_iter()
+            .map(|k| k.fingerprint)
+            .collect();
+        assert!(ring.keys().iter().all(|k| !team.contains(&k.fingerprint)));
+
+        // A key under another's fingerprint, and what is no key: left out,
+        // each with why, and the good one still verifies.
+        let mut swapped = org2.given("swapped");
+        swapped.fingerprint = org1.fingerprint.to_string();
+        let mut broken = org2.given("broken");
+        broken.armored = "not a key".into();
+        let (ring, left_out) = super::Keyring::from_given(&[
+            swapped,
+            broken,
+            org1.given("org1"),
+            org1.given("org1 again"),
+        ]);
+        assert_eq!(left_out.len(), 2, "{left_out:?}");
+        assert!(
+            left_out[0].contains("not the pinned") && left_out[1].contains("not a public key"),
+            "{left_out:?}"
+        );
+        assert_eq!(ring.keys().len(), 1, "one key, given twice");
+        assert!(
+            ring.verify(b"content", Some(&org1.sign(b"content")))
+                .is_valid()
+        );
+        assert!(matches!(
+            ring.verify(b"content", Some(&org2.sign(b"content"))),
+            super::Verdict::UnknownSigner { .. }
+        ));
+        // A retired key's signatures still hold, and are said to be that.
+        let mut retired = org1.given("org1");
+        retired.status = KeyStatus::Retired;
+        let (ring, _) = super::Keyring::from_given(&[retired]);
+        assert!(matches!(
+            ring.verify(b"content", Some(&org1.sign(b"content"))),
+            super::Verdict::Valid(signer) if signer.retired
+        ));
+        // No keys: nothing verifies.
+        let (none, _) = super::Keyring::from_given(&[]);
+        assert!(none.is_empty());
+        assert!(
+            !none
+                .verify(b"content", Some(&org1.sign(b"content")))
+                .is_valid()
+        );
     }
 
     #[test]

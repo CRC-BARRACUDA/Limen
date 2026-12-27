@@ -79,6 +79,32 @@ pub fn statement_of(
     Ok(format!("limen-module {owner}/{name} {version} {digest}\n"))
 }
 
+/// The keys a module of `owner`'s is checked against: the team's, built
+/// into Limen, for the team's module and for no other; an organization's
+/// own list for its module and for no other. Chosen by whose the module is
+/// said to be, before a signature is looked at — so a module is never
+/// "somebody's we trust", only its owner's or nobody's.
+///
+/// `organization` is that owner's list, when it is known. An owner that is
+/// neither the team nor an organization has no keys at all.
+// Nothing installs an organization's module yet: the install that asks
+// this is the next thing built.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn ring_of<'a>(
+    owner: &crate::website::Owner,
+    team: &'a Keyring,
+    organization: Option<&'a Keyring>,
+) -> Result<&'a Keyring, String> {
+    use crate::website::Owner;
+    match owner {
+        Owner::Team => Ok(team),
+        Owner::Workspace { .. } => organization.ok_or_else(|| {
+            format!("the signing keys of {owner} are not known: nothing of theirs can be checked")
+        }),
+        Owner::Unknown(_) => Err(format!("{owner} has no signing keys this Limen knows of")),
+    }
+}
+
 /// Check a module's files — already digested — against its statement's
 /// signature.
 pub(crate) fn check_statement(keys: &Keyring, name: &str, version: &str, digest: &str, signature: Option<&[u8]>) -> Verdict {
@@ -249,6 +275,73 @@ mod tests {
             check_statement(Keyring::team(), "signed-demo", "1.2.3", &digest, Some(&sig)),
             Verdict::UnknownSigner { .. }
         ));
+    }
+
+    /// The team's keys are for the team's modules only, and an
+    /// organization's for its own only: whose ring it is goes by the owner.
+    #[test]
+    fn the_keys_are_chosen_by_the_owner_and_never_shared() {
+        use crate::website::Owner;
+        use limen_sign::testing::Signer;
+        let (team, org1, org2) = (
+            Signer::new("team"),
+            Signer::new("org1"),
+            Signer::new("org2"),
+        );
+        let team_ring = Keyring::from_keys(&[team.trusted("team")]).unwrap();
+        let (org1_ring, _) = Keyring::from_given(&[org1.given("org1")]);
+        let workspace = |slug: &str| Owner::Workspace {
+            id: format!("id-of-{slug}"),
+            slug: slug.into(),
+            name: slug.to_uppercase(),
+            gone: false,
+        };
+        let line = statement("sysinfo", "1.0.0", "sha256:00");
+        let by = |signer: &Signer| signer.sign(line.as_bytes());
+        let check = |owner: &Owner, ring: Option<&Keyring>, signature: &[u8]| {
+            ring_of(owner, &team_ring, ring)
+                .map(|keys| keys.verify(line.as_bytes(), Some(signature)))
+        };
+
+        // Each owner's module under its own keys.
+        assert!(check(&Owner::Team, None, &by(&team)).unwrap().is_valid());
+        assert!(
+            check(&workspace("org1"), Some(&org1_ring), &by(&org1))
+                .unwrap()
+                .is_valid()
+        );
+        // The team's module signed by an organization: not the team's —
+        // whether or not that organization's list is at hand.
+        for ring in [None, Some(&org1_ring)] {
+            assert!(matches!(
+                check(&Owner::Team, ring, &by(&org1)),
+                Ok(Verdict::UnknownSigner { .. })
+            ));
+        }
+        // An organization's module signed by the team, or by another
+        // organization: not that organization's.
+        for signer in [&team, &org2] {
+            assert!(matches!(
+                check(&workspace("org1"), Some(&org1_ring), &by(signer)),
+                Ok(Verdict::UnknownSigner { .. })
+            ));
+        }
+        // With no list of its own an organization's module is checked
+        // against nothing — never against the team's keys instead.
+        let no = check(&workspace("org1"), None, &by(&team)).unwrap_err();
+        assert!(
+            no.contains("the organization ORG1") && no.contains("not known"),
+            "{no}"
+        );
+        // And an owner that is nobody has no keys.
+        assert!(
+            check(
+                &Owner::Unknown("robot".into()),
+                Some(&org1_ring),
+                &by(&org1)
+            )
+            .is_err()
+        );
     }
 
     #[test]
