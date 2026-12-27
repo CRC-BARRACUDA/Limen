@@ -2455,3 +2455,42 @@ fn a_dependency_is_checked_against_a_copy_in_a_searched_directory() {
     );
     assert!(reg.list().unwrap().iter().all(|m| m.name != "srch-strict"));
 }
+
+/// What is written as a path is a path or a mistake, never a module's name:
+/// a backslash, a drive letter, a dot or a slash at the start. One that is
+/// not there is said to be that, and the website is not asked for a module
+/// called so. `owner/name` stays a name.
+#[test]
+fn a_mistyped_path_is_never_taken_for_a_modules_name() {
+    let (_held, web) = site();
+    let reg = registry();
+    let asked = web.requests("").len();
+    for path in [
+        ".\\nothere",
+        "..\\nothere",
+        "nothere\\sub",
+        "C:\\work\\nothere",
+        "c:nothere",
+        "D:/work/nothere",
+        ".nothere",
+        ".nothere@1.0.0",
+        "./nothere",
+        "../nothere-at-all",
+        "/no/such/module",
+        "\\\\server\\share\\nothere",
+    ] {
+        let err = format!("{:#}", reg.add(path).unwrap_err());
+        assert!(
+            err.contains("is not a directory") && err.contains("written as a path"),
+            "{path}: {err}"
+        );
+    }
+    assert_eq!(web.requests("").len(), asked, "nobody was asked for it");
+    assert!(reg.list().unwrap().is_empty());
+
+    // A full name is a name: the website is asked.
+    web.catalogue(&[("named", "", "1.0.0")]);
+    web.release("named", "", "1.0.0", &module("named", "1.0.0"));
+    let report = reg.add("barracuda/named").unwrap();
+    assert_eq!(report.installed[0].full_name(), "barracuda/named");
+}

@@ -160,7 +160,11 @@ impl SourceSpec {
             }
             SourceSpec::Path { path } => {
                 if !path.is_dir() {
-                    bail!("local module path {} is not a directory", path.display());
+                    bail!(
+                        "{} is not a directory: it was written as a path, and is not looked for \
+                         as a module's name. Nothing was installed",
+                        path.display()
+                    );
                 }
                 // Looked at before a file of it is copied: a directory that
                 // is no module is not copied to find that out.
@@ -207,13 +211,17 @@ fn nearest_existing(path: &Path) -> Option<PathBuf> {
 /// Whether a reference is written as a path — whether or not anything is
 /// there. `.\module` and `C:\work\module` are paths as `./module` is: one
 /// that is mistyped is a directory that is not there, and is told so, and is
-/// not looked for anywhere else under that name.
+/// not looked for anywhere else under that name. Anything with a backslash
+/// or a drive letter, or that starts with `.` or `/`, is one; `owner/name`
+/// is not.
 fn looks_like_path(input: &str) -> bool {
     let drive = {
         let b = input.as_bytes();
         b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
     };
-    input.starts_with("./") || input.starts_with("../") || input.starts_with('/') || input.contains('\\') || drive
+    // No module's name starts with a dot, and none holds a backslash: what
+    // does is a path — `.`, `..`, `.\mod`, `mod\sub` — or a mistake.
+    input.starts_with('.') || input.starts_with('/') || input.contains('\\') || drive
 }
 
 /// A reference that is a module's name in the website's catalogue — `sysinfo`,
