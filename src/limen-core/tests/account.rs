@@ -317,3 +317,288 @@ fn a_debug_build_talks_to_local_and_a_release_build_to_production() {
         assert!(e.asset_base.ends_with('/'), "a files base is a directory: {}", e.name);
     }
 }
+
+// --------------------------------------------------------------------------- //
+// One sign-in, two programs.
+// --------------------------------------------------------------------------- //
+
+/// A platform that rotates as the real one does: of all the refresh tokens
+/// it ever gave, only the last works, once.
+#[derive(Default)]
+struct Rotating {
+    current: String,
+    given: u64,
+    /// The refresh tokens that were sent after they were spent.
+    refused: Vec<String>,
+}
+
+fn rotating_platform(first: &str) -> (String, Arc<Mutex<Rotating>>) {
+    let state = Arc::new(Mutex::new(Rotating {
+        current: first.into(),
+        ..Rotating::default()
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}/api",
+        listener.local_addr().unwrap().port()
+    );
+    let shared = state.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let state = shared.clone();
+            std::thread::spawn(move || rotate(stream, &state));
+        }
+    });
+    (base, state)
+}
+
+fn rotate(mut s: TcpStream, state: &Mutex<Rotating>) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let (head, mut body) = loop {
+        let n = s.read(&mut chunk).unwrap_or(0);
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break (
+                String::from_utf8_lossy(&buf[..i]).to_string(),
+                buf[i + 4..].to_vec(),
+            );
+        }
+        if n == 0 {
+            return;
+        }
+    };
+    let len: usize = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|v| v.trim().parse().unwrap())
+        })
+        .unwrap_or(0);
+    while body.len() < len {
+        let n = s.read(&mut chunk).unwrap();
+        body.extend_from_slice(&chunk[..n]);
+    }
+    let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+    let (status, json) = if path == "/api/oauth/token" {
+        let form: HashMap<String, String> =
+            url::form_urlencoded::parse(&body).into_owned().collect();
+        let sent = form.get("refresh_token").cloned().unwrap_or_default();
+        let mut state = state.lock().unwrap();
+        if sent == state.current {
+            state.given += 1;
+            state.current = format!("rt-{}", state.given);
+            let answer = format!(
+                r#"{{"access_token":"at-{n}","token_type":"Bearer","expires_in":900,"refresh_token":"rt-{n}"}}"#,
+                n = state.given
+            );
+            ("200 OK", answer)
+        } else {
+            state.refused.push(sent);
+            (
+                "400 Bad Request",
+                r#"{"error":"invalid_grant","error_description":"refresh token was already used"}"#
+                    .to_string(),
+            )
+        }
+    } else if path == "/api/me" {
+        ("200 OK", r#"{"id":"u-1","username":"jdoe"}"#.to_string())
+    } else {
+        ("404 Not Found", "{}".to_string())
+    };
+    // The answer takes a moment to arrive, as one from a real platform does:
+    // whoever does not wait for it spends a token that is spent.
+    std::thread::sleep(Duration::from_millis(15));
+    let reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+        json.len()
+    );
+    let _ = s.write_all(reply.as_bytes());
+}
+
+fn temp(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("limen-account-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A file that stands in for the keychain (debug builds only), holding
+/// `token` for `api`. Never the user's keychain.
+fn keychain(dir: &std::path::Path, api: &str, token: &str) -> std::path::PathBuf {
+    let file = dir.join("keychain.json");
+    std::fs::write(&file, serde_json::json!({ api: token }).to_string()).unwrap();
+    file
+}
+
+fn kept_in(file: &std::path::Path, api: &str) -> Option<String> {
+    let all: HashMap<String, String> =
+        serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    all.get(api).cloned()
+}
+
+/// This test binary again, as another Limen: with its own home's lock and
+/// keychain given in the environment, it plays `role` in
+/// [`the_other_program`]. Nothing of this process's environment is changed.
+fn another_limen(
+    role: &str,
+    api: &str,
+    home: &std::path::Path,
+    keychain: &std::path::Path,
+    start: u128,
+) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "the_other_program",
+            "--exact",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .env("LIMEN_ACCOUNT_ROLE", role)
+        .env("LIMEN_ACCOUNT_PLATFORM", api)
+        .env("LIMEN_ACCOUNT_START", start.to_string())
+        .env("LIMEN_HOME", home)
+        .env("LIMEN_KEYCHAIN_FILE", keychain)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+}
+
+/// How many times each program refreshes, and how far apart the moments are.
+const TIMES: u32 = 50;
+const EVERY_MS: u128 = 200;
+
+/// Not a test of its own: what [`another_limen`] runs. Without a role in the
+/// environment it does nothing.
+#[test]
+fn the_other_program() {
+    let Ok(role) = std::env::var("LIMEN_ACCOUNT_ROLE") else {
+        return;
+    };
+    let p = platform(&std::env::var("LIMEN_ACCOUNT_PLATFORM").unwrap());
+    let start: u128 = std::env::var("LIMEN_ACCOUNT_START")
+        .unwrap()
+        .parse()
+        .unwrap();
+    match role.as_str() {
+        // The window: it has its session in memory, and renews it with the
+        // refresh token it was last given.
+        "window" | "cli" => {
+            let mut mine = kept(&p).unwrap().expect("signed in before the test");
+            for i in 0..TIMES {
+                let at = start + u128::from(i) * EVERY_MS;
+                let wait = at.saturating_sub(now_ms());
+                std::thread::sleep(Duration::from_millis(wait as u64));
+                if role == "window" {
+                    let (t, kept) = renew(&p, &mine)
+                        .unwrap_or_else(|e| panic!("the window, time {i}: signed out: {e:#}"));
+                    assert!(kept, "the window, time {i}: the new token was kept");
+                    mine = t.refresh_token.expect("a successor");
+                } else {
+                    // `limen-cli`: nothing in memory, the keychain only.
+                    let found = restore(&p)
+                        .unwrap_or_else(|e| panic!("limen-cli, time {i}: signed out: {e:#}"));
+                    assert!(found.is_some(), "limen-cli, time {i}: nobody is signed in");
+                }
+            }
+        }
+        // A token the platform does not take any more: forgotten.
+        "refused" => {
+            let err = restore(&p).unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<PlatformSaid>()
+                    .expect("the platform's no")
+                    .status,
+                400
+            );
+            assert_eq!(kept(&p), Ok(None), "the refused token is forgotten");
+            assert!(matches!(restore(&p), Ok(None)), "and nobody is signed in");
+        }
+        // No keychain at all is not "nobody is signed in" to `kept`, and
+        // is to the window: it starts signed out.
+        "none" => {
+            assert!(kept(&p).is_err());
+            assert_eq!(remembered(&p), None);
+            assert!(!remember(&p, "rt-x"));
+            assert!(matches!(restore(&p), Ok(None)));
+        }
+        other => panic!("no such role: {other}"),
+    }
+}
+
+fn finished(role: &str, child: std::process::Child) {
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{role}:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The window and `limen-cli` are two processes with one keychain entry.
+/// They refresh at the same moment, fifty times: every refresh is taken by
+/// the platform, which rotates the token each time, and neither program is
+/// signed out — the platform never once sees a token that was spent.
+#[test]
+fn two_programs_refresh_at_the_same_moment_50_times_and_neither_is_signed_out() {
+    let (api, state) = rotating_platform("rt-0");
+    let dir = temp("together");
+    let keychain = keychain(&dir, &api, "rt-0");
+    let start = now_ms() + 1500;
+    let window = another_limen("window", &api, &dir, &keychain, start);
+    let cli = another_limen("cli", &api, &dir, &keychain, start);
+    finished("the window", window);
+    finished("limen-cli", cli);
+
+    let state = state.lock().unwrap();
+    assert_eq!(
+        state.refused,
+        Vec::<String>::new(),
+        "a spent token was never sent"
+    );
+    assert_eq!(state.given, u64::from(TIMES) * 2, "every refresh was made");
+    assert_eq!(
+        kept_in(&keychain, &api).as_deref(),
+        Some(state.current.as_str()),
+        "the keychain has the last"
+    );
+    assert!(
+        dir.join("account.lock").is_file(),
+        "the lock is a file in Limen's home"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A refresh token the platform refuses is forgotten, and a machine with no
+/// keychain is one where nobody is signed in — neither is the other.
+#[test]
+fn a_refused_token_is_forgotten_and_no_keychain_is_nobody_signed_in() {
+    let (api, state) = rotating_platform("rt-0");
+    let dir = temp("refused");
+    let stale = keychain(&dir, &api, "rt-long-gone");
+    finished("refused", another_limen("refused", &api, &dir, &stale, 0));
+    assert_eq!(state.lock().unwrap().refused, ["rt-long-gone"]);
+    assert_eq!(kept_in(&stale, &api), None);
+
+    finished(
+        "none",
+        another_limen("none", &api, &dir, std::path::Path::new("unavailable"), 0),
+    );
+    assert_eq!(
+        state.lock().unwrap().given,
+        0,
+        "nothing was asked for with no keychain"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

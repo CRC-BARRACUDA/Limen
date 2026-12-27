@@ -15,7 +15,10 @@
 //! The refresh token is kept in the OS keychain (Secret Service, Windows
 //! Credential Manager, macOS Keychain) and nowhere else; the access token only
 //! in memory. The platform rotates a public client's refresh token on every use,
-//! so each refresh stores the new one, and refreshes never run two at a time.
+//! so each refresh stores the new one, and refreshes never run two at a time:
+//! not in one Limen, and not in two — the window and `limen-cli` share the
+//! keychain entry, so a refresh is made under a lock on a file in Limen's
+//! home, with the keychain read again once the lock is held.
 //!
 //! HTTP goes through `curl`, as everywhere in Limen — with the token handed to
 //! it on stdin, so it never appears in a process list.
@@ -434,61 +437,266 @@ impl SignIn {
 // Keeping the session.
 // --------------------------------------------------------------------------- //
 
-/// Refreshes never overlap: the platform rotates the refresh token, so two at
-/// once would spend the same one twice and lose the session.
+/// Refreshes never overlap inside this Limen: the platform rotates the
+/// refresh token, so two at once would spend the same one twice and lose the
+/// session. Between two Limens — the window and `limen-cli` — it is the file
+/// [`Turn`] holds that keeps them apart.
 static REFRESHING: Mutex<()> = Mutex::new(());
 
-fn entry(p: &Platform) -> Result<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, &p.api_url).map_err(|e| anyhow!("the keychain is not available: {e}"))
+/// The file in Limen's home that is locked while a refresh is made. Nothing
+/// is ever written to it.
+const TURN_FILE: &str = "account.lock";
+
+/// How long another Limen's refresh is waited for. A refresh is one request,
+/// given up on after half a minute; the keychain may ask the user to unlock.
+const TURN_WAIT: Duration = Duration::from_secs(90);
+
+/// The right to refresh: nobody else, in this Limen or another on this home,
+/// refreshes while it is held. Let go when dropped — and by the operating
+/// system if the process dies, so a crash leaves nothing to clear.
+struct Turn {
+    _here: std::sync::MutexGuard<'static, ()>,
+    _file: Option<std::fs::File>,
+}
+
+/// Wait for the turn to refresh. An error when another Limen held it for
+/// longer than a refresh takes: refreshing anyway would spend the token it
+/// is spending, and sign the user out.
+fn turn() -> Result<Turn> {
+    let here = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+    let home = crate::paths::home();
+    let path = home.join(TURN_FILE);
+    let _ = std::fs::create_dir_all(&home);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        // Somebody else's file can still be locked: it is never written to.
+        .or_else(|first| std::fs::File::open(&path).map_err(|_| first));
+    let file = match file {
+        Ok(file) => file,
+        // A home that cannot be written to: there is nothing to lock, and
+        // the sign-in still works for the one Limen that is running.
+        Err(e) => {
+            limen_proto::say!(
+                "[account] {} cannot be made ({e}); refreshing without it",
+                path.display()
+            );
+            return Ok(Turn {
+                _here: here,
+                _file: None,
+            });
+        }
+    };
+    let until = Instant::now() + TURN_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                return Ok(Turn {
+                    _here: here,
+                    _file: Some(file),
+                });
+            }
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => bail!(
+                "another Limen is refreshing the sign-in ({} is held) and has not finished: \
+                 nothing was asked of the platform; try again",
+                path.display()
+            ),
+            // A file system that cannot lock: nothing to wait for.
+            Err(std::fs::TryLockError::Error(e)) => {
+                limen_proto::say!(
+                    "[account] {} cannot be locked ({e}); refreshing without it",
+                    path.display()
+                );
+                return Ok(Turn {
+                    _here: here,
+                    _file: None,
+                });
+            }
+        }
+    }
+}
+
+/// There is no keychain to ask: no Secret Service on this machine, or it
+/// refused. Not "nothing is kept there".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoKeychain(pub String);
+
+impl std::fmt::Display for NoKeychain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the system keychain is not available: {}", self.0)
+    }
+}
+
+impl std::error::Error for NoKeychain {}
+
+/// In a debug build, a file that stands in for the keychain: named by
+/// `LIMEN_KEYCHAIN_FILE`, it holds the refresh tokens as the keychain would,
+/// by platform. For tests, which never touch the user's keychain — and need
+/// two programs to share one. `unavailable` in the variable is a machine
+/// with no keychain. A release build does not read the variable: a refresh
+/// token is never kept in a file.
+#[cfg(debug_assertions)]
+mod stand_in {
+    use super::NoKeychain;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    pub(super) fn file() -> Option<Result<PathBuf, NoKeychain>> {
+        let named = std::env::var("LIMEN_KEYCHAIN_FILE")
+            .ok()
+            .filter(|v| !v.is_empty())?;
+        Some(match named.as_str() {
+            "unavailable" => Err(NoKeychain("there is none on this machine".into())),
+            path => Ok(PathBuf::from(path)),
+        })
+    }
+
+    pub(super) fn read(path: &PathBuf) -> BTreeMap<String, String> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn write(path: &PathBuf, all: &BTreeMap<String, String>) -> Result<(), NoKeychain> {
+        let text = serde_json::to_string(all).unwrap_or_default();
+        // Whole or not at all: a reader never sees half of it.
+        let part = path.with_extension("part");
+        std::fs::write(&part, text)
+            .and_then(|()| std::fs::rename(&part, path))
+            .map_err(|e| NoKeychain(e.to_string()))
+    }
+}
+
+fn entry(p: &Platform) -> Result<keyring::Entry, NoKeychain> {
+    keyring::Entry::new(KEYRING_SERVICE, &p.api_url).map_err(|e| NoKeychain(e.to_string()))
+}
+
+/// The refresh token the keychain holds for this platform: `None` when it
+/// holds none, an error when there is no keychain to ask.
+pub fn kept(p: &Platform) -> Result<Option<String>, NoKeychain> {
+    #[cfg(debug_assertions)]
+    if let Some(file) = stand_in::file() {
+        return Ok(stand_in::read(&file?)
+            .remove(&p.api_url)
+            .filter(|t| !t.is_empty()));
+    }
+    match entry(p)?.get_password() {
+        Ok(token) => Ok(Some(token).filter(|t| !t.is_empty())),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(NoKeychain(e.to_string())),
+    }
+}
+
+fn keep(p: &Platform, refresh_token: &str) -> Result<(), NoKeychain> {
+    #[cfg(debug_assertions)]
+    if let Some(file) = stand_in::file() {
+        let file = file?;
+        let mut all = stand_in::read(&file);
+        all.insert(p.api_url.clone(), refresh_token.to_string());
+        return stand_in::write(&file, &all);
+    }
+    entry(p)?
+        .set_password(refresh_token)
+        .map_err(|e| NoKeychain(e.to_string()))
 }
 
 /// Keep the refresh token in the keychain. `false` when there is no keychain to
-/// keep it in — the session then lasts until Limen closes.
+/// keep it in — the session then lasts until Limen closes. It waits for a
+/// refresh another Limen is making: that one's token is not written over
+/// this one a moment later.
 pub fn remember(p: &Platform, refresh_token: &str) -> bool {
-    entry(p).and_then(|e| e.set_password(refresh_token).map_err(|e| anyhow!("{e}"))).is_ok()
+    let _turn = turn();
+    keep(p, refresh_token).is_ok()
 }
 
 /// The refresh token the keychain holds for this platform, if any.
 pub fn remembered(p: &Platform) -> Option<String> {
-    entry(p).ok()?.get_password().ok().filter(|t| !t.is_empty())
+    kept(p).ok().flatten()
 }
 
 /// Forget the session: the keychain entry goes. The platform has no revoke
-/// endpoint, so the refresh token simply stops being anywhere.
+/// endpoint, so the refresh token simply stops being anywhere. It waits for
+/// a refresh another Limen is making, which would otherwise put a token
+/// back after the user signed out.
 pub fn forget(p: &Platform) {
+    let _turn = turn();
+    erase(p);
+}
+
+fn erase(p: &Platform) {
+    #[cfg(debug_assertions)]
+    if let Some(file) = stand_in::file() {
+        if let Ok(file) = file {
+            let mut all = stand_in::read(&file);
+            all.remove(&p.api_url);
+            let _ = stand_in::write(&file, &all);
+        }
+        return;
+    }
     if let Ok(e) = entry(p) {
         let _ = e.delete_credential();
     }
 }
 
-/// Swap a refresh token for a new session, and keep its successor. Whether it
-/// could be kept is the `bool`.
-pub fn renew(p: &Platform, refresh_token: &str) -> Result<(Tokens, bool)> {
-    let _turn = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
-    let t = refresh(p, refresh_token)?;
+/// Whether the platform refused the refresh token itself — expired, revoked,
+/// already used: it will never work again. A network failure or a server
+/// error is not that.
+fn refused(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<PlatformSaid>()
+        .is_some_and(|s| (400..500).contains(&s.status))
+}
+
+/// One refresh, with the turn held. The token that is spent is the one the
+/// keychain holds *now*: another Limen may have refreshed since the caller
+/// read its own, and that one is spent already. `given` — what the caller
+/// has in memory — is used only when the keychain holds none: a session that
+/// could not be kept there. `None`: there is no token at all.
+fn renew_in_turn(p: &Platform, given: Option<&str>) -> Result<Option<(Tokens, bool)>> {
+    let Some(current) = remembered(p).or_else(|| given.map(str::to_string)) else {
+        return Ok(None);
+    };
+    let t = refresh(p, &current)?;
     let kept = match &t.refresh_token {
-        Some(next) => remember(p, next),
+        Some(next) => keep(p, next).is_ok(),
         None => false,
     };
-    Ok((t, kept))
+    Ok(Some((t, kept)))
+}
+
+/// Swap the session's refresh token for a new session, and keep its
+/// successor. Whether it could be kept is the `bool`.
+///
+/// `refresh_token` is the one the caller has; the one the keychain holds is
+/// what is spent, when it holds one — see [`renew_in_turn`]. Refreshes wait
+/// for each other, in this Limen and between the window and `limen-cli`.
+pub fn renew(p: &Platform, refresh_token: &str) -> Result<(Tokens, bool)> {
+    let _turn = turn()?;
+    renew_in_turn(p, Some(refresh_token))?.context("no refresh token to renew the session with")
 }
 
 /// The session the keychain holds, brought back to life: refreshed (and the
 /// rotated token kept), and who it is for. `None` when nothing is remembered.
 /// A refresh token the platform no longer accepts is forgotten.
 pub fn restore(p: &Platform) -> Result<Option<(Tokens, Account)>> {
-    let Some(refresh_token) = remembered(p) else {
-        return Ok(None);
-    };
-    let (t, _) = match renew(p, &refresh_token) {
-        Ok(v) => v,
-        Err(e) => {
-            // Refused outright (expired, revoked, already used): it will never
-            // work again. A network failure is not that, and keeps it.
-            if e.downcast_ref::<PlatformSaid>().is_some_and(|s| (400..500).contains(&s.status)) {
-                forget(p);
+    let t = {
+        let _turn = turn()?;
+        match renew_in_turn(p, None) {
+            Ok(None) => return Ok(None),
+            Ok(Some((t, _))) => t,
+            Err(e) => {
+                // Forgotten with the turn still held: what is erased is the
+                // token that was refused, not one another Limen just kept.
+                if refused(&e) {
+                    erase(p);
+                }
+                return Err(e);
             }
-            return Err(e);
         }
     };
     let who = me(p, &t.access_token)?;
