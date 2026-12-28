@@ -364,6 +364,12 @@ fn a_private_module_is_installed_and_updated_in_the_workspace() {
             && !line(&said).contains("missing"),
         "{said}"
     );
+    // Its files are where they were: nothing says they are gone, and no
+    // command is named that would do nothing.
+    assert!(
+        !said.contains("its files are gone") && !said.contains("Fetch them again"),
+        "{said}"
+    );
     let (out, said) = stand.limen(&["--workspace", "branch-1", "modules"]);
     assert!(
         out.status.success() && !said.contains("vault-probe"),

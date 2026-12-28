@@ -736,7 +736,14 @@ fn run() -> Result<()> {
                         }
                     );
                 }
-                for e in locked.iter().filter(|e| reg.missing(e)) {
+                // Of a module that has a version here. One that has none —
+                // installed for another workspace — is whole, and is said
+                // as that in its row.
+                let here = reg.workspace();
+                for e in locked
+                    .iter()
+                    .filter(|e| e.active_version(here).is_some() && reg.missing(e))
+                {
                     println!(
                         "{}: its files are gone. {}",
                         e.full_name(),
