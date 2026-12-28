@@ -93,6 +93,22 @@ pub(crate) fn answerable(ctx: &egui::Context, module: &str) -> bool {
         .is_some_and(|modules| modules.contains(module))
 }
 
+fn repairable_id() -> egui::Id {
+    egui::Id::new("limen_modules_repairable")
+}
+
+/// The modules whose card offers to fetch them again: installed from the
+/// website, and not what was installed. For this frame.
+pub(crate) fn set_repairable(ctx: &egui::Context, modules: HashSet<String>) {
+    ctx.data_mut(|d| d.insert_temp(repairable_id(), std::sync::Arc::new(modules)));
+}
+
+/// Whether the card of `module` offers to fetch it again.
+pub(crate) fn repairable(ctx: &egui::Context, module: &str) -> bool {
+    ctx.data(|d| d.get_temp::<std::sync::Arc<HashSet<String>>>(repairable_id()))
+        .is_some_and(|modules| modules.contains(module))
+}
+
 /// The card's button was pressed: the question about `module` is asked
 /// again, at the end of this frame.
 pub(crate) fn ask_again(ctx: &egui::Context, module: &str) {
@@ -367,6 +383,8 @@ impl LimenApp {
                 .map(|shown| shown.revoked.module.clone())
                 .collect(),
         );
+        // And the cards that offer to fetch a module again.
+        set_repairable(ctx, self.altered.clone());
         if let Some(module) = take_ask_again(ctx)
             && !self.revocation_open
         {

@@ -63,7 +63,8 @@ fn verify_names_modules_in_full_and_fails_when_one_is_not_as_installed() {
     assert!(
         said.contains(
             "MODIFIED barracuda/ver-b  (its folder holds node_modules/, which was not \
-             installed with it; it is not loaded until that directory is deleted)"
+             installed with it; it is not loaded until that directory is deleted, or the \
+             module is fetched again: limen-cli update ver-b)"
         ),
         "{said}"
     );

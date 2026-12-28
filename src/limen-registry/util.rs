@@ -110,6 +110,75 @@ pub fn not_installed(dir: &Path) -> Option<String> {
     look(dir, dir)
 }
 
+/// Why a module from the website is not what was installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotAsInstalled {
+    /// Its folder holds a directory that was not installed with it
+    /// ([`not_installed`]), named here.
+    Added(String),
+    /// A file of it was changed, added or deleted: the digest of its
+    /// files is not the one on record.
+    Changed,
+    /// Its files could not be read, and so cannot be told to be the ones
+    /// installed.
+    Unreadable(String),
+}
+
+impl NotAsInstalled {
+    /// In a few words, to go after the module's name.
+    pub fn said(&self) -> String {
+        match self {
+            NotAsInstalled::Added(what) => {
+                format!("its folder holds {what}, which was not installed with it")
+            }
+            NotAsInstalled::Changed => "its files are not the ones that were installed: one was \
+                                        changed, added or deleted"
+                .to_string(),
+            NotAsInstalled::Unreadable(why) => format!("its files could not be read ({why})"),
+        }
+    }
+}
+
+/// Whether the module in `dir`, installed from the website, is still what
+/// was installed: no directory that the archive could not hold, and the
+/// digest of its files the one on record, `digest`. `None`: it is.
+///
+/// `tools/` at its root is the module's own and is not looked into; nor is
+/// it part of the digest. A directory that is not there is not this: its
+/// files are gone, which is said otherwise.
+pub fn not_as_installed(dir: &Path, digest: &str) -> Option<NotAsInstalled> {
+    // No folder, or none with a manifest in it: its files are gone.
+    if !dir.join("limen.toml").is_file() {
+        return None;
+    }
+    if let Some(what) = not_installed(dir) {
+        return Some(NotAsInstalled::Added(what));
+    }
+    match digest_dir(dir) {
+        Ok(now) if now == digest => None,
+        Ok(_) => Some(NotAsInstalled::Changed),
+        Err(e) => Some(NotAsInstalled::Unreadable(format!("{e:#}"))),
+    }
+}
+
+/// [`not_as_installed`] of the version `installed`, as it is in `dir`.
+///
+/// A version an older Limen fetched from the team's repository — it is on
+/// record with the tag or branch it was taken from, which the website's
+/// never are — is held to what it always was: no directory the archive
+/// could not hold. Its files are not compared: such a module was free to
+/// write beside its sources, and the ones that did are in every home an
+/// older Limen left. Fetched again, or updated, it is the website's.
+pub fn not_as_recorded(dir: &Path, installed: &crate::Installed) -> Option<NotAsInstalled> {
+    if !installed.branch.is_empty() {
+        return match dir.join("limen.toml").is_file() {
+            true => not_installed(dir).map(NotAsInstalled::Added),
+            false => None,
+        };
+    }
+    not_as_installed(dir, &installed.digest)
+}
+
 /// Whether the module in `dir` has a `tools/` at its root with something
 /// in it: what it fetched for itself, which no digest covers.
 pub fn fetched_tools(dir: &Path) -> bool {

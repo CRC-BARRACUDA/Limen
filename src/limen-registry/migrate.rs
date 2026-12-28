@@ -555,6 +555,11 @@ pub struct Loadable {
     /// them ([`crate::not_installed`]): what each goes by, and that
     /// directory.
     pub changed: Vec<(String, String)>,
+    /// Every module from the website that is installed and not loaded
+    /// because it is not what was installed — those of `changed`, and
+    /// those with a file changed, added or deleted, or not readable
+    /// ([`crate::not_as_installed`]): what each goes by, and why.
+    pub altered: Vec<(String, String)>,
 }
 
 /// What of `<home>/modules` is loaded.
@@ -586,6 +591,7 @@ pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
     });
     let mut stopped: Vec<(String, String, String)> = Vec::new();
     let mut changed: Vec<(String, String, String)> = Vec::new();
+    let mut altered: Vec<(String, String, String)> = Vec::new();
     let modules = home.join("modules");
     // By what the module goes by: (rank, what it is called in full, where).
     let mut by_name: BTreeMap<String, Vec<(u8, String, PathBuf)>> = BTreeMap::new();
@@ -631,13 +637,27 @@ pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
                     continue;
                 }
                 let dir = version_dir(&modules, entry, version);
-                // From the website, and its folder holds what was not
-                // installed with it: not what was installed. Not loaded.
-                if entry.source == crate::lockfile::WEBSITE
-                    && let Some(what) = crate::not_installed(&dir)
-                {
-                    changed.push((entry.id(), version.to_string(), what));
-                    continue;
+                // From the website, and not what was installed: its folder
+                // holds what was not installed with it, or a file of it was
+                // changed, added or deleted. Not loaded, whatever it asks
+                // for: the signature was over the files that were there.
+                if entry.source == crate::lockfile::WEBSITE {
+                    let on_record = entry.installed.iter().find(|i| i.version == version);
+                    let found = match on_record {
+                        Some(on_record) => crate::not_as_recorded(&dir, on_record),
+                        None => crate::not_as_installed(&dir, ""),
+                    };
+                    match found {
+                        Some(crate::NotAsInstalled::Added(what)) => {
+                            changed.push((entry.id(), version.to_string(), what));
+                            continue;
+                        }
+                        Some(other) => {
+                            altered.push((entry.id(), version.to_string(), other.said()));
+                            continue;
+                        }
+                        None => {}
+                    }
                 }
                 if is_module(&dir) {
                     add(entry.rank(), entry.full_name(), dir, entry.organization());
@@ -685,7 +705,18 @@ pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
             "{module} {version} is installed and not loaded: its folder holds {what}, which was \
              not installed with it. Delete that directory, and the module is loaded again"
         ));
+        loadable.altered.push((
+            module.clone(),
+            crate::NotAsInstalled::Added(what.clone()).said(),
+        ));
         loadable.changed.push((module, what));
+    }
+    for (module, version, why) in altered {
+        loadable.notes.push(format!(
+            "{module} {version} is installed and not loaded: {why}. Fetch it again: limen-cli \
+             update {module}"
+        ));
+        loadable.altered.push((module, why));
     }
     for (module, version, why) in stopped {
         loadable.notes.push(format!(

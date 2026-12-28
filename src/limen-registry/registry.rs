@@ -77,6 +77,19 @@ impl InstallReport {
     }
 }
 
+/// The website answered, and does not give this user the module or the
+/// version asked for: in its own words, as they always were.
+#[derive(Debug)]
+struct NotOffered(String);
+
+impl std::fmt::Display for NotOffered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotOffered {}
+
 /// Whether an error says that the website cannot be asked now: the next
 /// request would fare no better.
 fn website_away(e: &anyhow::Error) -> bool {
@@ -133,6 +146,9 @@ pub struct VerifyItem {
     /// `tools/` at its root holds files: what the module fetched for
     /// itself. Limen does not check them, and that is said.
     pub fetched_tools: bool,
+    /// Not what was installed, and so not loaded here
+    /// ([`Registry::not_as_installed`]): `update` fetches it again.
+    pub not_loaded: bool,
     pub status: VerifyStatus,
 }
 
@@ -617,6 +633,11 @@ pub struct Registry {
     /// [`REFUSED_SIGNED_OUT`] — and nothing more is asked as its member:
     /// see [`Registry::refusal`].
     refused: std::sync::atomic::AtomicU8,
+    /// A version being fetched again in place of files that are not the
+    /// ones installed ([`Registry::repair`]): what the module goes by,
+    /// the version, and the digest on record. What is fetched is put in
+    /// place only when it is those files.
+    must_be: std::sync::Mutex<Option<(String, String, String)>>,
     /// This registry's own directory under `.tmp`: see [`Registry::temp_root`].
     temp: String,
 }
@@ -640,6 +661,7 @@ impl Registry {
             workspace: None,
             agreed: Vec::new(),
             refused: Default::default(),
+            must_be: Default::default(),
             temp,
         }
     }
@@ -799,9 +821,13 @@ impl Registry {
                     None => "",
                 };
                 if code == "version_not_found" && version != "latest" {
-                    bail!("the website has no version {version} of {full}{whom}")
+                    return Err(anyhow::Error::new(NotOffered(format!(
+                        "the website has no version {version} of {full}{whom}"
+                    ))));
                 }
-                bail!("no such module on the website{whom}: {full}")
+                Err(anyhow::Error::new(NotOffered(format!(
+                    "no such module on the website{whom}: {full}"
+                ))))
             }
             Err(MemberError::Web(no)) => Err(anyhow::Error::from(no)
                 .context(format!("{full} was not installed; try again later"))),
@@ -1448,6 +1474,139 @@ impl Registry {
         Ok(true)
     }
 
+    /// Why the module of `entry`, installed from the website, is not what
+    /// was installed, where Limen works now ([`crate::not_as_installed`]).
+    /// `None`: it is — or it is not the website's, or nothing of it runs
+    /// here, or its files are gone.
+    pub fn not_as_installed(&self, entry: &LockEntry) -> Option<crate::NotAsInstalled> {
+        if entry.source != WEBSITE {
+            return None;
+        }
+        let runs = entry.runs_in(self.workspace())?;
+        crate::not_as_recorded(&self.dir_of(entry)?, runs)
+    }
+
+    /// Fetch again the version of `entry` that runs here, in place of
+    /// files that are not the ones installed (`why`), and put it where
+    /// they were: the same version, its signature checked as at any
+    /// install, and its files the ones on record — by their digest — or
+    /// nothing is replaced. What the module fetched for itself (`tools/`
+    /// at its root) is kept; what it keeps outside its folder is not
+    /// touched.
+    ///
+    /// Not a revoked version, and not one this user is not given now: the
+    /// website decides the second, and the error says which it was.
+    fn repair(
+        &self,
+        entry: &LockEntry,
+        why: &crate::NotAsInstalled,
+        catalogue: &Catalogue,
+    ) -> Result<InstallReport> {
+        let full = entry.full_name();
+        let id = entry.id();
+        let version = entry.version_in(self.workspace()).to_string();
+        let not_done = "It stays as it is, and is not loaded";
+        if let Some(revoked) = self.revoked(entry) {
+            bail!(
+                "{id} {version} is not fetched again: {}, and {why}. {not_done}. Answer about \
+                 the revoked version first: limen-cli update {id} --revoked \
+                 keep|remove|rollback|wait",
+                revoked.why(),
+                why = why.said()
+            );
+        }
+        let private = self
+            .workspace()
+            .is_some_and(|here| entry.active_in.contains_key(here));
+        if private && !self.who().is_some_and(|who| who.signed_in()) {
+            bail!(
+                "{id} {version} is not fetched again: it is the workspace's own, and nobody is \
+                 signed in. {not_done}"
+            );
+        }
+        let on_record = entry
+            .runs_in(self.workspace())
+            .map(|i| i.digest.clone())
+            .unwrap_or_default();
+        let dir = self.dir_of(entry);
+        // What the module fetched for itself is set aside, and put back
+        // into whichever folder is there in the end.
+        let tools = dir.as_ref().map(|dir| dir.join("tools")).filter(|tools| {
+            tools
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.file_type().is_dir())
+        });
+        // Beside what is fetched, and not in it: that is cleared whatever
+        // happens.
+        let shared = self.home.join(".tmp");
+        let aside = shared.join(format!("{}-tools", self.temp));
+        if let Some(tools) = &tools {
+            std::fs::create_dir_all(&shared)?;
+            let _ = std::fs::remove_dir_all(&aside);
+            std::fs::rename(tools, &aside)
+                .with_context(|| format!("setting {} aside", tools.display()))?;
+        }
+        let pin = Pin::Website {
+            owner: entry.organization(),
+            name: entry.name.clone(),
+            version: version.clone(),
+        };
+        let spec = SourceSpec::Website {
+            name: entry.name.clone(),
+        };
+        if let Ok(mut must_be) = self.must_be.lock() {
+            *must_be = Some((id.clone(), version.clone(), on_record));
+        }
+        let done = self.install_from(spec, Some(pin), catalogue);
+        if let Ok(mut must_be) = self.must_be.lock() {
+            *must_be = None;
+        }
+        if let Some(tools) = &tools {
+            let back = std::fs::rename(&aside, tools);
+            let _ = std::fs::remove_dir(&shared);
+            back.with_context(|| format!("putting {} back", tools.display()))?;
+        }
+        use crate::website::{MemberError, WebError};
+        let mut report = done.map_err(|e| {
+            let said = match (
+                e.downcast_ref::<MemberError>(),
+                crate::website::website_error(&e),
+            ) {
+                (Some(MemberError::AccessEnded), _) => {
+                    "you no longer have access to the workspace it came through".to_string()
+                }
+                (Some(MemberError::SignedOut | MemberError::NotSignedIn(_)), _) => {
+                    "nobody is signed in".to_string()
+                }
+                (Some(MemberError::KeyRefused), _) => {
+                    "the website refused the API key in LIMEN_TOKEN".to_string()
+                }
+                (_, Some(WebError::Missing { .. })) => {
+                    "the website no longer gives you this version".to_string()
+                }
+                _ if e.chain().any(|cause| cause.is::<NotOffered>()) => {
+                    "the website no longer gives you this version".to_string()
+                }
+                (_, Some(WebError::Unavailable(_) | WebError::Busy)) => {
+                    return e.context(format!(
+                        "{id} {version} was not fetched again: the website cannot be asked \
+                         now. {not_done}"
+                    ));
+                }
+                _ => return e.context(format!("{id} {version} was not fetched again. {not_done}")),
+            };
+            anyhow::anyhow!("{id} {version} is not fetched again: {said}. {not_done}")
+        })?;
+        report.notes.insert(
+            0,
+            format!(
+                "{full}: {version} was fetched again and put in place: {}",
+                why.said()
+            ),
+        );
+        Ok(report)
+    }
+
     /// Whether a list of revoked versions that speaks of this place could
     /// not be read at the last check ([`crate::Revocations::not_read`]):
     /// the one anybody is shown, or one of the workspace Limen works in.
@@ -1668,6 +1827,7 @@ impl Registry {
                 full_name: entry.full_name(),
                 from_website: entry.source == WEBSITE,
                 fetched_tools,
+                not_loaded: self.not_as_installed(entry).is_some(),
                 status,
             });
         }
@@ -1926,6 +2086,21 @@ impl Registry {
                     "{}: not tried: the website cannot be asked now",
                     entry.full_name()
                 ));
+                continue;
+            }
+            // Its files are not the ones installed: it is not loaded, and
+            // this is how it is repaired. The same version, fetched again.
+            if let Some(why) = self.not_as_installed(entry) {
+                match self.repair(entry, &why, &catalogue) {
+                    Ok(sub) => {
+                        report.installed.extend(sub.installed);
+                        report.notes.extend(sub.notes);
+                    }
+                    Err(e) => {
+                        away = website_away(&e);
+                        report.refused.push((entry.full_name(), e));
+                    }
+                }
                 continue;
             }
             // An organization's module is not the team's of its name: it is
@@ -2515,6 +2690,30 @@ impl Registry {
                 return Err(e);
             }
         };
+
+        // A version fetched again in place of files that are not the ones
+        // installed: only when it is those files. A website that gives
+        // other files under the same version repairs nothing.
+        let must_be = self.must_be.lock().ok().and_then(|held| held.clone());
+        if let Some((id, version, on_record)) = must_be {
+            for r in resolved.values() {
+                let owner = match &r.owner {
+                    Some(LockOwner::Workspace { slug, .. }) => Some(slug.as_str()),
+                    _ => None,
+                };
+                if goes_by(owner, &r.name) != id || r.version != version {
+                    continue;
+                }
+                let fetched = digest_dir(&r.tempdir);
+                if fetched.as_ref().ok() != Some(&on_record) {
+                    cleanup(&resolved);
+                    bail!(
+                        "the files the website gives as {id} {version} are not the ones that \
+                         were installed: nothing was replaced"
+                    );
+                }
+            }
+        }
 
         let mut lock = lock;
         let mut report = InstallReport { notes: replaced, ..InstallReport::default() };

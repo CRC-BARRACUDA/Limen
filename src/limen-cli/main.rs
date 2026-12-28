@@ -1140,6 +1140,22 @@ fn run() -> Result<()> {
             let owner = name.split_once('/').map(|(owner, _)| owner);
             let name = limen_registry::goes_by(name);
             let name = name.as_str();
+            // Not what was installed: it is not loaded, and an approval
+            // would be of files that nobody signed.
+            let reg = registry();
+            let altered = reg
+                .list()
+                .unwrap_or_default()
+                .iter()
+                .find(|e| e.id() == name)
+                .and_then(|e| reg.not_as_installed(e));
+            if let Some(why) = altered {
+                bail!(
+                    "{name} was not approved: {}. It is not loaded, and is not approved as it \
+                     is. Fetch it again, and then approve it: limen-cli update {name}",
+                    why.said()
+                );
+            }
             let spec = engine
                 .modules()
                 .iter()
@@ -1197,14 +1213,22 @@ fn run() -> Result<()> {
                         "MISSING  {}  (its files are gone; add it again, or remove it: limen-cli remove {})",
                         item.full_name, item.full_name
                     ),
+                    VerifyStatus::Modified { .. } if item.not_loaded => println!(
+                        "MODIFIED {}  (its files are not the ones that were installed; it is not \
+                         loaded. Fetch them again: limen-cli update {})",
+                        item.full_name,
+                        limen_registry::goes_by(&item.full_name)
+                    ),
                     VerifyStatus::Modified { .. } => println!(
                         "MODIFIED {}  (its files are not the ones that were installed)",
                         item.full_name
                     ),
                     VerifyStatus::Added { what } => println!(
                         "MODIFIED {}  (its folder holds {what}, which was not installed with it; \
-                         it is not loaded until that directory is deleted)",
-                        item.full_name
+                         it is not loaded until that directory is deleted, or the module is \
+                         fetched again: limen-cli update {})",
+                        item.full_name,
+                        limen_registry::goes_by(&item.full_name)
                     ),
                 }
                 if item.fetched_tools {

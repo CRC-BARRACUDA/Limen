@@ -30,6 +30,11 @@ pub struct ModuleSnapshot {
     /// by: the version that would run here was revoked. They are among
     /// `specs`, and in `failed` with why.
     pub stopped: std::collections::HashMap<String, limen_registry::Revoked>,
+    /// The modules from the website that are installed and not loaded
+    /// because they are not what was installed, by what each goes by:
+    /// each can be fetched again. They are among `specs`, and in
+    /// `failed` with why.
+    pub altered: std::collections::HashSet<String>,
     /// The modules that run and are not updated, by what each goes by:
     /// the user's access to them ended — signed out, removed from the
     /// workspace, taken back. Nothing is wrong with them.
@@ -687,6 +692,7 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
     let mut specs = engine.modules().to_vec();
     let mut failed = engine.failed_modules().clone();
     let mut stopped = HashMap::new();
+    let mut altered = std::collections::HashSet::new();
     if let Ok(lock) = Lockfile::load(&paths::home().join("limen.lock")) {
         let registry = here.registry();
         for e in &lock.modules {
@@ -710,9 +716,10 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
                 specs.push(spec);
             }
         }
-        // And one from the website whose folder holds a directory that
-        // was not installed with it: shown with why, the same way.
-        for (id, what) in here.loadable().changed {
+        // And one from the website that is not what was installed — a
+        // directory that was not installed with it, a file changed, added
+        // or deleted: shown with why, the same way.
+        for (id, why) in here.loadable().altered {
             if specs.iter().any(|m| m.name == id) {
                 continue;
             }
@@ -724,14 +731,8 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
             };
             let owner = e.organization();
             if let Ok(spec) = limen_host::ModuleSpec::from_manifest_dir_of(&dir, owner.as_deref()) {
-                failed.insert(
-                    id,
-                    format!(
-                        "installed, not loaded: its folder holds {what}, which was not \
-                         installed with it. Delete that directory, and the module is loaded \
-                         again"
-                    ),
-                );
+                failed.insert(id.clone(), format!("installed, not loaded: {why}"));
+                altered.insert(id);
                 specs.push(spec);
             }
         }
@@ -754,6 +755,7 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
         standing,
         failed,
         stopped,
+        altered,
         not_updated,
         report,
         trusted,
@@ -1394,10 +1396,19 @@ fn run(
                         .update(Some(&name))
                         .and_then(limen_registry::InstallReport::or_refusal)
                     {
-                        Ok(report) => (
-                            format!("updated {} module(s)", report.installed.len()),
-                            true,
-                        ),
+                        // Fetched again in place of files that were not
+                        // the ones installed: said as that.
+                        Ok(report) => match report
+                            .notes
+                            .iter()
+                            .find(|note| note.contains("was fetched again and put in place"))
+                        {
+                            Some(note) => (note.clone(), true),
+                            None => (
+                                format!("updated {} module(s)", report.installed.len()),
+                                true,
+                            ),
+                        },
                         Err(e) => (held_or_failed(e, HeldInstall::Update(name), "module update failed", &evt), false),
                     };
                     let _ = cmd_tx.send(Command::FinishAdd { status, ok });

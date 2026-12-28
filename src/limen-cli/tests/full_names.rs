@@ -218,6 +218,21 @@ fn answers(dir: &Path, whose: &str) {
         ),
     )
     .unwrap();
+    // These are the files that were installed: on record as that.
+    let home = dir.ancestors().nth(4).unwrap();
+    let path = home.join("limen.lock");
+    let mut lock = Lockfile::load(&path).unwrap();
+    for entry in &mut lock.modules {
+        let here = home
+            .join("modules")
+            .join(entry.organization().unwrap_or("barracuda".into()))
+            .join(&entry.name)
+            .join(entry.version());
+        if here == dir {
+            entry.installed[0].digest = digest_dir(dir).unwrap();
+        }
+    }
+    lock.save(&path).unwrap();
 }
 
 /// The team's `sysinfo` and an organization's fork that kept its

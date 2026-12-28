@@ -367,6 +367,9 @@ pub(crate) fn module_card(
                 // left it off: the answer can be changed.
                 let answer_lbl = crate::app::revocation::answerable(ui.ctx(), &m.name)
                     .then(|| i18n::t("revocation.change"));
+                // Not what was installed, and so not loaded: fetched again.
+                let repair_lbl = crate::app::revocation::repairable(ui.ctx(), &m.name)
+                    .then(|| i18n::t("module.repair"));
                 let remove_lbl = i18n::t("modules.remove");
                 let github_lbl = i18n::t("modules.github");
                 let report_lbl = i18n::t("modules.report");
@@ -384,6 +387,9 @@ pub(crate) fn module_card(
                 }
                 if let Some(answer) = &answer_lbl {
                     labels.push(answer);
+                }
+                if let Some(repair) = &repair_lbl {
+                    labels.push(repair);
                 }
                 labels.push(&remove_lbl);
                 if from_git && m.repo.is_some() {
@@ -618,6 +624,19 @@ pub(crate) fn module_card(
                             let clicked = ui
                                 .add_enabled_ui(!any_busy, |ui| {
                                     ui::primary_button(ui, update_lbl, bw)
+                                })
+                                .inner
+                                .clicked();
+                            if clicked {
+                                *update = Some(m.name.clone());
+                            }
+                        }
+                        if let Some(repair_lbl) = &repair_lbl {
+                            // The same version again, in place of the
+                            // files that are there.
+                            let clicked = ui
+                                .add_enabled_ui(!any_busy, |ui| {
+                                    ui::primary_button(ui, repair_lbl, bw)
                                 })
                                 .inner
                                 .clicked();
@@ -1052,6 +1071,31 @@ mod entrance {
         crate::app::revocation::set_answerable(&ctx, ["beta".to_string()].into());
         assert_eq!(buttons(&ctx), 1);
         crate::app::revocation::set_answerable(&ctx, HashSet::new());
+        assert_eq!(buttons(&ctx), 0);
+    }
+
+    /// A module that is not what was installed has the button that
+    /// fetches it again on its card — and no other has.
+    #[test]
+    fn the_card_of_a_module_that_is_not_as_installed_offers_to_fetch_it_again() {
+        let ctx = egui::Context::default();
+        ui::apply_theme(&ctx);
+        let label = i18n::t("module.repair").to_uppercase();
+        assert_ne!(label, "MODULE.REPAIR");
+        let buttons = |ctx: &egui::Context| {
+            let _ = shapes(ctx, 0.0, 5.0);
+            shapes(ctx, 0.0, 6.0)
+                .iter()
+                .filter(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) => t.galley.text().to_uppercase() == label,
+                    _ => false,
+                })
+                .count()
+        };
+        assert_eq!(buttons(&ctx), 0);
+        crate::app::revocation::set_repairable(&ctx, ["gamma".to_string()].into());
+        assert_eq!(buttons(&ctx), 1);
+        crate::app::revocation::set_repairable(&ctx, HashSet::new());
         assert_eq!(buttons(&ctx), 0);
     }
 

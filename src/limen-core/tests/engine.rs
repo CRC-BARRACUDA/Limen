@@ -87,7 +87,9 @@ fn of_an_installed_module_only_the_version_that_runs_is_loaded() {
             .iter()
             .map(|v| Installed {
                 version: v.to_string(),
-                digest: "sha256:0".into(),
+                // The files that are there are the ones installed.
+                digest: limen_registry::digest_dir(&modules.join(name).join(v))
+                    .unwrap_or_else(|_| "sha256:0".into()),
                 signed_by: String::new(),
                 fingerprint: String::new(),
                 commit: String::new(),

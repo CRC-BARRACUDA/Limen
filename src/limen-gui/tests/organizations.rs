@@ -274,6 +274,47 @@ fn the_window_asks_before_an_organizations_module_and_no_is_the_answer() {
         "no sign-in was sent"
     );
 
+    // Somebody edits a file of it: installed, not loaded, and the window
+    // is told that it is one to fetch again, with why.
+    let edited = home.join("modules/org1/probe/2.1.0/main.py");
+    let as_installed = std::fs::read(&edited).unwrap();
+    std::fs::write(&edited, "# not what org1 signed\n").unwrap();
+    worker.send(Command::Reload);
+    let snap = wait(&worker, |e| match e {
+        Event::Modules(snap) if !snap.altered.is_empty() => Some(snap),
+        _ => None,
+    });
+    assert!(snap.altered.contains("org1/probe"), "{:?}", snap.altered);
+    assert!(
+        snap.specs.iter().any(|m| m.name == "org1/probe"),
+        "it still has its card"
+    );
+    let why = snap.failed.get("org1/probe").cloned().unwrap_or_default();
+    assert!(
+        why.contains("installed, not loaded")
+            && why.contains("its files are not the ones that were installed"),
+        "{why}"
+    );
+    // The card's button: the same version again, with no question.
+    worker.send(Command::UpdateModule {
+        name: "org1/probe".into(),
+    });
+    let status = wait(&worker, |e| match e {
+        Event::OrganizationQuestion { .. } => panic!("asked again about org1"),
+        Event::Status(status) if status.contains("probe") => Some(status),
+        _ => None,
+    });
+    assert!(
+        status.starts_with("org1/probe: 2.1.0 was fetched again and put in place"),
+        "{status}"
+    );
+    let snap = wait(&worker, |e| match e {
+        Event::Modules(snap) if snap.altered.is_empty() => Some(snap),
+        _ => None,
+    });
+    assert!(!snap.failed.contains_key("org1/probe"), "{:?}", snap.failed);
+    assert_eq!(std::fs::read(&edited).unwrap(), as_installed);
+
     // Nothing but the website was asked.
     let elsewhere: Vec<String> = web
         .asked("")

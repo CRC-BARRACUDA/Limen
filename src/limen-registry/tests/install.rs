@@ -1019,11 +1019,11 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
     assert!(first.join("limen.toml").is_file());
     assert_eq!(reg.verify().unwrap()[0].status, VerifyStatus::Ok);
 
-    // What the module wrote in its own directory since — in `tools/`, which
-    // is no part of its digest, and beside it.
+    // What the module wrote in its own directory since: in `tools/`,
+    // which is no part of its digest. (Beside its sources it writes
+    // nothing: a file added there is a module that is not loaded.)
     std::fs::create_dir_all(first.join("tools")).unwrap();
     std::fs::write(first.join("tools/settings.json"), "{}").unwrap();
-    std::fs::write(first.join("topology.db"), "x").unwrap();
 
     // The background check finds its update by the name alone.
     web.catalogue(&[("norepo", "", "1.1.0")]);
@@ -1044,7 +1044,7 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
     // and nothing of it is carried over.
     let second = reg.modules_dir().join("barracuda/norepo/1.1.0");
     assert!(second.join("limen.toml").is_file() && first.join("limen.toml").is_file());
-    assert!(!second.join("tools").exists() && !second.join("topology.db").exists());
+    assert!(!second.join("tools").exists());
     let entry = reg.list().unwrap().remove(0);
     assert_eq!(
         (
