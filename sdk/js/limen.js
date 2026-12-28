@@ -180,6 +180,19 @@ class Host {
     const r = this._m._request("host.module_dir", null);
     return typeof r === "string" && r ? r : null;
   }
+  // A folder of this module's own that outlives it being updated: what the
+  // user made or chose. The module's own directory is replaced whole on an
+  // update; this — `state/modules/<name>` under Limen's folder — is not. Made
+  // if it is not there yet. Limen never reads what is in it: treat what is
+  // found there as input. Null where there is none.
+  dataDir() {
+    try {
+      const r = this._m._request("host.data_dir", null);
+      return typeof r === "string" && r ? r : null;
+    } catch (e) {
+      return null;
+    }
+  }
   // Raise a desktop notification on the machine running Limen, for work the
   // user is not watching. `urgency` is "low" | "normal" | "critical".
   // Best-effort: a session with no notification daemon shows nothing.

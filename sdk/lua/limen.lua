@@ -364,6 +364,16 @@ function M.Module(name, capabilities)
       if type(r) == "string" and r ~= "" then return r end
       return nil
     end,
+    -- A folder of this module's own that outlives it being updated: what the
+    -- user made or chose. The module's own directory is replaced whole on an
+    -- update; this -- `state/modules/<name>` under Limen's folder -- is not.
+    -- Made if it is not there yet. Limen never reads what is in it: treat
+    -- what is found there as input. nil where there is none.
+    data_dir = function(_)
+      local ok, r = pcall(function() return self:_request("host.data_dir", {}) end)
+      if ok and type(r) == "string" and r ~= "" then return r end
+      return nil
+    end,
     -- Show a native "open file" dialog on the host; returns the chosen path,
     -- or nil if the user cancelled.
     pick_file = function(_)
