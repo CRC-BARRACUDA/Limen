@@ -32,6 +32,11 @@ pub struct Checked {
     /// The installed versions it found revoked that were not known to be:
     /// from now on they are installed and not loaded.
     pub new: Vec<Revoked>,
+    /// The revocations that were undone: the lists each version was on
+    /// were read, and none has it any more. One the user had not turned
+    /// off themselves runs again; one they had is offered again
+    /// ([`Revoked::undone`]) — it is not turned on by itself.
+    pub undone: Vec<Revoked>,
     /// The lists that were asked for, as [`Revoked::from`] names them.
     pub asked: Vec<String>,
     /// Of those, the ones that were not read, each with why. Nothing is
@@ -51,6 +56,14 @@ pub(crate) struct Lists {
 }
 
 impl Lists {
+    /// Whether the list `from` was read this time.
+    fn read(&self, from: &str) -> bool {
+        match from.strip_prefix("keys:") {
+            Some(id) => self.keys.contains_key(id),
+            None => self.versions.contains_key(from),
+        }
+    }
+
     /// What the lists say of this version of `entry`: each list it is
     /// on, with what that list says of it.
     fn of(&self, entry: &LockEntry, installed: &Installed) -> Vec<(String, Revoked)> {
@@ -197,15 +210,20 @@ impl Registry {
         let mut record = Revocations::load(self.home())?;
         let before = record.clone();
         let mut checked = Checked::default();
+        // What the lists name this time, of what is installed.
+        let mut named: Vec<(String, String)> = Vec::new();
         for entry in &lock.modules {
             for installed in &entry.installed {
                 let found = lists.of(entry, installed);
                 let Some((_, said)) = found.first() else {
                     continue;
                 };
+                named.push((said.module.clone(), said.version.clone()));
                 let from: Vec<String> = found.iter().map(|(from, _)| from.clone()).collect();
                 match record.of_mut(&said.module, &said.version) {
                     Some(known) => {
+                        // Revoked again after it was undone: it is that.
+                        known.undone = false;
                         known.by = said.by.clone();
                         known.reason = said.reason.clone();
                         known.note = said.note.clone();
@@ -225,6 +243,41 @@ impl Registry {
                 }
             }
         }
+        // Undone: a version on record that no list names any more — and
+        // only when every list it was on was read this time. A list that
+        // was not read says nothing: not that a version was revoked, and
+        // not that it no longer is.
+        record.revoked.retain_mut(|known| {
+            let entry = lock.modules.iter().find(|m| {
+                m.id() == known.module && m.installed.iter().any(|i| i.version == known.version)
+            });
+            // No longer installed: nothing to say of it.
+            let Some(entry) = entry else {
+                return false;
+            };
+            if named.contains(&(known.module.clone(), known.version.clone())) || known.undone {
+                return true;
+            }
+            if known.from.is_empty() || !known.from.iter().all(|from| lists.read(from)) {
+                return true;
+            }
+            let runs = !places_running(entry, &known.version).is_empty();
+            match known.choice {
+                // The user turned it off, and it is still off somewhere:
+                // offered again, not turned on.
+                Some(Choice::Wait | Choice::RollBack) if runs => {
+                    known.undone = true;
+                    checked.undone.push(known.clone());
+                    true
+                }
+                // Never answered about, kept, or run nowhere any more:
+                // the mark goes, and what was stopped runs again.
+                _ => {
+                    checked.undone.push(known.clone());
+                    false
+                }
+            }
+        });
         if record != before {
             record.save(self.home())?;
         }
@@ -291,6 +344,9 @@ pub struct Answered {
     /// Nothing of the module runs anywhere any more: it was removed
     /// whole, as any module is removed.
     pub removed: bool,
+    /// The version is still on record as revoked. Not so after it was
+    /// removed, and after one that is no longer revoked was turned on.
+    pub revoked: bool,
 }
 
 /// The places of `entry` that run `version`.
@@ -456,13 +512,20 @@ impl Registry {
         let mut answered = Answered::default();
         let places = places_running(&lock.modules[at], version);
         match answer {
+            // No longer revoked, and offered again: "keep" turns it on,
+            // and there is nothing left to mark.
+            Answer::Keep if record.of(module, version).is_some_and(|known| known.undone) => {
+                record.forget(module, version);
+                record.save(self.home())?;
+            }
             Answer::Keep | Answer::Wait => {
-                if let Some(known) = record.of_mut(module, version) {
+                if let Some(known) = record.of_mut(module, version)
+                    && !known.undone
+                {
                     known.choice = Some(match answer {
                         Answer::Keep => Choice::Keep,
                         _ => Choice::Wait,
                     });
-                    known.undone = false;
                 }
                 record.save(self.home())?;
             }
@@ -515,7 +578,6 @@ impl Registry {
                 lock.save(&self.lock_path())?;
                 if let Some(known) = record.of_mut(module, version) {
                     known.choice = Some(Choice::RollBack);
-                    known.undone = false;
                 }
                 record.save(self.home())?;
                 drop(held);
@@ -539,6 +601,9 @@ impl Registry {
                 }
             }
         }
+        answered.revoked = Revocations::load(self.home())?
+            .of(module, version)
+            .is_some_and(|known| !known.undone);
         Ok(answered)
     }
 }

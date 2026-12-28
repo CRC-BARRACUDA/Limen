@@ -542,6 +542,21 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
         told.iter()
             .all(|shown| limen_gui::app::revocation_needs(shown).is_none())
     );
+    // The revocation is undone: at the next check there is nothing left
+    // to say of that version.
+    web.revoked_in("id-dev", &[]);
+    worker.send(Command::CheckModules);
+    let told = wait(&worker, |e| match e {
+        Event::Revoked(shown) => Some(shown),
+        _ => None,
+    });
+    assert!(told.is_empty(), "{told:?}");
+    assert!(
+        limen_registry::Revocations::load(&home)
+            .unwrap()
+            .revoked
+            .is_empty()
+    );
 
     // Somebody else signed in: the token in memory was the last user's,
     // and is not used for them.

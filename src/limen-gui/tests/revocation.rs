@@ -170,6 +170,21 @@ fn a_revoked_version_is_asked_about_once() {
         one.revoked.choice = Some(choice);
         assert_eq!(revocation_needs(&one), None);
     }
+    // No longer revoked, and turned off by the user: offered again where
+    // it is off — not asked about as if it were revoked.
+    let mut undone = shown("org1/probe", "0.3.0", REVOKED, "");
+    undone.revoked.choice = Some(Choice::Wait);
+    undone.revoked.undone = true;
+    assert_eq!(revocation_needs(&undone), Some(RevocationNeeds::TurnOn));
+    undone.here = false;
+    assert_eq!(revocation_needs(&undone), None);
+    for key in [
+        "revocation.undone_title",
+        "revocation.undone_text",
+        "revocation.undone_yes",
+    ] {
+        assert_ne!(i18n::t(key), key);
+    }
     // Kept beside the version that runs, and run nowhere: not asked about.
     let mut beside = shown("org1/probe", "0.2.0", REVOKED, "");
     beside.runs_in = Vec::new();

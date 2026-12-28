@@ -749,9 +749,25 @@ fn spawn_revocation_check(here: &InWorkspace, evt_tx: Sender<Event>, cmd_tx: Sen
                         revoked.why()
                     )));
                 }
+                for revoked in &checked.undone {
+                    let _ = evt_tx.send(Event::Log(format!(
+                        "[modules] {} {} is no longer revoked{}",
+                        revoked.module,
+                        revoked.version,
+                        match revoked.undone {
+                            true => "; it was turned off, and stays off until it is turned on",
+                            false => "",
+                        }
+                    )));
+                }
+                // One that was stopped and never answered about runs
+                // again: the modules are started as they are now.
+                if checked.undone.iter().any(|revoked| !revoked.undone) {
+                    let _ = cmd_tx.send(Command::Reload);
+                }
                 // Stopped at once, a running one too — the engine is the
                 // worker's — and then the user is asked.
-                if !checked.new.is_empty() {
+                if !checked.new.is_empty() || !checked.undone.is_empty() {
                     let _ = cmd_tx.send(Command::Revoked);
                 }
             }
@@ -800,6 +816,7 @@ fn answered_status(
 ) -> String {
     use limen_registry::Answer;
     match answer {
+        Answer::Keep if !answered.revoked => format!("{module} {version} is turned on again"),
         Answer::Keep => format!("{module} {version} is kept, though it was revoked"),
         Answer::Wait => format!("{module} {version} stays installed and is not loaded"),
         Answer::Remove if answered.removed => format!("removed {module}"),

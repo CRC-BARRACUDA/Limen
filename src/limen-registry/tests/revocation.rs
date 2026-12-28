@@ -974,3 +974,179 @@ fn the_teams_own_module_is_revoked_like_any_other() {
     let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
     assert_eq!(lock.by_id("rt-plain").unwrap().version(), "1.0.0");
 }
+
+/// Only the lists disable. A `404` — for a list, a module, a version, a
+/// workspace — an answer that is not a list, and a website that is not
+/// there disable nothing, and undo nothing either. A revocation that was
+/// undone drops the mark; a module the user had turned off because of it
+/// is offered again, and is not turned on by itself.
+#[test]
+fn an_undone_revocation_offers_the_module_again_and_a_404_never_disables() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "ru");
+    let (own, id) = (stand.name("own"), stand.id("own"));
+    let (plain, other) = (stand.name("plain"), stand.name("other"));
+    let other_id = format!("org2/{other}");
+    let (org1, org2) = (stand.org1.owner(), stand.org2.owner());
+    let dev = stand.dev();
+    let all = [
+        "barracuda/plain/1.0.0",
+        "org1/own/0.3.0",
+        "org2/other/2.0.0",
+    ];
+    let gone = |code: &str| format!(r#"{{"error":"{code}","error_description":"gone"}}"#);
+    let lists = [
+        "/site/api/v1/revocations".to_string(),
+        format!("/site/api/v1/workspaces/{DEV}/revocations"),
+        format!("/site/api/v1/workspaces/{BRANCH}/revocations"),
+    ];
+    let nothing_read = |checked: &Checked| {
+        assert!(checked.new.is_empty() && checked.undone.is_empty());
+        let not_read: Vec<&str> = checked
+            .not_read
+            .iter()
+            .map(|(from, _)| from.as_str())
+            .collect();
+        for from in ["public", "workspace:id-dev", "workspace:id-b1"] {
+            assert!(not_read.contains(&from), "{not_read:?}");
+        }
+    };
+
+    // The lists answer "not found", each in a way the website has: no
+    // such thing, no such workspace for this user. Nothing is concluded.
+    for code in ["not_found", "workspace_not_found", "module_not_found"] {
+        for list in &lists {
+            web.put(list, 404, gone(code));
+        }
+        nothing_read(&dev.check_revocations(Wait::No).unwrap());
+    }
+    // An answer that is not a list — nothing in it, a page, an error.
+    for (status, body) in [
+        (200, "{}"),
+        (200, "<html>maintenance</html>"),
+        (503, "{}"),
+        (200, ""),
+    ] {
+        for list in &lists {
+            web.put(list, status, body);
+        }
+        nothing_read(&dev.check_revocations(Wait::No).unwrap());
+    }
+    // The module and its versions answer "not found" — taken back, or
+    // access ended, or never there: an update finds nothing, and stops
+    // nothing.
+    let module = format!("/site/api/v1/workspaces/{DEV}/modules/org1/{own}");
+    let was = web.document(&format!("{module}/versions/latest"));
+    for at in [module.clone(), format!("{module}/versions/latest")] {
+        web.put(&at, 404, gone("version_not_found"));
+    }
+    let report = dev.update(Some(&id)).unwrap();
+    assert!(report.installed.is_empty());
+    web.put(&format!("{module}/versions/latest"), 200, was);
+    // The website off.
+    limen_registry::set_website(Some("http://127.0.0.1:9/site/api/v1".into()));
+    nothing_read(&dev.check_revocations(Wait::No).unwrap());
+    limen_registry::set_website(Some(web.site_api()));
+    assert!(!stand.home.join("revocations.json").exists());
+    assert_eq!(stand.loaded(Some(DEV)), all);
+
+    // Three revoked: the team's, on the list anybody is shown; org1's
+    // and org2's, on Development's.
+    web.revoked(&[revocation(TEAM, &plain, "1.0.0", "revoked", "")]);
+    web.revoked_in(
+        DEV,
+        &[
+            revocation(&org1, &own, "0.3.0", "revoked", "it leaks"),
+            revocation(&org2, &other, "2.0.0", "revoked", ""),
+        ],
+    );
+    web.revoked_in(BRANCH, &[]);
+    assert_eq!(dev.check_revocations(Wait::No).unwrap().new.len(), 3);
+    assert_eq!(stand.loaded(Some(DEV)), Vec::<String>::new());
+    // The team's is left unanswered; org1's is turned off by the user;
+    // org2's is kept.
+    dev.answer_revoked(&id, "0.3.0", Answer::Wait).unwrap();
+    dev.answer_revoked(&other_id, "2.0.0", Answer::Keep)
+        .unwrap();
+    assert_eq!(stand.loaded(Some(DEV)), ["org2/other/2.0.0"]);
+
+    // With the website off nothing is undone: what was stopped stays
+    // stopped, from what is on the disk.
+    limen_registry::set_website(Some("http://127.0.0.1:9/site/api/v1".into()));
+    nothing_read(&dev.check_revocations(Wait::No).unwrap());
+    limen_registry::set_website(Some(web.site_api()));
+    assert_eq!(stand.loaded(Some(DEV)), ["org2/other/2.0.0"]);
+    assert_eq!(stand.record().revoked.len(), 3);
+
+    // The list anybody is shown no longer names the team's version;
+    // Development's list is not read. The team's module, never answered
+    // about, runs again. The other two were on the list that was not
+    // read: nothing is said of them.
+    web.revoked(&[]);
+    web.put(&lists[1], 404, gone("workspace_not_found"));
+    let checked = dev.check_revocations(Wait::No).unwrap();
+    assert_eq!(checked.undone.len(), 1, "{:?}", checked.undone);
+    assert_eq!(checked.undone[0].module, plain);
+    assert!(!checked.undone[0].undone);
+    assert_eq!(
+        stand.loaded(Some(DEV)),
+        ["barracuda/plain/1.0.0", "org2/other/2.0.0"]
+    );
+    assert_eq!(stand.record().revoked.len(), 2);
+
+    // Development's list is read again, and names neither. The kept one
+    // loses its mark. The one the user turned off is still off: it is
+    // offered again, not turned on.
+    web.revoked_in(DEV, &[]);
+    let checked = dev.check_revocations(Wait::No).unwrap();
+    assert_eq!(checked.undone.len(), 2, "{:?}", checked.undone);
+    assert_eq!(
+        stand.loaded(Some(DEV)),
+        ["barracuda/plain/1.0.0", "org2/other/2.0.0"]
+    );
+    let lock = Lockfile::load(&stand.home.join("limen.lock")).unwrap();
+    assert!(dev.revoked(lock.by_id(&other_id).unwrap()).is_none());
+    let shown = stand.shown(&dev, &id, "0.3.0", false);
+    assert!(shown.revoked.undone && shown.here && !shown.revoked.unanswered());
+    assert!(
+        shown.revoked.why().contains("no longer is"),
+        "{}",
+        shown.revoked.why()
+    );
+    // Said once: the next check has nothing new to say of it.
+    let checked = dev.check_revocations(Wait::No).unwrap();
+    assert!(checked.undone.is_empty() && checked.new.is_empty());
+    // "Not now" leaves it off, and offered.
+    dev.answer_revoked(&id, "0.3.0", Answer::Wait).unwrap();
+    assert!(stand.shown(&dev, &id, "0.3.0", false).revoked.undone);
+    assert_eq!(
+        stand.loaded(Some(DEV)),
+        ["barracuda/plain/1.0.0", "org2/other/2.0.0"]
+    );
+
+    // Revoked again before it was turned on: it is revoked, and what the
+    // user said of it then still stands — it is not asked about anew.
+    web.revoked_in(
+        DEV,
+        &[revocation(
+            &org1,
+            &own,
+            "0.3.0",
+            "revoked",
+            "it leaks again",
+        )],
+    );
+    let checked = dev.check_revocations(Wait::No).unwrap();
+    assert!(checked.new.is_empty() && checked.undone.is_empty());
+    let shown = stand.shown(&dev, &id, "0.3.0", false);
+    assert!(!shown.revoked.undone);
+    assert_eq!(shown.revoked.choice, Some(Choice::Wait));
+    assert_eq!(shown.revoked.note, "it leaks again");
+    // Undone once more, and turned on: it runs, with nothing on record.
+    web.revoked_in(DEV, &[]);
+    assert_eq!(dev.check_revocations(Wait::No).unwrap().undone.len(), 1);
+    let answered = dev.answer_revoked(&id, "0.3.0", Answer::Keep).unwrap();
+    assert!(!answered.revoked);
+    assert_eq!(stand.loaded(Some(DEV)), all);
+    assert!(stand.record().revoked.is_empty());
+}

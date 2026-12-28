@@ -22,6 +22,9 @@ pub enum RevocationNeeds {
     Answer,
     /// Rolling back was the answer, and is still to be done here.
     RollBackHere,
+    /// It is no longer revoked, and the user had it turned off: offered
+    /// again where it is off, not turned on by itself.
+    TurnOn,
 }
 
 /// Which of the two, if either.
@@ -30,6 +33,9 @@ pub fn revocation_needs(shown: &RevokedShown) -> Option<RevocationNeeds> {
     // nowhere — is nothing to ask about: it is not rolled back to.
     if shown.runs_in.is_empty() {
         return None;
+    }
+    if shown.revoked.undone {
+        return shown.here.then_some(RevocationNeeds::TurnOn);
     }
     if shown.revoked.unanswered() {
         return Some(RevocationNeeds::Answer);
@@ -252,7 +258,10 @@ impl LimenApp {
                 .contains(&(shown.revoked.module.clone(), shown.revoked.version.clone()))
         };
         // The next thing to say, when nothing is being said.
-        if !self.revocation_open && self.pending_roll_back.is_none() {
+        if !self.revocation_open
+            && self.pending_roll_back.is_none()
+            && self.pending_turn_on.is_none()
+        {
             let next = self
                 .revoked
                 .iter()
@@ -283,6 +292,18 @@ impl LimenApp {
                         fill("revocation.roll_back"),
                     );
                     self.pending_roll_back = Some(shown);
+                }
+                Some((RevocationNeeds::TurnOn, shown)) => {
+                    let fill = |key: &str| {
+                        i18n::t(key)
+                            .replace("{module}", &shown.revoked.module)
+                            .replace("{version}", &shown.revoked.version)
+                    };
+                    self.turn_on_asked = (
+                        fill("revocation.undone_title"),
+                        fill("revocation.undone_text"),
+                    );
+                    self.pending_turn_on = Some(shown);
                 }
                 None => {}
             }
@@ -317,6 +338,29 @@ impl LimenApp {
         {
             match yes {
                 true => self.answer_revoked(&shown, Answer::RollBack),
+                false => {
+                    self.revocation_later
+                        .insert((shown.revoked.module.clone(), shown.revoked.version.clone()));
+                }
+            }
+        }
+        // No longer revoked, and turned off by the user: offered again.
+        let answer = ui::confirm_dialog(
+            ctx,
+            "turn_on_again",
+            self.pending_turn_on.is_some(),
+            &self.turn_on_asked.0,
+            Some(&self.turn_on_asked.1),
+            &i18n::t("revocation.undone_yes"),
+            &i18n::t("confirm.cancel"),
+            self.content_rect,
+        );
+        if let Some(yes) = answer
+            && let Some(shown) = self.pending_turn_on.take()
+        {
+            match yes {
+                // "Keep" of one that is no longer revoked turns it on.
+                true => self.answer_revoked(&shown, Answer::Keep),
                 false => {
                     self.revocation_later
                         .insert((shown.revoked.module.clone(), shown.revoked.version.clone()));

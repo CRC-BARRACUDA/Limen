@@ -254,6 +254,9 @@ remove = "Remove it"
 keep = "Keep using it"
 offer_title = "Roll back {module} here?"
 offer_text = "{module} {version} was revoked, and you chose to roll it back. In this workspace that is still to be done: to {to}."
+undone_title = "{module} {version} is no longer revoked"
+undone_text = "The revocation was taken back. You had the module turned off, and it is still off."
+undone_yes = "Turn it on"
 
 # The question before an organization's module is installed. It is not the
 # routine "install?": the fingerprints are what the user is asked to look at,

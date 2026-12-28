@@ -126,6 +126,9 @@ pub struct LimenApp {
     pub(crate) revocation_open: bool,
     pub(crate) pending_roll_back: Option<limen_registry::RevokedShown>,
     pub(crate) roll_back_asked: (String, String, String),
+    /// The offer to turn on a module whose revocation was undone.
+    pub(crate) pending_turn_on: Option<limen_registry::RevokedShown>,
+    pub(crate) turn_on_asked: (String, String),
     pub(crate) revocation_later: HashSet<(String, String)>,
     /// Names of modules the user has granted their declared permissions
     /// (trusted at their current content digest).
@@ -458,6 +461,8 @@ impl LimenApp {
             revocation_open: false,
             pending_roll_back: None,
             roll_back_asked: Default::default(),
+            pending_turn_on: None,
+            turn_on_asked: Default::default(),
             revocation_later: HashSet::new(),
             trusted: HashSet::new(),
             favorites: limen_core::Config::load()
