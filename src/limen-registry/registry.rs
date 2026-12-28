@@ -764,6 +764,7 @@ impl Registry {
                 && entry.active_version(self.workspace()).is_some()
                 && is_newer(&theirs.version, entry.version_in(self.workspace()))
                 && limen_proto::needs_another_limen(theirs.limen.as_deref()).is_none()
+                && self.known_revoked(&entry.id(), &theirs.version).is_none()
             {
                 updates.insert(entry.id(), theirs.version.clone());
             }
@@ -1289,14 +1290,42 @@ impl Registry {
         installed: &[(String, String, String)],
     ) -> Option<(std::collections::HashMap<String, String>, Vec<String>)> {
         let mut converted = Vec::new();
-        let updates =
+        let mut updates =
             crate::release::updates_and(installed, true, |listed| match self.convert(listed) {
                 Ok(names) => converted = names,
                 Err(e) => limen_proto::say!(
                     "[registry] the entries of the team's modules were not updated: {e:#}"
                 ),
             })?;
+        // A version known to be revoked is not offered as an update.
+        updates.retain(|name, version| self.known_revoked(name, version).is_none());
         Some((updates, converted))
+    }
+
+    /// The version of the module `id` as one on record as revoked, and
+    /// not undone: it is not installed anew, and not offered as an update.
+    /// What the record does not have — a version never installed here —
+    /// is not known of.
+    pub(crate) fn known_revoked(&self, id: &str, version: &str) -> Option<crate::Revoked> {
+        let record = crate::Revocations::load(&self.home).ok()?;
+        record
+            .of(id, version)
+            .filter(|known| !known.undone)
+            .cloned()
+    }
+
+    /// Why an update does not bring `entry` to the version of `pin`: that
+    /// version was revoked. Said, and not an error: nothing failed.
+    fn not_offered(&self, entry: &LockEntry, pin: &Pin) -> Option<String> {
+        let Pin::Website { version, .. } = pin else {
+            return None;
+        };
+        let revoked = self.known_revoked(&entry.id(), version)?;
+        Some(format!(
+            "{}: {version} is not installed: {}",
+            entry.full_name(),
+            revoked.why()
+        ))
     }
 
     /// Delete what an update left behind: the directories of versions the
@@ -1751,6 +1780,10 @@ impl Registry {
                         false => entry.version_in(self.workspace()).to_string(),
                     },
                 };
+                if let Some(note) = self.not_offered(entry, &pin) {
+                    report.notes.push(note);
+                    continue;
+                }
                 match self.install_from(spec, Some(pin), &catalogue) {
                     Ok(sub) => {
                         report.installed.extend(sub.installed);
@@ -1840,6 +1873,10 @@ impl Registry {
             };
             // Brought up to date already, as what another module needs.
             if report.installed.iter().any(|done| done.name == entry.name) {
+                continue;
+            }
+            if let Some(note) = self.not_offered(entry, &pin) {
+                report.notes.push(note);
                 continue;
             }
             match self.install_from(spec.clone(), Some(pin.clone()), &catalogue) {

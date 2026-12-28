@@ -461,3 +461,155 @@ fn each_organization_of_one_install_is_agreed_to() {
     assert!(out.status.success(), "{said}");
     assert_eq!(installed(), ["first/chain-panel", "second/chain-tool"]);
 }
+
+/// `list` marks a revoked version with the reason, and `update` reports
+/// it and takes the answer as a flag. Without the flag it is turned off
+/// and stays so: nothing is chosen for the user.
+#[test]
+fn a_revoked_version_is_marked_in_the_list_and_answered_with_update() {
+    use limen_registry::Lockfile;
+    use limen_sign::testing::Signer;
+    use support::{Org, copy, entry, module, revocation, signed_as, tmp};
+    let web = support::server();
+    let mut stand = Stand::new(web, "revoked");
+    stand.site = web.site_api();
+    web.put("/site/api/v1/workspaces", 200, MINE);
+    web.members_only("/site/api/v1/workspaces/", "*");
+    let fifth = Org::new("fifth", "Org Five");
+    let key = Signer::new("fifth");
+    web.keys_of(&fifth, &[(&key, "active")]);
+    let publish = |version: &str| {
+        let dir = tmp(&format!("cli-rv-tree-{version}"));
+        copy(&module("cli-probe", version), &dir);
+        let signature = signed_as(&key, "fifth", &dir);
+        web.publish_in(
+            "id-dev",
+            &fifth,
+            "cli-probe",
+            version,
+            &dir,
+            Some(&signature),
+            "private",
+        );
+        web.listed_in(
+            "id-dev",
+            &[entry(&fifth.owner(), "cli-probe", version, "private")],
+        );
+    };
+    let version = || {
+        let lock = Lockfile::load(&stand.home.join("limen.lock")).unwrap_or_default();
+        lock.by_id("fifth/cli-probe")
+            .map(|e| e.version_in(Some("id-dev")).to_string())
+    };
+    let line = |said: &str| -> String {
+        said.lines()
+            .find(|l| l.starts_with("fifth/cli-probe "))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let ok = |args: &[&str]| -> String {
+        let (out, said) = stand.limen(args);
+        assert!(out.status.success(), "{args:?}: {said}");
+        said
+    };
+    // Whether it is among the modules that are loaded: a line of its own,
+    // not a word under "not loaded".
+    let loaded = || {
+        ok(&["modules"])
+            .lines()
+            .any(|l| l.starts_with("fifth/cli-probe "))
+    };
+    web.revoked(&[]);
+    web.revoked_in("id-dev", &[]);
+    ok(&["workspace", "use", "dev"]);
+    publish("0.3.0");
+    ok(&["add", "fifth/cli-probe", "--trust-key", key.fingerprint]);
+    publish("0.4.0");
+    ok(&["update"]);
+    assert_eq!(version().as_deref(), Some("0.4.0"));
+    assert!(loaded(), "{}", ok(&["modules"]));
+    assert!(!line(&ok(&["list"])).contains("revoked"));
+
+    // Revoked. `update` says so, with the reason, where it runs and what
+    // there is to choose — and chooses nothing: it is turned off.
+    let taken_back = |versions: &[&str]| {
+        let entries: Vec<String> = versions
+            .iter()
+            .map(|v| revocation(&fifth.owner(), "cli-probe", v, "revoked", "it leaks"))
+            .collect();
+        web.revoked_in("id-dev", &entries);
+    };
+    taken_back(&["0.4.0"]);
+    let said = ok(&["update"]);
+    for part in [
+        "fifth/cli-probe 0.4.0: it was revoked: it leaks",
+        "it runs in: Development (dev)",
+        "it is turned off. Say what to do with it: limen-cli update --revoked keep|remove|rollback|wait",
+        "rollback would bring 0.3.0",
+    ] {
+        assert!(said.contains(part), "{part}\n{said}");
+    }
+    assert_eq!(version().as_deref(), Some("0.4.0"));
+    assert!(!loaded());
+    let said = ok(&["modules"]);
+    assert!(
+        said.contains("is installed and not loaded: it was revoked: it leaks"),
+        "{said}"
+    );
+    let listed = line(&ok(&["list"]));
+    assert!(
+        listed.contains("0.4.0")
+            && listed.contains("[revoked: it was revoked: it leaks; installed, not loaded]"),
+        "{listed}"
+    );
+    // Not one of the choices: refused, and nothing is done.
+    let (out, said) = stand.limen(&["update", "--revoked", "later"]);
+    assert!(!out.status.success(), "{said}");
+    assert_eq!(version().as_deref(), Some("0.4.0"));
+
+    // Rolled back with the flag: the version kept on the disk runs.
+    let said = ok(&["update", "--revoked", "rollback"]);
+    assert!(
+        said.contains("rolled back to 0.3.0 in: Development (dev)"),
+        "{said}"
+    );
+    assert_eq!(version().as_deref(), Some("0.3.0"));
+    assert!(loaded());
+    assert!(!line(&ok(&["list"])).contains("revoked"));
+    // Answered: the next update has nothing to ask about it, and does
+    // not go back up to the revoked version.
+    let said = ok(&["update", "--revoked", "remove"]);
+    assert!(!said.contains("Say what to do"), "{said}");
+    assert!(
+        said.contains("fifth/cli-probe: 0.4.0 is not installed: it was revoked: it leaks"),
+        "{said}"
+    );
+    assert_eq!(version().as_deref(), Some("0.3.0"));
+
+    // That one is revoked too, and there is nothing earlier: said. Kept
+    // with the flag, it runs, and the list still says what it is.
+    taken_back(&["0.3.0", "0.4.0"]);
+    let said = ok(&["update", "fifth/cli-probe"]);
+    assert!(
+        said.contains("fifth/cli-probe 0.3.0: it was revoked: it leaks")
+            && said.contains("there is no earlier version to roll back to"),
+        "{said}"
+    );
+    assert!(!loaded());
+    let said = ok(&["update", "fifth/cli-probe", "--revoked", "keep"]);
+    assert!(
+        said.contains("kept: it runs, though it was revoked"),
+        "{said}"
+    );
+    assert!(loaded());
+    let listed = line(&ok(&["list"]));
+    assert!(
+        listed.contains("[revoked, and kept: it was revoked: it leaks]"),
+        "{listed}"
+    );
+    let said = ok(&["update"]);
+    assert!(
+        said.contains("kept: it runs") && !said.contains("Say what to do"),
+        "{said}"
+    );
+}

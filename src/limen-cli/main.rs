@@ -143,6 +143,14 @@ enum Command {
     Update {
         /// `sysinfo` or `barracuda/sysinfo`; a name alone is the team's.
         name: Option<String>,
+        /// What to do with an installed version that was revoked. It is
+        /// turned off as soon as Limen learns of it; this is the answer.
+        /// `keep`: it runs, marked as revoked. `remove`: the module goes
+        /// from the workspaces that run that version. `rollback`: back to
+        /// the newest earlier version that is not revoked. `wait`: it
+        /// stays installed and turned off until a newer version.
+        #[arg(long, value_name = "CHOICE", value_parser = ["keep", "remove", "rollback", "wait"])]
+        revoked: Option<String>,
         /// Gone: see `add`.
         #[arg(long, hide = true)]
         allow_unsigned: bool,
@@ -207,6 +215,145 @@ enum Command {
 /// module is asked for.
 fn registry() -> Registry {
     limen_core::workspace::registry(paths::home())
+}
+
+/// What a line of `list` says of a module whose version here was
+/// revoked: that it was, why, and whether it runs.
+fn revoked_mark(reg: &Registry, entry: &limen_registry::LockEntry) -> String {
+    match reg.revoked(entry) {
+        Some(revoked) if revoked.undone => format!(
+            "  [turned off: {}. Turn it on with: limen-cli update {} --revoked keep]",
+            revoked.why(),
+            entry.id()
+        ),
+        Some(revoked) if revoked.stops() => {
+            format!("  [revoked: {}; installed, not loaded]", revoked.why())
+        }
+        Some(revoked) => format!("  [revoked, and kept: {}]", revoked.why()),
+        None => String::new(),
+    }
+}
+
+/// A place a version runs in, as a line says it.
+fn place_said(place: &limen_registry::Place) -> String {
+    let current = limen_core::workspace::here();
+    match place {
+        Some(id) => match current.filter(|w| w.id == *id) {
+            Some(here) => format!("{} ({})", here.name, here.slug),
+            None => format!("the workspace {id}"),
+        },
+        None => "no workspace, and every workspace with no version of its own".to_string(),
+    }
+}
+
+/// Before an update: ask the website what was revoked, say what is — the
+/// module is turned off already — and, with `choice` (`update --revoked`),
+/// do with each what the user said. `name`: of that module only. Nothing
+/// here stops the update: a website that does not answer says nothing.
+fn revoked_report(reg: &Registry, name: Option<&str>, choice: Option<&str>) {
+    use limen_registry::{Answer, Choice, Wait};
+    match reg.check_revocations(Wait::Yes) {
+        Ok(checked) => {
+            if !checked.not_read.is_empty() {
+                println!(
+                    "revoked versions: {} of {} list(s) could not be read; nothing is concluded \
+                     from them",
+                    checked.not_read.len(),
+                    checked.asked.len()
+                );
+            }
+            for undone in checked.undone.iter().filter(|undone| !undone.undone) {
+                println!("{} {} is no longer revoked", undone.module, undone.version);
+            }
+        }
+        Err(e) => println!("revoked versions were not checked: {e:#}"),
+    }
+    let shown = match reg.revoked_shown(true) {
+        Ok(shown) => shown,
+        Err(e) => {
+            println!("what was revoked is not known: {e:#}");
+            return;
+        }
+    };
+    // A name alone is the team's module; `barracuda/sysinfo` is too.
+    let named = name.map(|name| name.strip_prefix("barracuda/").unwrap_or(name));
+    let answer = choice.map(|choice| match choice {
+        "keep" => Answer::Keep,
+        "remove" => Answer::Remove,
+        "rollback" => Answer::RollBack,
+        _ => Answer::Wait,
+    });
+    for one in shown {
+        let revoked = &one.revoked;
+        if named.is_some_and(|name| name != revoked.module) || one.runs_in.is_empty() {
+            continue;
+        }
+        let places: Vec<String> = one.runs_in.iter().map(place_said).collect();
+        println!("{} {}: {}", revoked.module, revoked.version, revoked.why());
+        println!("  it runs in: {}", places.join("; "));
+        // What there is to say to it now: the answer, when it was not
+        // given; the rest of a roll back, here; turning it on again.
+        let open = match (revoked.undone, revoked.choice) {
+            (true, _) => one.here.then_some("keep"),
+            (false, None) => Some("keep|remove|rollback|wait"),
+            (false, Some(Choice::RollBack)) => {
+                (one.here && one.roll_back.is_some()).then_some("rollback")
+            }
+            (false, Some(Choice::Keep)) => {
+                println!("  kept: it runs");
+                None
+            }
+            (false, Some(Choice::Wait)) => {
+                println!("  installed, not loaded, until a newer version is installed");
+                None
+            }
+        };
+        let Some(open) = open else {
+            continue;
+        };
+        let applies = match (choice, answer) {
+            (Some(choice), Some(answer)) if open.split('|').any(|o| o == choice) => Some(answer),
+            _ => None,
+        };
+        let Some(answer) = applies else {
+            println!(
+                "  it is turned off. Say what to do with it: limen-cli update --revoked {open}"
+            );
+            match &one.roll_back {
+                Some(to) if revoked.choice.is_none() => {
+                    println!("  rollback would bring {}", to.version)
+                }
+                None if revoked.choice.is_none() => {
+                    println!("  there is no earlier version to roll back to")
+                }
+                _ => {}
+            }
+            continue;
+        };
+        match reg.answer_revoked(&revoked.module, &revoked.version, answer) {
+            Ok(answered) => match answer {
+                Answer::Keep if !answered.revoked => println!("  turned on again"),
+                Answer::Keep => println!("  kept: it runs, though it was revoked"),
+                Answer::Wait => println!("  it stays installed, and is not loaded"),
+                Answer::Remove if answered.removed => println!("  removed"),
+                Answer::Remove => println!(
+                    "  removed where that version ran; another workspace runs another version"
+                ),
+                Answer::RollBack => {
+                    for (place, to) in &answered.rolled_back {
+                        println!("  rolled back to {to} in: {}", place_said(place));
+                    }
+                    for place in &answered.left {
+                        println!(
+                            "  nothing to roll back to in: {}; it stays turned off there",
+                            place_said(place)
+                        );
+                    }
+                }
+            },
+            Err(e) => println!("  not done: {e:#}"),
+        }
+    }
 }
 
 /// Where the versions of `entry` run, for one that has none here: how
@@ -494,7 +641,7 @@ fn run() -> Result<()> {
                                 e.origin()
                             ),
                             None => e.origin(),
-                        }
+                        } + &revoked_mark(&reg, e)
                     );
                 }
                 for (dir, name, version) in &by_hand {
@@ -535,10 +682,18 @@ fn run() -> Result<()> {
                 }
             }
         }
-        Command::Update { name, allow_unsigned } => {
+        Command::Update {
+            name,
+            allow_unsigned,
+            revoked,
+        } => {
             no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
             let reg = registry();
+            // First what was revoked, and the answer if one was given: a
+            // version that is turned off is not what an update starts
+            // from unasked.
+            revoked_report(&reg, name.as_deref(), revoked.as_deref());
             let report = reg.update(name.as_deref())?;
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {
