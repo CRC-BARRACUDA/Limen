@@ -980,3 +980,120 @@ fn each_workspace_runs_its_own_version_and_switching_downloads_nothing() {
         );
     }
 }
+
+/// "Never downgrade" is a rule of one workspace. Within it a lower
+/// version is never an update, and is not what a module asked for by
+/// name comes to. Between workspaces a lower version is simply that
+/// workspace's: what another one runs is not compared with.
+#[test]
+fn never_downgrade_is_a_rule_of_one_workspace() {
+    let (_held, web) = site();
+    let home = tmp("ws-floor");
+    set_registry_cache_dir(home.clone());
+    website::let_organizations_through(false);
+    web.open_to_anybody();
+    web.members_only("/site/api/v1/workspaces/", "member-token");
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    let publish = |workspace: &str, version: &str| {
+        let dir = tree("ws-floor", version, "org1");
+        let signature = signed_as(&key, "org1", &dir);
+        web.publish_in(
+            workspace,
+            &org1,
+            "ws-floor",
+            version,
+            &dir,
+            Some(&signature),
+            "private",
+        );
+    };
+    let in_workspace = |id: &str| member_of(&home, "member-token", &org1, &key).of_workspace(id);
+    let (dev, branch) = (in_workspace(DEV), in_workspace(BRANCH));
+    let version_in = |workspace: &str| -> String {
+        let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+        let entry = lock.by_id("org1/ws-floor").unwrap();
+        entry.version_in(Some(workspace)).to_string()
+    };
+    let said = |report: &limen_registry::InstallReport, what: &str| {
+        assert!(
+            report.installed.is_empty() && report.refused.is_empty(),
+            "{:?}",
+            report.refused
+        );
+        assert!(
+            report.notes.iter().any(|n| n.contains(what)),
+            "{:?}",
+            report.notes
+        );
+    };
+
+    publish(DEV, "0.3.0");
+    dev.add("org1/ws-floor").unwrap();
+    // Branch 1 has a lower one, and that is its version: not a downgrade
+    // of anything, though Development runs a newer one.
+    publish(BRANCH, "0.2.34");
+    let report = branch.add("org1/ws-floor").unwrap();
+    assert_eq!(report.installed.len(), 1, "{:?}", report.notes);
+    assert_eq!(
+        (version_in(DEV), version_in(BRANCH)),
+        ("0.3.0".into(), "0.2.34".into())
+    );
+
+    // Within Development the website's newest is now lower — it lags, or
+    // lies. Neither an update nor the module asked for by name goes down.
+    publish(DEV, "0.2.0");
+    said(
+        &dev.update(None).unwrap(),
+        "org1/ws-floor: nothing newer released",
+    );
+    said(
+        &dev.add("org1/ws-floor").unwrap(),
+        "0.3.0 is installed, and the website's newest is 0.2.0, which is older",
+    );
+    assert_eq!(version_in(DEV), "0.3.0");
+    // Within Branch 1 the floor is Branch 1's own, 0.2.34: a version
+    // between the two is an update there — it is not held to be "older
+    // than 0.3.0" — and a lower one is not.
+    publish(BRANCH, "0.2.40");
+    let report = branch.update(None).unwrap();
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "{:?} {:?}",
+        report.notes,
+        report.refused
+    );
+    assert_eq!(
+        (version_in(DEV), version_in(BRANCH)),
+        ("0.3.0".into(), "0.2.40".into())
+    );
+    publish(BRANCH, "0.2.1");
+    said(
+        &branch.update(None).unwrap(),
+        "org1/ws-floor: nothing newer released",
+    );
+    said(
+        &branch.add("org1/ws-floor").unwrap(),
+        "0.2.40 is installed, and the website's newest is 0.2.1, which is older",
+    );
+    assert_eq!(
+        (version_in(DEV), version_in(BRANCH)),
+        ("0.3.0".into(), "0.2.40".into())
+    );
+
+    // Asked for as that version, the older one is installed: in the
+    // workspace it was asked in, and in no other.
+    let report = dev.add("org1/ws-floor@0.2.0").unwrap();
+    assert_eq!(report.installed.len(), 1, "{:?}", report.notes);
+    assert_eq!(
+        (version_in(DEV), version_in(BRANCH)),
+        ("0.2.0".into(), "0.2.40".into())
+    );
+    // The one it had is kept, to go back to.
+    assert!(
+        home.join("modules/org1/ws-floor/0.3.0/limen.toml")
+            .is_file()
+    );
+}

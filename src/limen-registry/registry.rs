@@ -1053,6 +1053,30 @@ impl Registry {
             );
         }
         not_for_this_limen(&found.name, &found.version, found.limen.as_deref())?;
+        // Asked for by its name alone, it never goes below the version
+        // that runs here — in this workspace: what another workspace runs,
+        // newer or older, is that workspace's and is not compared with.
+        // An older version is installed only when asked for as that one.
+        let here = self.workspace();
+        if version.is_none()
+            && let Some(installed) = Lockfile::load(&self.lock_path())?.exact(owner, name)
+            && installed.active_version(here).is_some()
+            && is_newer(installed.version_in(here), &found.version)
+            && !self.missing(installed)
+        {
+            return Ok(InstallReport {
+                installed: Vec::new(),
+                refused: Vec::new(),
+                notes: vec![format!(
+                    "{owner}/{name}: {} is installed, and the website's newest is {}, which is \
+                     older: left as it is. To go back to that version: limen-cli add \
+                     {owner}/{name}@{}",
+                    installed.version_in(here),
+                    found.version,
+                    found.version
+                )],
+            });
+        }
         let spec = SourceSpec::Website {
             name: found.name.clone(),
         };
