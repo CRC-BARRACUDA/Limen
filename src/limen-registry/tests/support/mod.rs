@@ -25,6 +25,8 @@ pub struct Reply {
     pub body: Vec<u8>,
     /// How long the server stops half way through the body.
     pub pause: std::time::Duration,
+    /// Sent without a `Content-Length`.
+    pub unsized_: bool,
 }
 
 impl Reply {
@@ -34,7 +36,15 @@ impl Reply {
             headers: Vec::new(),
             body: body.into(),
             pause: std::time::Duration::ZERO,
+            unsized_: false,
         }
+    }
+
+    /// The same answer, sent without saying how long it is: no
+    /// `Content-Length`, and the connection closed when it is all sent.
+    pub fn unsized_(mut self) -> Self {
+        self.unsized_ = true;
+        self
     }
 
     /// The same answer, sent slowly: half of it, then a wait of `ms`
@@ -149,11 +159,14 @@ impl Fake {
             reply = Reply::new(304, "").header("ETag", &etag);
         }
         let headers: String = reply.headers.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
+        let length = match reply.unsized_ {
+            true => String::new(),
+            false => format!("Content-Length: {}\r\n", reply.body.len()),
+        };
         let _ = stream.write_all(
             format!(
-                "HTTP/1.1 {} X\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
-                reply.status,
-                reply.body.len()
+                "HTTP/1.1 {} X\r\n{headers}{length}Connection: close\r\n\r\n",
+                reply.status
             )
             .as_bytes(),
         );

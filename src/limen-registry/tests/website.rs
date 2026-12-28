@@ -23,7 +23,7 @@ fn version_of(name: &str, version: &str, sha256: &str) -> String {
             "manifest_toml":"","manifest":{{}},"digest":"sha256:00","signature":"aGVsbG8=","signed_by":"X",
             "source":{{"url":"https://elsewhere.example/steal","size":5,"sha256":"{sha256}"}},
             "assets":[{{"os":"linux","arch":"x86_64","filename":"{name}-linux-x86_64.so",
-                        "url":"https://elsewhere.example/steal","size":3,"sha256":"{sha256}","signature":"aGVsbG8="}}],
+                        "url":"https://elsewhere.example/steal","size":5,"sha256":"{sha256}","signature":"aGVsbG8="}}],
             "published_at":"2026-12-20T10:18:29Z"}}"#
     )
 }
@@ -834,7 +834,7 @@ fn a_download_that_cannot_be_written_is_not_the_website_being_away() {
     web.put(
         &format!("{P}/modules/barracuda/nr-pack/versions/1.0.0/source"),
         200,
-        vec![7u8; 64 * 1024],
+        "hello",
     );
     // Nowhere to write it: the directory is not there.
     let err = website::source(&version, &dir.join("gone/source.tar.gz")).unwrap_err();
@@ -849,8 +849,8 @@ fn a_download_that_cannot_be_written_is_not_the_website_being_away() {
             "{P}/modules/barracuda/nr-pack/versions/1.0.0/source"
         ))
         .len(),
-        1,
-        "asked once, and answered"
+        0,
+        "with nowhere to put it, it is not asked for"
     );
 }
 

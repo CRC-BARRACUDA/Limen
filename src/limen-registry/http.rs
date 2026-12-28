@@ -26,7 +26,6 @@ pub(crate) struct Response {
 /// How a request is made, and what it says. It is never authenticated: a
 /// request that carries the user's sign-in is [`ask_signed_in`]'s, and no
 /// other can be given a token.
-#[derive(Default)]
 pub(crate) struct Ask<'a> {
     pub accept: Option<&'a str>,
     /// Send `If-None-Match`: a `304` then answers "what you have is current".
@@ -39,7 +38,30 @@ pub(crate) struct Ask<'a> {
     /// Write the body here instead of keeping it. An answer that is not a
     /// success is still read into `body`, and nothing is left here.
     pub to_file: Option<&'a Path>,
+    /// The most the body may be.
+    pub limit: Limit,
 }
+
+/// The most an answer's body may be, and what that limit is — "the 16 MB
+/// an answer may be" — to say when more was sent.
+#[derive(Debug, Clone)]
+pub(crate) struct Limit {
+    pub bytes: u64,
+    pub said: String,
+}
+
+/// More was sent than the answer may be: it was stopped there, and nothing
+/// of it was kept. In words that say which limit it was.
+#[derive(Debug)]
+pub(crate) struct TooLarge(pub String);
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TooLarge {}
 
 /// A download that arrived and could not be written where it was to go:
 /// this machine's trouble, not the server's.
@@ -185,58 +207,201 @@ fn ask_once(url: &str, how: &Ask) -> Result<(Response, Option<String>)> {
     if let Some(etag) = how.etag {
         cmd.arg("-H").arg(format!("If-None-Match: {etag}"));
     }
-    if let Some(file) = how.to_file {
-        let _ = std::fs::remove_file(file);
-        cmd.arg("-o").arg(file);
-    }
+    cmd.arg(url);
+    fetch(cmd, None, how.to_file, &how.limit, url)
+}
+
+/// How much of an answer is held back while it comes: what curl writes
+/// after the body — the status, two headers, where a redirect leads — is
+/// in the last of it, and is never part of the body.
+const TAIL: usize = 16 * 1024;
+
+/// Run `cmd` — a curl that writes the body to its standard output — and
+/// read what it sends as it comes: into `to_file`, or into memory. The
+/// bytes are counted here, whatever the server said of their number or
+/// did not say: past `limit`, curl is stopped, and nothing is left in
+/// `to_file` ([`TooLarge`]).
+///
+/// `config`: what curl is handed on its standard input, when the request
+/// is not to be on its command line.
+fn fetch(
+    mut cmd: Command,
+    config: Option<String>,
+    to_file: Option<&Path>,
+    limit: &Limit,
+    url: &str,
+) -> Result<(Response, Option<String>)> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    // An answer that says how long it is and is too long is not begun.
+    // (A curl that cannot tell — no length was said — goes on; the count
+    // below is what holds then.)
+    // A refusal comes in place of a file, with a body of its own: that
+    // much is let come whatever the file may be, and which of the two it
+    // was is known only when the status is — after it.
+    let most = limit.bytes.max(MAX_ERROR_BODY);
+    cmd.arg("--max-filesize").arg(most.to_string());
     // The status and two headers, after the body (`%header{}` is curl 7.84+;
     // an older curl echoes the template, which is read as no header).
     // And last, where a redirect leads: nothing in it is followed by curl.
     cmd.arg("-w")
         .arg("\n@@LIMEN_META@@ %{http_code} %header{retry-after}|%header{etag}|%{redirect_url}");
-    let out = cmd
-        .arg(url)
+    if config.is_some() {
+        cmd.args(["--config", "-"]).stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let cannot_write = |file: &Path, e: &std::io::Error| {
+        CannotWrite(format!(
+            "{} could not be written ({e}): is the disk full, or the folder read-only?",
+            file.display()
+        ))
+    };
+    // Where it is to go, first: with nowhere to put it, nothing is asked.
+    let mut file = None;
+    if let Some(path) = to_file {
+        let _ = std::fs::remove_file(path);
+        file = Some(std::fs::File::create(path).map_err(|e| cannot_write(path, &e))?);
+    }
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .no_console()
-        .output()
+        .spawn()
         .context("running curl (is it installed and on PATH?)")?;
-    if !out.status.success() {
-        if let Some(file) = how.to_file {
-            let _ = std::fs::remove_file(file);
-            // curl's "could not write what was received": the disk is
-            // full, or the place cannot be written to. The server answered.
-            if out.status.code() == Some(23) {
-                return Err(CannotWrite(format!(
-                    "{} could not be written ({}): is the disk full, or the folder read-only?",
-                    file.display(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ))
-                .into());
+    if let Some(config) = config {
+        child
+            .stdin
+            .take()
+            .context("curl's stdin")?
+            .write_all(config.as_bytes())
+            .context("handing curl its request")?;
+    }
+    // What curl has to say for itself is little, and is read aside: it is
+    // never what keeps curl from writing the answer.
+    let mut said = child.stderr.take().context("curl's stderr")?;
+    let said = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = said.read_to_end(&mut all);
+        all
+    });
+    let mut from = child.stdout.take().context("curl's stdout")?;
+    let too_large = || TooLarge(format!("{url} sent more than {}", limit.said));
+
+    let mut stopped: Option<anyhow::Error> = None;
+    let mut body = Vec::new();
+    // The last of what came, not yet known to be the body's.
+    let mut held: Vec<u8> = Vec::new();
+    let mut came: u64 = 0;
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut keep = |part: &[u8], body: &mut Vec<u8>| -> Result<()> {
+        match (&mut file, to_file) {
+            (Some(file), Some(path)) => file
+                .write_all(part)
+                .map_err(|e| cannot_write(path, &e).into()),
+            _ => {
+                body.extend_from_slice(part);
+                Ok(())
             }
         }
-        bail!("no answer from {url}: {}", String::from_utf8_lossy(&out.stderr).trim());
+    };
+    while stopped.is_none() {
+        let read = match from.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                stopped = Some(anyhow::anyhow!("no answer from {url}: {e}"));
+                break;
+            }
+        };
+        came += read as u64;
+        // More than the body may be and what follows it can be: stopped
+        // here, with no more than the limit kept.
+        if came > most.saturating_add(TAIL as u64) {
+            stopped = Some(too_large().into());
+            break;
+        }
+        held.extend_from_slice(&chunk[..read]);
+        if held.len() > TAIL {
+            let sure = held.len() - TAIL;
+            if let Err(e) = keep(&held[..sure], &mut body) {
+                stopped = Some(e);
+                break;
+            }
+            held.drain(..sure);
+        }
     }
-    let (mut answer, onward) = answered(out.stdout, url)?;
+    let forget = || {
+        if let Some(path) = to_file {
+            let _ = std::fs::remove_file(path);
+        }
+    };
+    if let Some(why) = stopped {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = said.join();
+        drop(keep);
+        forget();
+        return Err(why);
+    }
+    let ended = child.wait().context("waiting for curl")?;
+    let said = said.join().unwrap_or_default();
+    if !ended.success() {
+        drop(keep);
+        forget();
+        // curl's "larger than the most it was to fetch": the server said
+        // how long the answer is.
+        if ended.code() == Some(63) {
+            return Err(too_large().into());
+        }
+        bail!(
+            "no answer from {url}: {}",
+            String::from_utf8_lossy(&said).trim()
+        );
+    }
+    // What curl wrote after the body is the last of what came.
+    let Some(at) = held.windows(META.len()).rposition(|w| w == META) else {
+        drop(keep);
+        forget();
+        bail!("no answer from {url}");
+    };
+    let meta = String::from_utf8_lossy(&held[at + META.len()..]).into_owned();
+    let kept = keep(&held[..at], &mut body);
+    drop(keep);
+    if let Err(e) = kept {
+        forget();
+        return Err(e);
+    }
+    let (mut answer, onward) = match answered(body, &meta, url) {
+        Ok(read) => read,
+        Err(e) => {
+            forget();
+            return Err(e);
+        }
+    };
+    // What was asked for, and more of it than it may be.
+    if (200..300).contains(&answer.status) && came - (held.len() - at) as u64 > limit.bytes {
+        forget();
+        return Err(too_large().into());
+    }
     // What went to the file in place of what was asked for — an error's
     // body — is the answer's body, and the file is not left to be taken for
     // a download.
-    if let Some(file) = how.to_file
+    if let Some(path) = to_file
         && !(200..300).contains(&answer.status)
     {
-        if std::fs::metadata(file).is_ok_and(|m| m.len() <= MAX_ERROR_BODY) {
-            answer.body = std::fs::read(file).unwrap_or_default();
+        if std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_ERROR_BODY) {
+            answer.body = std::fs::read(path).unwrap_or_default();
         }
-        let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_file(path);
     }
     Ok((answer, onward))
 }
 
-/// What curl wrote, read as the answer and — last — where a redirect leads.
-fn answered(stdout: Vec<u8>, url: &str) -> Result<(Response, Option<String>)> {
-    let at = stdout
-        .windows(META.len())
-        .rposition(|w| w == META)
-        .with_context(|| format!("no answer from {url}"))?;
-    let meta = String::from_utf8_lossy(&stdout[at + META.len()..]).into_owned();
+/// The body, and what curl wrote after it — `meta` — read as the answer
+/// and, last, where a redirect leads.
+fn answered(body: Vec<u8>, meta: &str, url: &str) -> Result<(Response, Option<String>)> {
     let (status, headers) = meta.trim().split_once(' ').unwrap_or((meta.trim(), ""));
     let status: u16 = status.parse().with_context(|| format!("no answer from {url}"))?;
     let mut fields = headers.splitn(3, '|');
@@ -249,8 +414,6 @@ fn answered(stdout: Vec<u8>, url: &str) -> Result<(Response, Option<String>)> {
         .map(String::from);
     let retry_after = retry_after.trim().parse().ok();
     let etag = Some(etag.trim()).filter(|e| e.starts_with('"') || e.starts_with("W/")).map(String::from);
-    let mut body = stdout;
-    body.truncate(at);
     Ok((
         Response {
             status,
@@ -285,9 +448,12 @@ fn quoted(value: &str) -> String {
 /// another address of this one — and is an error, so the token is never
 /// sent on by what an answer says. Which addresses may be asked this way
 /// is the caller's to keep narrow: the website's `/workspaces…` only.
-pub(crate) fn ask_signed_in(url: &str, token: &str, to_file: Option<&Path>) -> Result<Response> {
-    use std::io::Write;
-    use std::process::Stdio;
+pub(crate) fn ask_signed_in(
+    url: &str,
+    token: &str,
+    to_file: Option<&Path>,
+    limit: &Limit,
+) -> Result<Response> {
     // One line of the config is one header: a token that is not one line
     // is not a token, and is not let write lines of its own.
     if token.is_empty() || token.chars().any(|c| c.is_control() || c == ' ') {
@@ -303,11 +469,8 @@ pub(crate) fn ask_signed_in(url: &str, token: &str, to_file: Option<&Path>) -> R
         .args(["--connect-timeout", "10"]);
     // A file is given as long as it keeps coming; an answer, so long.
     match to_file {
-        Some(file) => {
-            let _ = std::fs::remove_file(file);
-            cmd.args(["--speed-limit", "1024", "--speed-time", "30"])
-                .arg("-o")
-                .arg(file);
+        Some(_) => {
+            cmd.args(["--speed-limit", "1024", "--speed-time", "30"]);
         }
         None => {
             cmd.arg("--max-time").arg(
@@ -317,52 +480,7 @@ pub(crate) fn ask_signed_in(url: &str, token: &str, to_file: Option<&Path>) -> R
             );
         }
     }
-    let mut child = cmd
-        .arg("-w")
-        .arg("\n@@LIMEN_META@@ %{http_code} %header{retry-after}|%header{etag}|%{redirect_url}")
-        .args(["--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .no_console()
-        .spawn()
-        .context("running curl (is it installed and on PATH?)")?;
-    child
-        .stdin
-        .take()
-        .context("curl's stdin")?
-        .write_all(config.as_bytes())
-        .context("handing curl its request")?;
-    let out = child.wait_with_output().context("waiting for curl")?;
-    if !out.status.success() {
-        if let Some(file) = to_file {
-            let _ = std::fs::remove_file(file);
-            if out.status.code() == Some(23) {
-                return Err(CannotWrite(format!(
-                    "{} could not be written ({}): is the disk full, or the folder read-only?",
-                    file.display(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ))
-                .into());
-            }
-        }
-        bail!(
-            "no answer from {url}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let (mut answer, onward) = answered(out.stdout, url)?;
-    // What went to the file in place of what was asked for — an error's
-    // body — is the answer's body, and is not left to be taken for a
-    // download.
-    if let Some(file) = to_file
-        && !(200..300).contains(&answer.status)
-    {
-        if std::fs::metadata(file).is_ok_and(|m| m.len() <= MAX_ERROR_BODY) {
-            answer.body = std::fs::read(file).unwrap_or_default();
-        }
-        let _ = std::fs::remove_file(file);
-    }
+    let (answer, onward) = fetch(cmd, Some(config), to_file, limit, url)?;
     if matches!(answer.status, 300..=399) && answer.status != 304 {
         bail!(
             "{url} sends the request on{}, and a request that carries the sign-in is never \

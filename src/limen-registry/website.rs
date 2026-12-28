@@ -71,6 +71,11 @@ pub enum WebError {
     /// machine: a full disk, a folder that cannot be written to. Not the
     /// website's doing, and waiting for it does not help.
     NotSaved(String),
+    /// The website sent, or said it would send, more than the answer or
+    /// the file may be: it was stopped there, nothing of it was kept, and
+    /// nothing installed was changed. In words that say which limit it
+    /// was. Asking again does not help.
+    TooLarge(String),
 }
 
 impl std::fmt::Display for WebError {
@@ -81,6 +86,11 @@ impl std::fmt::Display for WebError {
             WebError::Busy => write!(f, "the website: too many requests, try again later"),
             WebError::Unavailable(why) => write!(f, "the website is unavailable: {why}"),
             WebError::NotSaved(why) => write!(f, "the download was not saved: {why}"),
+            WebError::TooLarge(why) => write!(
+                f,
+                "the website sent too much: {why}. It was stopped there, and nothing of it \
+                 was kept"
+            ),
         }
     }
 }
@@ -113,7 +123,11 @@ struct ErrorBody {
 /// One request to the website, by its status: a success gives the
 /// answer, and everything else says which of the three failures it is.
 /// `429` is waited out once here, when the caller can wait.
-fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<http::Response> {
+fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<Download>) -> R<http::Response> {
+    let (to_file, limit) = match &to_file {
+        Some(download) => (Some(download.dest), download.limit.clone()),
+        None => (None, answer_limit()),
+    };
     let once = || {
         http::ask(
             url,
@@ -122,12 +136,10 @@ fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<h
                 etag,
                 impatient: true,
                 to_file,
+                limit: limit.clone(),
             },
         )
-        .map_err(|e| match e.downcast_ref::<http::CannotWrite>() {
-            Some(here) => WebError::NotSaved(here.0.clone()),
-            None => WebError::Unavailable(format!("{e:#}")),
-        })
+        .map_err(not_fetched)
     };
     let mut answer = once()?;
     if answer.status == 429 {
@@ -142,6 +154,69 @@ fn ask(url: &str, wait: Wait, etag: Option<&str>, to_file: Option<&Path>) -> R<h
         }
     }
     by_status(answer)
+}
+
+/// Why nothing was fetched, as one of the website's failures.
+fn not_fetched(e: anyhow::Error) -> WebError {
+    if let Some(here) = e.downcast_ref::<http::CannotWrite>() {
+        return WebError::NotSaved(here.0.clone());
+    }
+    if let Some(much) = e.downcast_ref::<http::TooLarge>() {
+        return WebError::TooLarge(much.0.clone());
+    }
+    WebError::Unavailable(format!("{e:#}"))
+}
+
+const MB: u64 = 1024 * 1024;
+
+/// The most an answer that is read into memory may be: the catalogue, a
+/// version, the keys, the revoked versions. The longest of them are
+/// thousands of times shorter.
+pub const MAX_ANSWER: u64 = 16 * MB;
+
+/// The most a file of a module may be — its source archive, a library:
+/// what the website lets one uploaded file be.
+pub const MAX_MODULE_FILE: u64 = 50 * MB;
+
+/// The most a file of a release of Limen itself may be: what the website
+/// lets one be. A build is some 12 MB.
+pub const MAX_LIMEN_FILE: u64 = 100 * MB;
+
+fn answer_limit() -> http::Limit {
+    http::Limit {
+        bytes: MAX_ANSWER,
+        said: format!("the {} MB an answer may be", MAX_ANSWER / MB),
+    }
+}
+
+/// A file to fetch: where to, and the most it may be.
+struct Download<'a> {
+    dest: &'a Path,
+    limit: http::Limit,
+}
+
+/// The most `what` — "the source of sysinfo 1.2.0" — may be: the size the
+/// website stated for it, and never more than `cap`. A file stated to be
+/// larger than `cap` is not asked for at all.
+fn file_limit(what: &str, stated: u64, cap: u64) -> R<http::Limit> {
+    if stated > cap {
+        return Err(WebError::TooLarge(format!(
+            "it states {stated} bytes for {what}, and Limen takes no more than {} MB for \
+             such a file: it was not asked for",
+            cap / MB
+        )));
+    }
+    Ok(match stated {
+        // Not stated: the cap alone.
+        0 => http::Limit {
+            bytes: cap,
+            said: format!("the {} MB that Limen takes for {what}", cap / MB),
+        },
+        stated => http::Limit {
+            bytes: stated,
+            said: format!("the {stated} bytes the website stated for {what}"),
+        },
+    })
 }
 
 /// An answer by its status: a success is the answer, and anything else is
@@ -313,12 +388,15 @@ pub fn member_as(under: &[&str], who: &dyn SignedIn) -> Result<Vec<u8>, MemberEr
     member_as_to(under, who, None)
 }
 
+/// A file to fetch as a member: where to, and the most it may be.
+type MemberDownload<'a> = (&'a Path, &'a http::Limit);
+
 /// [`member_as`], with the answer written to `to_file` when it is a file
 /// that was asked for.
 fn member_as_to(
     under: &[&str],
     who: &dyn SignedIn,
-    to_file: Option<&Path>,
+    to_file: Option<MemberDownload>,
 ) -> Result<Vec<u8>, MemberError> {
     match member_to(under, &who.token()?, to_file) {
         Err(MemberError::SignedOut) if !who.renews() => Err(MemberError::KeyRefused),
@@ -393,7 +471,18 @@ pub fn version_in(
 /// Download a version's source archive to `dest`, as a member: the file
 /// is under the workspace, and asked for with the sign-in.
 pub fn source_in(member: &Member, of: &Version, dest: &Path) -> Result<(), MemberError> {
-    member.download(of, &["source"], &of.source.sha256, dest)
+    let limit = file_limit(&source_of(of), of.source.size, MAX_MODULE_FILE)?;
+    member.download(of, &["source"], &of.source.sha256, dest, &limit)
+}
+
+/// The source archive of a version, in words.
+fn source_of(of: &Version) -> String {
+    format!("the source of {} {}", of.name, of.version)
+}
+
+/// A library of a version, in words.
+fn library_of(of: &Version, which: &Asset) -> String {
+    format!("{} of {} {}", which.filename, of.name, of.version)
 }
 
 /// Download one of a version's libraries to `dest`, as a member.
@@ -404,7 +493,14 @@ pub fn asset_in(
     dest: &Path,
 ) -> Result<(), MemberError> {
     plain("asset", &which.filename)?;
-    member.download(of, &["assets", &which.filename], &which.sha256, dest)
+    let limit = file_limit(&library_of(of, which), which.size, MAX_MODULE_FILE)?;
+    member.download(
+        of,
+        &["assets", &which.filename],
+        &which.sha256,
+        dest,
+        &limit,
+    )
 }
 
 impl Member<'_> {
@@ -417,6 +513,7 @@ impl Member<'_> {
         file: &[&str],
         sha256: &str,
         dest: &Path,
+        limit: &http::Limit,
     ) -> Result<(), MemberError> {
         let owner = of.owner.slug().ok_or_else(|| WebError::Missing {
             code: "module_not_found".into(),
@@ -431,7 +528,7 @@ impl Member<'_> {
             &of.version,
         ];
         parts.extend_from_slice(file);
-        member_as_to(&parts, self.who, Some(dest))?;
+        member_as_to(&parts, self.who, Some((dest, limit)))?;
         let got = file_sha256(dest)
             .map_err(|e| WebError::Unavailable(format!("reading the download: {e}")))?;
         if !got.eq_ignore_ascii_case(sha256.trim()) {
@@ -673,14 +770,18 @@ pub fn member(under: &[&str], token: &str) -> Result<Vec<u8>, MemberError> {
     member_to(under, token, None)
 }
 
-fn member_to(under: &[&str], token: &str, to_file: Option<&Path>) -> Result<Vec<u8>, MemberError> {
+fn member_to(
+    under: &[&str],
+    token: &str,
+    to_file: Option<MemberDownload>,
+) -> Result<Vec<u8>, MemberError> {
     let address = member_address(under)?;
-    let answer = http::ask_signed_in(&address, token, to_file).map_err(|e| match e
-        .downcast_ref::<http::CannotWrite>()
-    {
-        Some(here) => WebError::NotSaved(here.0.clone()),
-        None => WebError::Unavailable(format!("{e:#}")),
-    })?;
+    let answers = answer_limit();
+    let (to_file, limit) = match to_file {
+        Some((dest, limit)) => (Some(dest), limit),
+        None => (None, &answers),
+    };
+    let answer = http::ask_signed_in(&address, token, to_file, limit).map_err(not_fetched)?;
     match answer.status {
         401 => Err(MemberError::SignedOut),
         404 if serde_json::from_slice::<ErrorBody>(&answer.body)
@@ -1075,7 +1176,17 @@ pub fn limen_release(version: &str, wait: Wait) -> R<LimenRelease> {
 pub fn limen_asset(version: &str, which: &LimenAsset, dest: &Path) -> R<()> {
     plain("release", version)?;
     plain("asset", &which.filename)?;
-    download(&format!("/limen/releases/{version}/assets/{}", which.filename), &which.sha256, dest)
+    let limit = file_limit(
+        &format!("{} of Limen {version}", which.filename),
+        which.size,
+        MAX_LIMEN_FILE,
+    )?;
+    download(
+        &format!("/limen/releases/{version}/assets/{}", which.filename),
+        &which.sha256,
+        dest,
+        limit,
+    )
 }
 
 /// The whole catalogue, in one request. Asked with the `ETag` of the last
@@ -1250,6 +1361,7 @@ pub fn source(of: &Version, dest: &Path) -> R<()> {
         &format!("{}/source", version_path(of)?),
         &of.source.sha256,
         dest,
+        file_limit(&source_of(of), of.source.size, MAX_MODULE_FILE)?,
     )
 }
 
@@ -1260,6 +1372,7 @@ pub fn asset(of: &Version, which: &Asset, dest: &Path) -> R<()> {
         &format!("{}/assets/{}", version_path(of)?, which.filename),
         &which.sha256,
         dest,
+        file_limit(&library_of(of, which), which.size, MAX_MODULE_FILE)?,
     )
 }
 
@@ -1267,8 +1380,13 @@ pub fn asset(of: &Version, which: &Asset, dest: &Path) -> R<()> {
 /// the file the website described. That is a check of the download, not of
 /// the file: a website that lies about one lies about both, and what is
 /// trusted is the signature, checked by the caller.
-fn download(path: &str, sha256: &str, dest: &Path) -> R<()> {
-    ask(&format!("{}{path}", base()?), Wait::Yes, None, Some(dest))?;
+fn download(path: &str, sha256: &str, dest: &Path, limit: http::Limit) -> R<()> {
+    ask(
+        &format!("{}{path}", base()?),
+        Wait::Yes,
+        None,
+        Some(Download { dest, limit }),
+    )?;
     let got = file_sha256(dest).map_err(|e| WebError::Unavailable(format!("reading the download: {e}")))?;
     if !got.eq_ignore_ascii_case(sha256.trim()) {
         let _ = std::fs::remove_file(dest);
