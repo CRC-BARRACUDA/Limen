@@ -228,6 +228,52 @@ fn the_window_asks_before_an_organizations_module_and_no_is_the_answer() {
     assert!(ended.status.starts_with("installed 1"), "{}", ended.status);
     assert!(home.join("modules/org1/probe/2.0.0").exists());
 
+    // Nobody is signed in in any of this. Agreed to once, a newer
+    // version by a key agreed to is offered by the check and comes with
+    // no question.
+    let third = tree("probe", "2.1.0", "org1");
+    web.publish_of(
+        &org1,
+        "probe",
+        "2.1.0",
+        &third,
+        Some(&signed_as(&new, "org1", &third)),
+    );
+    web.put(
+        "/site/api/v1/modules",
+        200,
+        format!(
+            r#"{{"modules":[{{"name":"probe","owner":{},"version":"2.1.0","visibility":"public","language":"python"}}]}}"#,
+            org1.owner()
+        ),
+    );
+    worker.send(Command::CheckModules);
+    let offered = wait(&worker, |e| match e {
+        Event::ModuleUpdates(map) if !map.is_empty() => Some(map),
+        _ => None,
+    });
+    assert_eq!(
+        offered.get("org1/probe").map(String::as_str),
+        Some("2.1.0"),
+        "{offered:?}"
+    );
+    worker.send(Command::UpdateModule {
+        name: "org1/probe".into(),
+    });
+    let status = wait(&worker, |e| match e {
+        Event::OrganizationQuestion { .. } => panic!("asked again about org1"),
+        Event::Status(status) if status.contains("updat") => Some(status),
+        _ => None,
+    });
+    assert_eq!(status, "updated 1 module(s)");
+    assert!(home.join("modules/org1/probe/2.1.0").exists());
+    assert!(
+        web.requests("")
+            .iter()
+            .all(|head| !head.contains("Authorization")),
+        "no sign-in was sent"
+    );
+
     // Nothing but the website was asked.
     let elsewhere: Vec<String> = web
         .asked("")
