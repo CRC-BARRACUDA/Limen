@@ -296,6 +296,13 @@ fn answered_said(answer: limen_registry::Answer, answered: &limen_registry::Answ
                     place_said(place)
                 );
             }
+            // What the disk had, and the website has a newer earlier
+            // one: named, not fetched.
+            if let (Some(newer), Some((_, to))) =
+                (&answered.newer_with_update, answered.rolled_back.first())
+            {
+                println!("  rolled back to {to}; {newer} is available with update");
+            }
         }
     }
 }

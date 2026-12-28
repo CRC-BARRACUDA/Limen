@@ -1402,3 +1402,75 @@ fn a_later_answer_replaces_an_earlier_one() {
     // Gone from the record: there is nothing left to answer about.
     assert!(reg.answer_revoked("la-one", "1.0.0", Answer::Keep).is_err());
 }
+
+/// Rolling back takes the newest suitable version on the disk, and
+/// downloads nothing for it. When the website offers a newer earlier
+/// version, that one is named — and an update brings it, never the
+/// revoked one, though the website still calls that the newest.
+#[test]
+fn rolled_back_to_what_the_disk_has_and_updated_past_the_revoked_one() {
+    let (_held, web) = site();
+    let home = tmp("rv-disk");
+    set_registry_cache_dir(home.clone());
+    web.open_to_anybody();
+    web.revoked(&[]);
+    let reg = Registry::new(&home).with_keys(team_keys());
+    // 1.0.0, then straight to 1.2.0: 1.1.0 was never on this disk.
+    team_releases(web, "rd-mod", &["1.0.0"]);
+    reg.add("rd-mod").unwrap();
+    team_releases(web, "rd-mod", &["1.0.0", "1.1.0", "1.2.0"]);
+    assert_eq!(reg.update(Some("rd-mod")).unwrap().installed.len(), 1);
+    assert_eq!(loaded(&home, None), ["barracuda/rd-mod/1.2.0"]);
+    web.revoked(&[revocation(TEAM, "rd-mod", "1.2.0", "revoked", "")]);
+    reg.check_revocations(Wait::No).unwrap();
+
+    let shown = reg.revoked_shown(true).unwrap();
+    let to = shown[0].roll_back.clone().unwrap();
+    assert_eq!((to.version.as_str(), to.on_disk), ("1.0.0", true));
+    let fetched = web.asked("/source").len();
+    let answered = reg
+        .answer_revoked("rd-mod", "1.2.0", Answer::RollBack)
+        .unwrap();
+    assert_eq!(answered.rolled_back, [(None, "1.0.0".to_string())]);
+    assert_eq!(answered.newer_with_update.as_deref(), Some("1.1.0"));
+    assert_eq!(
+        web.asked("/source").len(),
+        fetched,
+        "nothing was downloaded"
+    );
+    assert_eq!(loaded(&home, None), ["barracuda/rd-mod/1.0.0"]);
+
+    // The update: 1.1.0, and not 1.2.0.
+    let report = reg.update(Some("rd-mod")).unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(report.installed.len(), 1);
+    assert_eq!(loaded(&home, None), ["barracuda/rd-mod/1.1.0"]);
+    // And again: there is nothing newer that is not revoked.
+    let report = reg.update(Some("rd-mod")).unwrap();
+    assert!(report.installed.is_empty() && report.refused.is_empty());
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("1.2.0 is not installed: it was revoked")),
+        "{:?}",
+        report.notes
+    );
+    assert_eq!(loaded(&home, None), ["barracuda/rd-mod/1.1.0"]);
+
+    // With nothing newer offered below the revoked one, nothing is named.
+    team_releases(web, "rd-flat", &["1.0.0"]);
+    reg.add("rd-flat").unwrap();
+    team_releases(web, "rd-flat", &["1.0.0", "1.1.0"]);
+    reg.update(Some("rd-flat")).unwrap();
+    web.revoked(&[
+        revocation(TEAM, "rd-mod", "1.2.0", "revoked", ""),
+        revocation(TEAM, "rd-flat", "1.1.0", "revoked", ""),
+    ]);
+    reg.check_revocations(Wait::No).unwrap();
+    let answered = reg
+        .answer_revoked("rd-flat", "1.1.0", Answer::RollBack)
+        .unwrap();
+    assert_eq!(answered.rolled_back, [(None, "1.0.0".to_string())]);
+    assert_eq!(answered.newer_with_update, None);
+}

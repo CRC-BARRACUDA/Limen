@@ -943,6 +943,11 @@ fn answered_done(
             "removed {module} {version}; another workspace runs another version of {module}"
         ),
         Answer::RollBack => match (answered.rolled_back.first(), answered.left.is_empty()) {
+            // What the disk had; the website has a newer earlier one.
+            (Some((_, to)), true) if answered.newer_with_update.is_some() => format!(
+                "{module} was rolled back to {to}; {} is available with update",
+                answered.newer_with_update.as_deref().unwrap_or_default()
+            ),
             (Some((_, to)), true) => format!("{module} was rolled back to {to}"),
             (Some((_, to)), false) => format!(
                 "{module} was rolled back to {to}; where there was nothing to roll back to it \

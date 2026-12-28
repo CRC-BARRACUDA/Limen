@@ -1451,6 +1451,27 @@ impl Registry {
         ))
     }
 
+    /// The newest version is one that was revoked: in its place, the
+    /// newest the website offers below it that is not revoked, when that
+    /// is newer than the one that runs here. A module rolled back to what
+    /// the disk had is brought up to it — and never to the revoked one.
+    fn past_revoked(&self, entry: &LockEntry, pin: &Pin) -> Option<Pin> {
+        let Pin::Website {
+            owner,
+            name,
+            version,
+        } = pin
+        else {
+            return None;
+        };
+        let offered = self.earlier_offered(entry, version, crate::website::Wait::Yes)?;
+        is_newer(&offered, entry.version_in(self.workspace())).then(|| Pin::Website {
+            owner: owner.clone(),
+            name: name.clone(),
+            version: offered,
+        })
+    }
+
     /// Delete what an update left behind: the directories of versions the
     /// lockfile no longer has. An update deletes the old version itself,
     /// last; this is for the one it could not — held open by a running
@@ -2007,10 +2028,16 @@ impl Registry {
                         false => entry.version_in(self.workspace()).to_string(),
                     },
                 };
-                if let Some(note) = self.not_offered(entry, &pin) {
-                    report.notes.push(note);
-                    continue;
-                }
+                let pin = match self.not_offered(entry, &pin) {
+                    None => pin,
+                    Some(note) => match self.past_revoked(entry, &pin) {
+                        Some(pin) => pin,
+                        None => {
+                            report.notes.push(note);
+                            continue;
+                        }
+                    },
+                };
                 match self.install_from(spec, Some(pin), &catalogue) {
                     Ok(sub) => {
                         report.installed.extend(sub.installed);
@@ -2102,10 +2129,16 @@ impl Registry {
             if report.installed.iter().any(|done| done.name == entry.name) {
                 continue;
             }
-            if let Some(note) = self.not_offered(entry, &pin) {
-                report.notes.push(note);
-                continue;
-            }
+            let pin = match self.not_offered(entry, &pin) {
+                None => pin,
+                Some(note) => match self.past_revoked(entry, &pin) {
+                    Some(pin) => pin,
+                    None => {
+                        report.notes.push(note);
+                        continue;
+                    }
+                },
+            };
             match self.install_from(spec.clone(), Some(pin.clone()), &catalogue) {
                 Ok(sub) => {
                     report.installed.extend(sub.installed);

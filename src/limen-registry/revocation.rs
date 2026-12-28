@@ -350,6 +350,10 @@ pub struct Answered {
     /// The answer this one replaced: a later answer replaces an earlier
     /// one. `None` when the version had not been answered about.
     pub was: Option<Choice>,
+    /// Rolled back here to a version kept on the disk, and the website
+    /// offers a newer earlier one that is not revoked: that version,
+    /// which an update brings.
+    pub newer_with_update: Option<String>,
 }
 
 /// The places of `entry` that run `version`.
@@ -411,7 +415,12 @@ impl Registry {
     /// website offers here — to the members of this workspace, or to
     /// anybody — for this Limen, and that is not known to be revoked.
     /// `None` when there is none, and when the website does not say.
-    fn earlier_offered(&self, entry: &LockEntry, version: &str, wait: Wait) -> Option<String> {
+    pub(crate) fn earlier_offered(
+        &self,
+        entry: &LockEntry,
+        version: &str,
+        wait: Wait,
+    ) -> Option<String> {
         let offered = match entry.organization() {
             Some(slug) => self.shown_of(&slug, &entry.name).ok()??,
             None => website::module(website::TEAM_SLUG, &entry.name, wait).ok()?,
@@ -614,6 +623,17 @@ impl Registry {
                             .map(|m| places_running(m, version))
                             .unwrap_or_default();
                     }
+                } else if let Some((_, to)) = answered
+                    .rolled_back
+                    .iter()
+                    .find(|(place, _)| *place == here)
+                {
+                    // It went back to what the disk had. A newer earlier
+                    // version the website offers is not fetched for that:
+                    // it is named, and an update brings it.
+                    answered.newer_with_update = self
+                        .earlier_offered(&entry, version, Wait::No)
+                        .filter(|offered| limen_proto::is_newer(offered, to));
                 }
                 // In place of "keep" or "wait", and nothing went back
                 // anywhere: that answer cannot be applied, and the one
