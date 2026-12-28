@@ -650,6 +650,19 @@ impl Registry {
         self
     }
 
+    /// Limen's home, which this registry is of.
+    pub(crate) fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// Who is signed in, to ask the website as.
+    pub(crate) fn who(&self) -> Option<&dyn crate::website::SignedIn> {
+        match &self.who {
+            Some(who) => Some(who.as_ref()),
+            None => None,
+        }
+    }
+
     /// The workspace this registry goes by, by its id.
     pub fn workspace(&self) -> Option<&str> {
         self.workspace.as_deref()
@@ -1188,7 +1201,7 @@ impl Registry {
     /// The lockfile, to be changed: with the lock taken, and read after it
     /// was. Refused while the modules are still laid out as Limen 0.36.0
     /// left them — the move comes first.
-    fn lock_to_change(&self) -> Result<(crate::lockfile::Held, Lockfile)> {
+    pub(crate) fn lock_to_change(&self) -> Result<(crate::lockfile::Held, Lockfile)> {
         // Looked at before the lock is taken, too: what is refused leaves
         // nothing behind — not even the lock's file, which a Limen run by
         // another user would leave as that user's.

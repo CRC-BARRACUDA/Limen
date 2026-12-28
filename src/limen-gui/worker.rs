@@ -26,6 +26,10 @@ pub struct ModuleSnapshot {
     /// name → (branch, short commit) for git-installed modules.
     /// And which of the team's keys signed it (empty: none did).
     pub git_meta: std::collections::HashMap<String, (String, String, String)>,
+    /// The modules that are installed and not loaded, by what each goes
+    /// by: the version that would run here was revoked. They are among
+    /// `specs`, and in `failed` with why.
+    pub stopped: std::collections::HashMap<String, limen_registry::Revoked>,
     /// name → what Limen says of it (official, modified, third-party,
     /// local) and where it was installed from. Worked out here: it reads
     /// each module's files.
@@ -421,6 +425,9 @@ struct InWorkspace {
     /// out it is still that.
     workspace: Option<limen_core::workspace::CurrentWorkspace>,
     member: Option<limen_core::workspace::Member>,
+    /// The sign-in, with or without a workspace: what is installed
+    /// through another workspace is asked about there as well.
+    session: Option<std::sync::Arc<limen_core::account::Session>>,
     newer: std::sync::Arc<std::sync::Mutex<HashMap<String, String>>>,
 }
 
@@ -431,9 +438,11 @@ impl InWorkspace {
         &mut self,
         workspace: &Option<limen_core::workspace::CurrentWorkspace>,
         member: Option<limen_core::workspace::Member>,
+        session: Option<std::sync::Arc<limen_core::account::Session>>,
     ) {
         self.workspace = workspace.clone();
         self.member = member;
+        self.session = session;
         self.newer = Default::default();
     }
 
@@ -455,7 +464,10 @@ impl InWorkspace {
             (Some(member), _) => member.working(registry),
             // Nobody signed in: its versions all the same.
             (None, Some(id)) => registry.of_workspace(id),
-            (None, None) => registry,
+            (None, None) => match &self.session {
+                Some(session) => registry.signed_in(session.clone()),
+                None => registry,
+            },
         }
     }
 
@@ -586,8 +598,37 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
             git_installed.push(id);
         }
     }
+    // Installed, not loaded: a module whose version here was revoked. It
+    // is shown as what it is — the module, from its own manifest, with why
+    // it does not run — and not as one that is not installed.
+    let mut specs = engine.modules().to_vec();
+    let mut failed = engine.failed_modules().clone();
+    let mut stopped = HashMap::new();
+    if let Ok(lock) = Lockfile::load(&paths::home().join("limen.lock")) {
+        let registry = here.registry();
+        for e in &lock.modules {
+            let Some(revoked) = registry.stopped(e) else {
+                continue;
+            };
+            let id = e.id();
+            if specs.iter().any(|m| m.name == id) {
+                continue;
+            }
+            let Some(dir) = registry.dir_of(e) else {
+                continue;
+            };
+            let owner = e.organization();
+            if let Ok(spec) = limen_host::ModuleSpec::from_manifest_dir_of(&dir, owner.as_deref()) {
+                failed.insert(
+                    id.clone(),
+                    format!("installed, not loaded: {}", revoked.why()),
+                );
+                stopped.insert(id, revoked);
+                specs.push(spec);
+            }
+        }
+    }
     // Trust check (digests each sensitive module's dir) — on the worker thread.
-    let specs = engine.modules().to_vec();
     let trust = TrustStore::load(&paths::home()).unwrap_or_default();
     let trusted: Vec<String> = specs
         .iter()
@@ -603,7 +644,8 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
         git_installed,
         git_meta,
         standing,
-        failed: engine.failed_modules().clone(),
+        failed,
+        stopped,
         trusted,
         update_refs,
         loaded: engine.capabilities(),
@@ -667,6 +709,35 @@ fn spawn_update_check(
             }
             updates.extend(here.updates(&refs, true));
             let _ = evt_tx.send(Event::ModuleUpdates(updates));
+        }
+    });
+}
+
+/// In the background, ask the website which installed versions were
+/// revoked — the one that runs, in any workspace — and put them on
+/// record: from then on they are installed and not loaded. The website
+/// off, signed out, a list that is not one: nothing is read, and nothing
+/// changes.
+fn spawn_revocation_check(here: &InWorkspace, evt_tx: Sender<Event>) {
+    let registry = here.registry();
+    thread::spawn(move || {
+        let checked = registry.check_revocations(limen_registry::Wait::No);
+        match checked {
+            Ok(checked) => {
+                for revoked in &checked.new {
+                    let _ = evt_tx.send(Event::Log(format!(
+                        "[modules] {} {} is installed and not loaded: {}",
+                        revoked.module,
+                        revoked.version,
+                        revoked.why()
+                    )));
+                }
+            }
+            Err(e) => {
+                let _ = evt_tx.send(Event::Log(format!(
+                    "[modules] what was revoked was not checked: {e:#}"
+                )));
+            }
         }
     });
 }
@@ -868,7 +939,11 @@ fn run(
     // the name that was asked for.
     let mut said_yes: HashMap<String, Vec<limen_registry::Agreement>> = HashMap::new();
     let mut here = InWorkspace::default();
-    here.now(&workspace, member_now(&workspace, &mut session));
+    here.now(
+        &workspace,
+        member_now(&workspace, &mut session),
+        the_session(&mut session),
+    );
     // Before any module is loaded: what an older Limen installed is moved
     // to where this one keeps it.
     prepare_modules(&here, &evt_tx);
@@ -881,6 +956,11 @@ fn run(
     };
     let snap = snapshot(&engine, &here);
     spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
+    // And whether a version installed here was revoked while Limen was
+    // closed. Not before the modules start: none waits for the website.
+    if bundle_at_start {
+        spawn_revocation_check(&here, evt_tx.clone());
+    }
     let _ = evt_tx.send(Event::Ready(snap));
     // Bundle a portable interpreter for any already-installed scripted module
     // that's running on a system one, so the app becomes self-contained.
@@ -914,7 +994,11 @@ fn run(
             }
             Command::SignInChanged => {
                 session = None;
-                here.now(&workspace, member_now(&workspace, &mut session));
+                here.now(
+                    &workspace,
+                    member_now(&workspace, &mut session),
+                    the_session(&mut session),
+                );
                 said_yes.clear();
             }
             Command::Workspace(to) => {
@@ -922,7 +1006,11 @@ fn run(
                 // is the workspace's.
                 let was = here.loadable().dirs;
                 workspace = to;
-                here.now(&workspace, member_now(&workspace, &mut session));
+                here.now(
+                    &workspace,
+                    member_now(&workspace, &mut session),
+                    the_session(&mut session),
+                );
                 said_yes.clear();
                 engine.set_workspace(here.id());
                 let _ = evt_tx.send(Event::InWorkspace(workspace.clone()));
@@ -1208,6 +1296,9 @@ fn run(
             Command::CheckModules => {
                 let snap = snapshot(&engine, &here);
                 spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
+                // And, in the same round, whether a version installed
+                // here was revoked.
+                spawn_revocation_check(&here, evt_tx.clone());
             }
             Command::CheckUpdate => {
                 let evt_tx = evt_tx.clone();

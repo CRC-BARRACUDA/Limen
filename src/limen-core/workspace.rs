@@ -155,12 +155,13 @@ pub fn named(config: &Config, slug: &str) -> Result<CurrentWorkspace> {
 /// what the workspace's members are shown; nobody is asked anything here.
 pub fn registry(home: impl Into<std::path::PathBuf>) -> limen_registry::Registry {
     let registry = limen_registry::Registry::new(home);
-    let Some(workspace) = here() else {
-        return registry;
-    };
     let config = Config::load().unwrap_or_default();
-    match session(&config) {
-        Some(session) => Member { workspace, session }.working(registry),
-        None => registry.of_workspace(&workspace.id),
+    match (here(), session(&config)) {
+        (Some(workspace), Some(session)) => Member { workspace, session }.working(registry),
+        (Some(workspace), None) => registry.of_workspace(&workspace.id),
+        // In no workspace, and signed in: what is installed through a
+        // workspace is still asked about there — whether it was revoked.
+        (None, Some(session)) => registry.signed_in(session),
+        (None, None) => registry,
     }
 }

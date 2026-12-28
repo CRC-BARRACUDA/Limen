@@ -190,6 +190,26 @@ impl Fake {
         );
     }
 
+    /// The versions taken back that anybody could have installed, as the
+    /// website lists them now ([`revocation`]).
+    pub fn revoked(&self, entries: &[String]) {
+        self.put(
+            "/site/api/v1/revocations",
+            200,
+            format!(r#"{{"revocations":[{}]}}"#, entries.join(",")),
+        );
+    }
+
+    /// The versions taken back that the members of the workspace `id`
+    /// could have installed.
+    pub fn revoked_in(&self, id: &str, entries: &[String]) {
+        self.put(
+            &format!("/site/api/v1/workspaces/{id}/revocations"),
+            200,
+            format!(r#"{{"revocations":[{}]}}"#, entries.join(",")),
+        );
+    }
+
     /// [`Fake::publish_of`], on the member's routes of the workspace `id`:
     /// a version its members are shown, `visibility` `private` or
     /// `public`. It is also the latest there.
@@ -603,6 +623,24 @@ pub fn entry(owner: &str, name: &str, version: &str, visibility: &str) -> String
     format!(
         r#"{{"name":"{name}","owner":{owner},"repo":"","version":"{version}",
             "visibility":"{visibility}","language":"python"}}"#
+    )
+}
+
+/// A version taken back, as a list of them has it: `reason` `revoked` —
+/// by the platform, with its `note` — or `key_compromised`, by its
+/// publisher.
+pub fn revocation(owner: &str, name: &str, version: &str, reason: &str, note: &str) -> String {
+    let by = match reason {
+        "revoked" => "platform",
+        _ => "publisher",
+    };
+    let note = match note {
+        "" => String::new(),
+        note => format!(r#""note":{},"#, serde_json::json!(note)),
+    };
+    format!(
+        r#"{{"name":"{name}","owner":{owner},"version":"{version}","by":"{by}",
+            "reason":"{reason}",{note}"at":"2026-12-28T10:00:00Z"}}"#
     )
 }
 

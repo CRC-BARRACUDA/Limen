@@ -434,6 +434,55 @@ pub fn catalogue_in(member: &Member) -> Result<Vec<CatalogueEntry>, MemberError>
     Ok(listed.entries())
 }
 
+/// A version that was taken back from distribution, as the website's
+/// lists of them have it: by the platform, with its reason, or because
+/// the key that signed it was marked compromised by its publisher.
+///
+/// These lists are the only thing that says a version was revoked. Asked
+/// for anywhere else, a version taken back is "not found" — as is one the
+/// user's access to has ended, and one that never was.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Revocation {
+    pub name: String,
+    #[serde(default)]
+    pub owner: Owner,
+    pub version: String,
+    /// `platform` or `publisher`.
+    #[serde(default)]
+    pub by: String,
+    /// `revoked` or `key_compromised`.
+    #[serde(default)]
+    pub reason: String,
+    /// The platform's words, when it gave any.
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub at: String,
+}
+
+/// A list of them. An answer that is not one — `{}`, a page, an error —
+/// is not read as "nothing is revoked".
+#[derive(Deserialize)]
+struct RevocationList {
+    revocations: Vec<Revocation>,
+}
+
+/// The versions taken back that anybody could have installed: the team's,
+/// and the organizations' public ones. Asked as anybody, with the `ETag`
+/// of the last answer.
+pub fn revocations(wait: Wait) -> R<Vec<Revocation>> {
+    let list: RevocationList = get_kept(&format!("{}/revocations", base()?), wait)?;
+    Ok(list.revocations)
+}
+
+/// The versions taken back that the members of the workspace `id` could
+/// have installed, its private ones among them. Asked as `who`, and kept
+/// nowhere.
+pub fn revocations_in(id: &str, who: &dyn SignedIn) -> Result<Vec<Revocation>, MemberError> {
+    let list: RevocationList = parse(&member_as(&[id, "revocations"], who)?)?;
+    Ok(list.revocations)
+}
+
 /// A workspace the user belongs to that uses Limen, as the website lists
 /// it for them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
