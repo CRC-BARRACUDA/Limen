@@ -41,6 +41,9 @@ pub struct Host {
     /// Where several modules provide one capability, the one the user chose
     /// to run: capability → module.
     chosen: std::collections::BTreeMap<String, String>,
+    /// Who holds each capability among the organizations' modules that
+    /// provide it ([`crate::spec::Held`]).
+    held: std::collections::BTreeMap<String, crate::spec::Held>,
 }
 
 /// Two copies of one module: the one that runs, and one that does not.
@@ -81,9 +84,22 @@ impl Host {
         dirs: &[(PathBuf, Option<String>)],
         chosen: std::collections::BTreeMap<String, String>,
     ) -> Result<Self> {
+        Self::load_held(dirs, chosen, Default::default())
+    }
+
+    /// [`Host::load_chosen`], with who holds each capability among the
+    /// organizations' modules that provide it (`held`: capability → who).
+    /// With no choice made, and neither the team's module nor the user's
+    /// own providing it, the holder runs — never the first in `dirs`.
+    pub fn load_held(
+        dirs: &[(PathBuf, Option<String>)],
+        chosen: std::collections::BTreeMap<String, String>,
+        held: std::collections::BTreeMap<String, crate::spec::Held>,
+    ) -> Result<Self> {
         let (mut specs, unreadable, in_place) = discover(dirs);
         put_chosen_first(&mut specs, &chosen, |_| false);
-        let (order, mut failed) = resolve_order(&specs);
+        let aside = crate::spec::put_holders_first(&mut specs, &held, &chosen, |_| false);
+        let (order, mut failed) = crate::spec::resolve_order(&specs, aside);
         failed.extend(unreadable);
         Ok(Self {
             broker: Broker::new(),
@@ -94,7 +110,36 @@ impl Host {
             failed,
             in_place,
             chosen,
+            held,
         })
+    }
+
+    /// Who holds each capability among the organizations' modules, for the
+    /// next [`Host::refresh`]: see [`Host::load_held`].
+    pub fn set_held(&mut self, held: std::collections::BTreeMap<String, crate::spec::Held>) {
+        self.held = held;
+    }
+
+    /// Why nothing provides `capability`: a module that would is here and
+    /// is not loaded, and this is what is said of it — the holder, the
+    /// reason, and how to choose another.
+    fn no_provider(&self, capability: &str) -> anyhow::Error {
+        let why: Vec<String> = self
+            .order
+            .iter()
+            .filter(|spec| spec.capabilities.iter().any(|c| c == capability))
+            .filter_map(|spec| {
+                let reason = self.failed.get(&spec.name)?;
+                Some(format!("{} is not loaded: {reason}", spec.name))
+            })
+            .collect();
+        match why.is_empty() {
+            true => anyhow!("no provider for capability {capability}"),
+            false => anyhow!(
+                "no provider for capability {capability}: {}",
+                why.join("; ").replace("**", "")
+            ),
+        }
     }
 
     /// The user's choice among modules that provide one capability, for the
@@ -260,7 +305,8 @@ impl Host {
         // module that goes on running is not put aside for it.
         let stays = |s: &ModuleSpec| self.is_running(&s.name) && !restart.contains(&s.name);
         put_chosen_first(&mut specs, &self.chosen, stays);
-        let (order, mut failed) = resolve_order(&specs);
+        let aside = crate::spec::put_holders_first(&mut specs, &self.held, &self.chosen, stays);
+        let (order, mut failed) = crate::spec::resolve_order(&specs, aside);
         failed.extend(unreadable);
 
         // Stop what was asked to restart — and anything running that no longer
@@ -504,7 +550,7 @@ impl Host {
         let conn = self
             .broker
             .get(capability)
-            .ok_or_else(|| anyhow!("no provider for capability {capability}"))?;
+            .ok_or_else(|| self.no_provider(capability))?;
         conn.call(
             "invoke",
             json!({ "capability": capability, "method": method, "params": params }),
@@ -522,7 +568,7 @@ impl Host {
         let conn = self
             .broker
             .get(capability)
-            .ok_or_else(|| anyhow!("no provider for capability {capability}"))?;
+            .ok_or_else(|| self.no_provider(capability))?;
         conn.call("describe", Value::Null)
             .map_err(|e| anyhow!("describe {capability}: {e}"))
     }

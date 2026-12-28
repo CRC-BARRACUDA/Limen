@@ -553,6 +553,7 @@ fn run() -> Result<()> {
             for note in &report.notes {
                 println!("  {note}");
             }
+            say_who_provides(&dirs);
         }
         Command::Source => {
             use limen_registry::{Wait, WebError};
@@ -713,6 +714,7 @@ fn run() -> Result<()> {
             for note in &report.notes {
                 println!("  {note}");
             }
+            say_who_provides(&dirs);
             // What could not be updated, after what was: each with why,
             // and the command fails so that a script sees it.
             if !report.refused.is_empty() {
@@ -729,6 +731,7 @@ fn run() -> Result<()> {
             let reg = registry();
             if reg.remove(name)? {
                 println!("removed {name}");
+                say_who_provides(&dirs);
             } else {
                 println!("{name} was not installed");
             }
@@ -915,10 +918,18 @@ fn run() -> Result<()> {
             }
             for (capability, modules) in contested {
                 let (runs, aside) = (&modules[0], &modules[1..]);
-                println!(
-                    "{capability}: {runs} runs, in place of {}",
-                    aside.join(", ")
-                );
+                if runs.is_empty() {
+                    // Several organizations' modules, and none holds it.
+                    println!(
+                        "{capability}: none runs: {} provide it, and none was chosen",
+                        aside.join(", ")
+                    );
+                } else {
+                    println!(
+                        "{capability}: {runs} runs, in place of {}",
+                        aside.join(", ")
+                    );
+                }
                 for module in aside {
                     println!("  to run {module} in its place: limen-cli prefer {module}");
                 }
@@ -951,7 +962,7 @@ fn run() -> Result<()> {
                 let others: Vec<&str> = modules
                     .iter()
                     .map(String::as_str)
-                    .filter(|m| *m != name)
+                    .filter(|m| *m != name && !m.is_empty())
                     .collect();
                 println!(
                     "{capability}: {name} runs from now on, in place of {}",
@@ -1190,6 +1201,21 @@ fn resolve_search_dirs(cli: &Cli) -> Result<Vec<PathBuf>> {
 
 /// The modules in `dirs`, with a line for each copy that is not run because
 /// another of its name is: which runs in place of which.
+/// After an install, an update or a removal: where several modules
+/// provide one capability, which runs, which do not and how to choose —
+/// and what changed hands because its holder is gone. Nothing is started.
+fn say_who_provides(dirs: &[PathBuf]) {
+    let Ok(engine) = Engine::load(dirs) else {
+        return;
+    };
+    for line in engine.holder_notes() {
+        println!("{line}");
+    }
+    for line in engine.contest_lines() {
+        println!("{line}");
+    }
+}
+
 fn load(dirs: &[PathBuf]) -> Result<Engine> {
     let engine = Engine::load(dirs)?;
     for line in engine.in_place() {

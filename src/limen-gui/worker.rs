@@ -1049,6 +1049,11 @@ fn which_copies_run(engine: &Engine, evt_tx: &Sender<Event>) {
             let _ = evt_tx.send(Event::Log(format!("[modules] {note}")));
         }
     }
+    // Where several provide one capability: what changed hands, which
+    // runs and which do not.
+    for note in engine.holder_notes().iter().chain(&engine.contest_lines()) {
+        let _ = evt_tx.send(Event::Log(format!("[modules] {note}")));
+    }
 }
 
 /// Restart the engine after the installed set changed.

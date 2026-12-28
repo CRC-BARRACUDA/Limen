@@ -12,6 +12,9 @@ pub struct Engine {
     /// Which copy runs in place of which, among what Limen keeps itself:
     /// `local/x runs in place of barracuda/x`.
     own_notes: Vec<String>,
+    /// What changed hands among the organizations' modules that provide
+    /// one capability, a line each ([`crate::holders`]).
+    holder_notes: Vec<String>,
     /// The workspace whose versions are the ones loaded, by its id.
     workspace: Option<String>,
 }
@@ -41,11 +44,14 @@ impl Engine {
         let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home(), workspace)?;
         // Zero modules is fine — a fresh or portable install may have none yet.
         // The app starts empty rather than failing.
-        let host = Host::load_chosen(&module_dirs, chosen_providers())?;
+        let chosen = chosen_providers();
+        let (held, holder_notes) = held_in(&module_dirs, workspace, &chosen);
+        let host = Host::load_held(&module_dirs, chosen, held)?;
         Ok(Self {
             host,
             started: false,
             own_notes,
+            holder_notes,
             workspace: workspace.map(str::to_string),
         })
     }
@@ -85,7 +91,11 @@ impl Engine {
             self.workspace.as_deref(),
         )?;
         self.own_notes = own_notes;
-        self.host.set_chosen(chosen_providers());
+        let chosen = chosen_providers();
+        let (held, holder_notes) = held_in(&module_dirs, self.workspace.as_deref(), &chosen);
+        self.holder_notes = holder_notes;
+        self.host.set_held(held);
+        self.host.set_chosen(chosen);
         self.host
             .refresh_of(&module_dirs, restart)
             .context("starting modules")
@@ -120,10 +130,43 @@ impl Engine {
         (!same).then(|| shown(&runs.cwd, &crate::paths::home()))
     }
 
+    /// What changed hands among the organizations' modules that provide
+    /// one capability since the record was last written, a line each: a
+    /// holder was removed and another holds it now, or none does.
+    pub fn holder_notes(&self) -> &[String] {
+        &self.holder_notes
+    }
+
+    /// A line for each contested capability ([`Engine::contested`]):
+    /// which module runs, which do not, and how to choose another.
+    pub fn contest_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (capability, modules) in self.contested() {
+            let (runs, aside) = (&modules[0], &modules[1..]);
+            lines.push(match runs.is_empty() {
+                true => format!(
+                    "{capability}: none of {} runs: several provide it, and none was chosen",
+                    aside.join(", ")
+                ),
+                false => format!(
+                    "{capability}: {runs} runs, {} {} not",
+                    aside.join(", "),
+                    if aside.len() == 1 { "does" } else { "do" }
+                ),
+            });
+            for module in aside {
+                lines.push(format!("  to run {module}: limen-cli prefer {module}"));
+            }
+        }
+        lines
+    }
+
     /// The capabilities that several of the modules here provide, each with
     /// those modules: the one that runs first, then the ones it runs in
     /// place of. Only one can provide a capability; which is the user's to
-    /// choose ([`crate::Config::providers`]).
+    /// choose ([`crate::Config::providers`]). Where none of them runs —
+    /// several organizations' modules, and none holds it — the first is
+    /// empty, and all of them follow.
     pub fn contested(&self) -> Vec<(String, Vec<String>)> {
         let mut by_capability: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         // The one that was not put aside first.
@@ -141,6 +184,12 @@ impl Engine {
         by_capability
             .into_iter()
             .filter(|(_, modules)| modules.len() > 1)
+            .map(|(capability, mut modules)| {
+                if aside.contains_key(&modules[0]) {
+                    modules.insert(0, String::new());
+                }
+                (capability, modules)
+            })
             .collect()
     }
 
@@ -186,6 +235,80 @@ impl Engine {
     pub fn shutdown(&mut self) {
         self.host.shutdown();
     }
+}
+
+/// Who holds each capability among the organizations' modules in
+/// `module_dirs`, in `workspace` ([`crate::holders`]): decided from the
+/// record in Limen's home, which is brought up to date.
+fn held_in(
+    module_dirs: &[Found],
+    workspace: Option<&str>,
+    chosen: &std::collections::BTreeMap<String, String>,
+) -> (
+    std::collections::BTreeMap<String, limen_host::Held>,
+    Vec<String>,
+) {
+    use crate::holders::{Holders, NotLoaded, Provider, decide};
+    let home = crate::paths::home();
+    let mut record = Holders::load(&home);
+    let theirs: Vec<Found> = module_dirs
+        .iter()
+        .filter(|(_, owner)| owner.is_some())
+        .cloned()
+        .collect();
+    if theirs.is_empty() && record.of(workspace).is_empty() {
+        return Default::default();
+    }
+    // What each provides, by its manifest: nothing is started.
+    let provides = |dirs: &[Found]| -> Vec<Provider> {
+        Host::load_of(dirs)
+            .map(|host| {
+                host.module_specs()
+                    .iter()
+                    .map(|spec| Provider {
+                        module: spec.name.clone(),
+                        capabilities: spec.capabilities.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // A holder that is not among them: installed here and not loaded —
+    // its version was revoked — or not here any more.
+    let not_loaded = |holder: &str| -> Option<NotLoaded> {
+        let lock = limen_registry::Lockfile::load(&home.join("limen.lock")).ok()?;
+        let entry = lock.by_id(holder)?;
+        let organization = entry.organization()?;
+        let registry = match workspace {
+            Some(id) => limen_registry::Registry::new(&home).of_workspace(id),
+            None => limen_registry::Registry::new(&home),
+        };
+        let version = registry.runs(entry)?.version;
+        let dir = home
+            .join("modules")
+            .join(&organization)
+            .join(&entry.name)
+            .join(&version);
+        let capabilities = provides(&[(dir, Some(organization))])
+            .into_iter()
+            .next()?
+            .capabilities;
+        let why = match registry.stopped(entry) {
+            Some(revoked) => format!("its version {version} is turned off: {}", revoked.why()),
+            None => format!("its version {version} is installed, and is not loaded here"),
+        };
+        Some(NotLoaded { why, capabilities })
+    };
+    let mut held = record.of(workspace);
+    let before = held.clone();
+    let (answer, said) = decide(&mut held, &provides(&theirs), chosen, &not_loaded);
+    if held != before {
+        record.set(workspace, held);
+        if let Err(e) = record.save(&home) {
+            limen_proto::say!("[engine] who holds which capability was not written: {e}");
+        }
+    }
+    (answer, said)
 }
 
 /// The user's choice among modules that provide one capability, from the

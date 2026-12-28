@@ -37,7 +37,7 @@ pub use connection::ModuleConnection;
 pub use host::{Host, InPlace};
 pub use gpg::{set_file_signer, FileSigner, SignedFile, SignerIdentity};
 pub use secrets::{set_secret_store, SecretError, SecretStore};
-pub use spec::{native_library, optional_met, Launch, ModuleSpec};
+pub use spec::{native_library, optional_met, Held, Launch, ModuleSpec};
 
 // Reachable so the supervisor's own test can start one and watch it die with
 // its parent — which is the whole behaviour, and cannot be observed from

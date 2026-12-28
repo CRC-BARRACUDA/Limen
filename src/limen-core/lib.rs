@@ -15,6 +15,7 @@ pub mod config;
 pub mod engine;
 pub mod environment;
 pub mod gpg;
+pub mod holders;
 pub mod net;
 pub mod paths;
 pub mod security_key;

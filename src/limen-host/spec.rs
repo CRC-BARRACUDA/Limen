@@ -403,14 +403,110 @@ pub(crate) fn put_chosen_first(
     }
 }
 
-pub(crate) fn resolve_order(specs: &[ModuleSpec]) -> (Vec<ModuleSpec>, HashMap<String, String>) {
-    let mut failed: HashMap<String, String> = HashMap::new();
+/// Which of the organizations' modules that provide one capability holds
+/// it. Neither an install nor an update moves a capability from one
+/// organization's module to another's: only the user does. The user's own
+/// choice, their own copy and the team's module come before any of this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// This module holds it: it runs, the others do not.
+    By(String),
+    /// Its holder is installed and is not loaded — its version was
+    /// revoked, say. The capability does not pass to another by itself.
+    NotLoaded { holder: String, why: String },
+    /// Several provide it and none holds it: none runs until the user
+    /// chooses.
+    Nobody,
+}
+
+/// Among the organizations' modules that provide a capability, put its
+/// holder first (`held`: capability → who), so that it is the one
+/// [`resolve_order`] keeps — and say why the others are put aside where
+/// nobody is to run. A capability the user chose a module for, and one
+/// that the team's module or the user's own provides, are left alone:
+/// those come first whoever holds it. `fixed`: as for [`put_chosen_first`].
+pub(crate) fn put_holders_first(
+    specs: &mut Vec<ModuleSpec>,
+    held: &BTreeMap<String, Held>,
+    chosen: &BTreeMap<String, String>,
+    fixed: impl Fn(&ModuleSpec) -> bool,
+) -> HashMap<String, String> {
+    let mut aside: HashMap<String, String> = HashMap::new();
+    for (capability, held) in held {
+        let provides = |s: &ModuleSpec| s.capabilities.iter().any(|c| c == capability);
+        let is_chosen = chosen
+            .get(capability)
+            .is_some_and(|module| specs.iter().any(|s| &s.name == module && provides(s)));
+        if is_chosen || specs.iter().any(|s| s.owner.is_none() && provides(s)) {
+            continue;
+        }
+        let theirs: Vec<String> = specs
+            .iter()
+            .filter(|s| s.owner.is_some() && provides(s))
+            .map(|s| s.name.clone())
+            .collect();
+        match held {
+            Held::By(holder) => {
+                let first = specs.iter().position(|s| s.owner.is_some() && provides(s));
+                let at = specs.iter().position(|s| &s.name == holder && provides(s));
+                if let (Some(first), Some(at)) = (first, at)
+                    && at > first
+                    && !fixed(&specs[first])
+                {
+                    let spec = specs.remove(at);
+                    specs.insert(first, spec);
+                }
+            }
+            Held::NotLoaded { holder, why } => {
+                for name in &theirs {
+                    aside.entry(name.clone()).or_insert_with(|| {
+                        format!(
+                            "capability {capability} is held by **{holder}**, which is not \
+                             loaded: {why}. It does not pass to another module by itself. To \
+                             run this one in its place: limen-cli prefer {name}"
+                        )
+                    });
+                }
+            }
+            Held::Nobody if theirs.len() > 1 => {
+                for name in &theirs {
+                    let others: Vec<&str> = theirs
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|other| other != name)
+                        .collect();
+                    aside.entry(name.clone()).or_insert_with(|| {
+                        format!(
+                            "capability {capability} is also provided by {}, and none of \
+                             them was chosen: none runs. To run this one: limen-cli prefer \
+                             {name}",
+                            others.join(", ")
+                        )
+                    });
+                }
+            }
+            Held::Nobody => {}
+        }
+    }
+    aside
+}
+
+/// Resolve the startup order. `aside`: the modules put aside beforehand, each
+/// with why — they provide nothing, and are listed with the rest.
+pub(crate) fn resolve_order(
+    specs: &[ModuleSpec],
+    aside: HashMap<String, String>,
+) -> (Vec<ModuleSpec>, HashMap<String, String>) {
+    let mut failed = aside;
 
     // capability -> index of the module providing it. A duplicate provider is a
     // conflict: keep the first, fail the later one — and say how the user
     // makes it the one that runs.
     let mut provider: HashMap<&str, usize> = HashMap::new();
     for (i, spec) in specs.iter().enumerate() {
+        if failed.contains_key(&spec.name) {
+            continue;
+        }
         for cap in &spec.capabilities {
             match provider.get(cap.as_str()) {
                 Some(prev) => {
