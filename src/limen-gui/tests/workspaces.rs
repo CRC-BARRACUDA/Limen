@@ -558,6 +558,71 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
             .is_empty()
     );
 
+    // Removed from the workspace while Limen is open: at the next check
+    // its modules are marked as not updated — and nothing else happens
+    // to them. They run, the versions they were.
+    use limen_registry::NotUpdated;
+    let dev = || Some(current("id-dev", "dev", "Development"));
+    let before_it = running(&worker, dev());
+    assert!(before_it.contains(&"org1/secret-probe".to_string()));
+    let marks_of = |worker: &Worker, want: Option<NotUpdated>| {
+        wait(worker, |e| match e {
+            Event::NotUpdated(marks) if marks.get("org1/secret-probe").copied() == want => {
+                Some(marks)
+            }
+            _ => None,
+        })
+    };
+    web.members_only("/site/api/v1/workspaces/id-dev/", "nobody-has-this");
+    worker.send(Command::CheckModules);
+    let marks = marks_of(&worker, Some(NotUpdated::NoAccess));
+    assert!(!marks.contains_key("sysinfo"), "{marks:?}");
+    worker.send(Command::Refresh);
+    let snap = wait(&worker, |e| match e {
+        Event::Modules(snap) => Some(snap),
+        _ => None,
+    });
+    let mut still: Vec<String> = snap.specs.iter().map(|m| m.name.clone()).collect();
+    still.sort();
+    assert_eq!(still, before_it);
+    assert_eq!(
+        snap.not_updated.get("org1/secret-probe"),
+        Some(&NotUpdated::NoAccess)
+    );
+    // Not stopped: it is among the modules as one that runs, and is not
+    // one that is installed and not loaded.
+    assert!(snap.stopped.is_empty(), "{:?}", snap.stopped);
+    assert!(
+        !snap
+            .failed
+            .values()
+            .any(|why| why.contains("installed, not loaded")),
+        "{:?}",
+        snap.failed
+    );
+    assert_eq!(has().as_deref(), Some("0.3.0"));
+    assert!(
+        limen_registry::Revocations::load(&home)
+            .unwrap()
+            .revoked
+            .is_empty()
+    );
+    // The mark, in the user's words.
+    let (said, why) = limen_gui::app::not_updated_said(NotUpdated::NoAccess);
+    assert!(
+        !said.contains("module.") && !why.contains("module."),
+        "{said}: {why}"
+    );
+    // The website away says nothing of it: the mark stays as it was.
+    limen_registry::set_website(Some("http://127.0.0.1:9/site/api/v1".into()));
+    worker.send(Command::CheckModules);
+    marks_of(&worker, Some(NotUpdated::NoAccess));
+    limen_registry::set_website(Some(web.site_api()));
+    // A member again: at the next check the mark goes.
+    web.members_only("/site/api/v1/workspaces/id-dev/", "*");
+    worker.send(Command::CheckModules);
+    marks_of(&worker, None);
+
     // Somebody else signed in: the token in memory was the last user's,
     // and is not used for them.
     worker.send(Command::SignInChanged);
@@ -569,6 +634,20 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
     // website is not asked.
     std::fs::write(&keychain, "{}").unwrap();
     worker.send(Command::SignInChanged);
+    // The workspace's module runs on, and is marked: sign in to check
+    // for updates.
+    marks_of(&worker, Some(NotUpdated::SignedOut));
+    worker.send(Command::Refresh);
+    let snap = wait(&worker, |e| match e {
+        Event::Modules(snap) => Some(snap),
+        _ => None,
+    });
+    assert!(snap.specs.iter().any(|m| m.name == "org1/secret-probe"));
+    assert!(snap.stopped.is_empty(), "{:?}", snap.stopped);
+    assert_eq!(
+        snap.not_updated.get("org1/secret-probe"),
+        Some(&NotUpdated::SignedOut)
+    );
     let asked = bearers().len();
     let no = listed(&worker).unwrap_err();
     assert!(matches!(no, MemberError::NotSignedIn(_)), "{no:?}");

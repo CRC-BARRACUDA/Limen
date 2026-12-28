@@ -748,7 +748,11 @@ impl Registry {
     /// `None` with no workspace, or when the website did not say.
     pub fn workspace_updates(&self) -> Option<std::collections::HashMap<String, String>> {
         let member = self.member()?;
-        let listed = crate::website::catalogue_in(&member).ok()?;
+        let listed = crate::website::catalogue_in(&member);
+        // Access to the workspace ended, or it is there: heard here, at
+        // the check, and from nothing that did not answer.
+        self.heard(&listed);
+        let listed = listed.ok()?;
         let lock = Lockfile::load(&self.lock_path()).ok()?;
         let mut updates = std::collections::HashMap::new();
         for entry in &lock.modules {
@@ -758,6 +762,17 @@ impl Registry {
             let theirs = listed
                 .iter()
                 .find(|m| m.name == entry.name && m.owner.slug() == Some(slug.as_str()));
+            // This workspace's own version of it, and the workspace is no
+            // longer shown the module, or only an older version than the
+            // one installed: taken back. One that was revoked is not
+            // this: it is on the lists of those.
+            if let Some(id) = self.workspace()
+                && let Some(has) = entry.active_in.get(id)
+            {
+                let shown = theirs.is_some_and(|m| !is_newer(has, &m.version))
+                    || self.known_revoked(&entry.id(), has).is_some();
+                self.heard_shown(&entry.id(), shown);
+            }
             // One with no version here is not updated here: it is added.
             if let Some(theirs) = theirs
                 && !theirs.owner.is_team()
@@ -1730,6 +1745,20 @@ impl Registry {
             // what the current workspace is shown of it.
             if let Some(slug) = entry.organization() {
                 let full = entry.full_name();
+                // Access ended — signed out, no longer a member, taken
+                // back: it stays and runs, and is not updated. Said, and
+                // not a failure: nothing went wrong.
+                let stays = |why: crate::NotUpdated| {
+                    format!("{full}: {}. It stays as it is, and runs", why.why())
+                };
+                use crate::NotUpdated::{NoAccess, SignedOut, Withdrawn};
+                let private = self
+                    .workspace()
+                    .is_some_and(|id| entry.active_in.contains_key(id));
+                if private && !self.who().is_some_and(|who| who.signed_in()) {
+                    report.notes.push(stays(SignedOut));
+                    continue;
+                }
                 let Some(member) = self.member() else {
                     report.notes.push(format!(
                         "{full}: an organization's module, updated in a workspace of yours; none \
@@ -1738,14 +1767,24 @@ impl Registry {
                     continue;
                 };
                 use crate::website::{MemberError, WebError};
-                let found = match crate::website::version_in(&member, &slug, &entry.name, "latest")
-                {
+                let asked = crate::website::version_in(&member, &slug, &entry.name, "latest");
+                self.heard(&asked);
+                let found = match asked {
                     Ok(found) => found,
                     Err(MemberError::Web(WebError::Missing { .. })) => {
+                        self.heard_shown(&entry.id(), false);
                         report.notes.push(format!(
                             "{full}: the current workspace is not shown it; it stays as it is, \
                              and is not updated"
                         ));
+                        continue;
+                    }
+                    Err(MemberError::AccessEnded) if private => {
+                        report.notes.push(stays(NoAccess));
+                        continue;
+                    }
+                    Err(MemberError::NotSignedIn(_) | MemberError::SignedOut) if private => {
+                        report.notes.push(stays(SignedOut));
                         continue;
                     }
                     Err(no) => {
@@ -1756,7 +1795,17 @@ impl Registry {
                     }
                 };
                 let gone = self.missing(entry);
-                if !is_newer(&found.version, entry.version_in(self.workspace())) && !gone {
+                let has = entry.version_in(self.workspace());
+                // The newest it is shown is older than what is installed:
+                // that version was taken back. Not so of one that was
+                // revoked — that has its own record, and its own words.
+                let taken_back = is_newer(has, &found.version) && self.revoked(entry).is_none();
+                self.heard_shown(&entry.id(), !taken_back);
+                if taken_back && !gone {
+                    report.notes.push(stays(Withdrawn));
+                    continue;
+                }
+                if !is_newer(&found.version, has) && !gone {
                     report.notes.push(format!("{full}: nothing newer released"));
                     continue;
                 }

@@ -753,7 +753,7 @@ impl eframe::App for LimenApp {
         let mut show_panic = false;
         let mut check_panic: Option<String> = None;
         let inactive_modules = self.inactive_modules();
-        let revoked_marks = self.revoked_marks();
+        let card_marks = self.card_marks();
         let mut add_module: Option<String> = None;
         let mut update_module: Option<String> = None;
         // The star clicked this frame; applied after the borrow of `self` the
@@ -922,7 +922,7 @@ impl eframe::App for LimenApp {
                             git_installed,
                             git_meta,
                             standing,
-                            &revoked_marks,
+                            &card_marks,
                             available_updates,
                             remote,
                             *remote_loading,

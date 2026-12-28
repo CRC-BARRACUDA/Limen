@@ -319,16 +319,18 @@ fn a_member_installs_and_updates_a_private_module_and_nobody_else_can() {
         report.notes
     );
     assert_eq!(Registry::new(&home).workspace_updates(), None);
-    // Nor for one who is no longer a member: refused, and it stays.
+    // Nor for one who is no longer a member: said, and it stays.
     let report = member_of(&home, "another-token", &org1, &key)
         .update(Some("org1/vault-probe"))
         .unwrap();
-    assert!(report.installed.is_empty());
-    assert_eq!(report.refused.len(), 1);
+    assert!(report.installed.is_empty() && report.refused.is_empty());
     assert!(
-        format!("{:#}", report.refused[0].1).contains("access ended"),
-        "{:#}",
-        report.refused[0].1
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("you no longer have access to the workspace it came through")),
+        "{:?}",
+        report.notes
     );
     let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
     assert_eq!(
@@ -1041,12 +1043,13 @@ fn never_downgrade_is_a_rule_of_one_workspace() {
         ("0.3.0".into(), "0.2.34".into())
     );
 
-    // Within Development the website's newest is now lower — it lags, or
-    // lies. Neither an update nor the module asked for by name goes down.
+    // Within Development the website's newest is now lower: the version
+    // installed was taken back — or the website lies. Neither an update
+    // nor the module asked for by name goes down.
     publish(DEV, "0.2.0");
     said(
         &dev.update(None).unwrap(),
-        "org1/ws-floor: nothing newer released",
+        "org1/ws-floor: no longer available to you; not updated. It stays as it is, and runs",
     );
     said(
         &dev.add("org1/ws-floor").unwrap(),
@@ -1072,7 +1075,7 @@ fn never_downgrade_is_a_rule_of_one_workspace() {
     publish(BRANCH, "0.2.1");
     said(
         &branch.update(None).unwrap(),
-        "org1/ws-floor: nothing newer released",
+        "org1/ws-floor: no longer available to you; not updated",
     );
     said(
         &branch.add("org1/ws-floor").unwrap(),

@@ -24,6 +24,7 @@
 //! until the user accepts it. Every installed module's SHA-256 digest is
 //! locked as well, so a change made after the install is detectable.
 
+pub mod access;
 mod cache;
 mod http;
 #[doc(hidden)]
@@ -44,6 +45,7 @@ mod util;
 #[doc(hidden)]
 pub mod website;
 
+pub use access::{Access, NotUpdated, Remembered};
 pub use cache::set_cache_dir as set_registry_cache_dir;
 pub use listing::{RemoteModule, RemoteOwner, list_modules, list_modules_in, remembered_modules};
 pub use lockfile::{

@@ -284,6 +284,11 @@ pub trait SignedIn {
     /// A new one, after the website refused the last: the sign-in is
     /// refreshed whatever time the old token had left.
     fn renewed(&self) -> Result<String, MemberError>;
+    /// Whether somebody is signed in, as far as can be told with nobody
+    /// asked: there is a sign-in to try. Not that the website takes it.
+    fn signed_in(&self) -> bool {
+        true
+    }
 }
 
 /// [`member`], asked as `who`. A `401` is answered by refreshing the

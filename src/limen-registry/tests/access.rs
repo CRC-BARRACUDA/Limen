@@ -1,0 +1,493 @@
+//! Access that ended: signed out, removed from the workspace, the module
+//! or its version taken back. What is installed keeps working, is marked
+//! and is not updated — and each is told from an outage, which says
+//! nothing, and from a revocation, which stops the module.
+
+mod support;
+
+use limen_registry::website::Workspace;
+use limen_registry::*;
+use limen_sign::testing::Signer;
+use std::sync::Arc;
+use support::{
+    Bearer, Fake, Org, copy, entry, module, revocation, signed_as, site, team_keys, tmp,
+};
+
+const DEV: &str = "id-dev";
+const BRANCH: &str = "id-b1";
+
+/// Nobody is signed in: there is no token to ask with.
+struct Nobody;
+
+impl SignedIn for Nobody {
+    fn token(&self) -> Result<String, MemberError> {
+        Err(MemberError::NotSignedIn("nobody is signed in".into()))
+    }
+    fn renewed(&self) -> Result<String, MemberError> {
+        self.token()
+    }
+    fn signed_in(&self) -> bool {
+        false
+    }
+}
+
+/// A sign-in the platform no longer renews: it looks like one until it
+/// is used.
+struct Expired;
+
+impl SignedIn for Expired {
+    fn token(&self) -> Result<String, MemberError> {
+        Err(MemberError::SignedOut)
+    }
+    fn renewed(&self) -> Result<String, MemberError> {
+        Err(MemberError::SignedOut)
+    }
+}
+
+fn workspace(id: &str, slug: &str, name: &str) -> Workspace {
+    Workspace {
+        id: id.into(),
+        slug: slug.into(),
+        name: name.into(),
+        role: "member".into(),
+    }
+}
+
+/// What is loaded of Limen's own folder in `workspace`, as
+/// `owner/name/version`.
+fn loaded(home: &std::path::Path, workspace: Option<&str>) -> Vec<String> {
+    let modules = home.join("modules");
+    let mut dirs: Vec<String> = loadable(home, workspace)
+        .dirs
+        .iter()
+        .map(|dir| {
+            dir.strip_prefix(&modules)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+struct Stand {
+    web: &'static Fake,
+    home: std::path::PathBuf,
+    org1: Org,
+    key: Signer,
+}
+
+impl Stand {
+    /// A home where a member of Development has the team's `ac-plain` and
+    /// org1's private `ac-own` 0.3.0 and `ac-two` 1.0.0.
+    fn new(web: &'static Fake, tag: &str) -> Stand {
+        let home = tmp(tag);
+        set_registry_cache_dir(home.clone());
+        set_website(Some(web.site_api()));
+        website::let_organizations_through(false);
+        web.open_to_anybody();
+        web.members_only("/site/api/v1/workspaces/", "member-token");
+        web.revoked(&[]);
+        web.revoked_in(DEV, &[]);
+        let stand = Stand {
+            web,
+            home,
+            org1: Org::new("org1", "Org One"),
+            key: Signer::new("org1"),
+        };
+        web.keys_of(&stand.org1, &[(&stand.key, "active")]);
+        let plain = tmp("ac-tree-plain");
+        copy(&module("ac-plain", "1.0.0"), &plain);
+        web.release("ac-plain", "", "1.0.0", &plain);
+        web.offers("ac-plain", &[("1.0.0", None)]);
+        web.catalogue(&[("ac-plain", "", "1.0.0")]);
+        stand.publish("ac-own", "0.3.0");
+        stand.publish("ac-two", "1.0.0");
+        stand.lists(&[("ac-own", "0.3.0"), ("ac-two", "1.0.0")]);
+        let dev = stand.member();
+        dev.add("ac-plain").unwrap();
+        dev.add("org1/ac-own").unwrap();
+        dev.add("org1/ac-two").unwrap();
+        stand
+    }
+
+    /// org1 gives Development this version of its module: the newest
+    /// there from now on.
+    fn publish(&self, name: &str, version: &str) {
+        let dir = tmp(&format!("ac-tree-{name}-{version}"));
+        copy(&module(name, version), &dir);
+        let signature = signed_as(&self.key, "org1", &dir);
+        self.web.publish_in(
+            DEV,
+            &self.org1,
+            name,
+            version,
+            &dir,
+            Some(&signature),
+            "private",
+        );
+    }
+
+    /// What Development's members are listed of org1's.
+    fn lists(&self, modules: &[(&str, &str)]) {
+        let entries: Vec<String> = modules
+            .iter()
+            .map(|(name, version)| entry(&self.org1.owner(), name, version, "private"))
+            .collect();
+        self.web.listed_in(DEV, &entries);
+    }
+
+    fn as_who(&self, who: Arc<dyn SignedIn + Send + Sync>) -> Registry {
+        Registry::new(&self.home)
+            .with_keys(team_keys())
+            .in_workspace(DEV, who)
+            .agreeing(Agreement {
+                workspace_id: self.org1.id.clone(),
+                fingerprints: vec![self.key.fingerprint.to_string()],
+            })
+    }
+
+    /// The member of Development.
+    fn member(&self) -> Registry {
+        self.as_who(Arc::new(Bearer("member-token")))
+    }
+
+    fn entry(&self, id: &str) -> LockEntry {
+        let lock = Lockfile::load(&self.home.join("limen.lock")).unwrap();
+        lock.by_id(id).cloned().unwrap()
+    }
+
+    /// Why each of the three modules is not updated, as `reg` has it.
+    fn marks(&self, reg: &Registry) -> [Option<NotUpdated>; 3] {
+        ["ac-plain", "org1/ac-own", "org1/ac-two"].map(|id| reg.not_updated(&self.entry(id)))
+    }
+
+    fn record(&self) -> Option<String> {
+        std::fs::read_to_string(self.home.join("access.json")).ok()
+    }
+}
+
+const ALL: [&str; 3] = [
+    "barracuda/ac-plain/1.0.0",
+    "org1/ac-own/0.3.0",
+    "org1/ac-two/1.0.0",
+];
+
+fn note_of<'a>(report: &'a InstallReport, module: &str) -> &'a str {
+    report
+        .notes
+        .iter()
+        .find(|note| note.starts_with(&format!("{module}:")))
+        .map(String::as_str)
+        .unwrap_or_default()
+}
+
+/// Signed out, a workspace's module keeps working — the workspace's own
+/// version of it, from the record — is marked "sign in to check for
+/// updates", and an update says so and asks the website nothing about it.
+/// A website that does not answer is none of this: it marks nothing.
+#[test]
+fn signed_out_a_workspaces_module_runs_and_is_not_updated() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "ac-out");
+    let dev = stand.member();
+    assert_eq!(loaded(&stand.home, Some(DEV)), ALL);
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    let report = dev.update(None).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+
+    // An outage: the update of what could not be asked about fails, as
+    // it did; nothing is marked, and nothing is on record.
+    set_website(Some("http://127.0.0.1:9/site/api/v1".into()));
+    let report = dev.update(None).unwrap();
+    assert!(!report.refused.is_empty());
+    assert_eq!(dev.workspace_updates(), None);
+    assert_eq!(dev.check_revocations(Wait::No).unwrap().new.len(), 0);
+    set_website(Some(web.site_api()));
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    assert_eq!(stand.record(), None);
+    assert_eq!(loaded(&stand.home, Some(DEV)), ALL);
+
+    // Signed out: no sign-in at all, one with nobody in it, one the
+    // platform no longer renews.
+    stand.publish("ac-own", "0.4.0");
+    let nobody = [
+        Registry::new(&stand.home)
+            .with_keys(team_keys())
+            .of_workspace(DEV),
+        stand.as_who(Arc::new(Nobody)),
+    ];
+    for reg in &nobody {
+        let asked = web.requests("/site/api/v1/workspaces").len();
+        assert_eq!(loaded(&stand.home, Some(DEV)), ALL);
+        assert_eq!(
+            stand.marks(reg),
+            [
+                None,
+                Some(NotUpdated::SignedOut),
+                Some(NotUpdated::SignedOut)
+            ]
+        );
+        let report = reg.update(None).unwrap();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert!(report.installed.is_empty());
+        assert_eq!(
+            note_of(&report, "org1/ac-own"),
+            "org1/ac-own: sign in to check for updates. It stays as it is, and runs"
+        );
+        assert!(note_of(&report, "org1/ac-two").contains("sign in to check for updates"));
+        // The team's module is updated as ever: it needs no sign-in.
+        assert_eq!(
+            note_of(&report, "ac-plain"),
+            "ac-plain: nothing newer released"
+        );
+        // Nothing was asked as a member.
+        assert_eq!(web.requests("/site/api/v1/workspaces").len(), asked);
+        assert_eq!(stand.entry("org1/ac-own").version_in(Some(DEV)), "0.3.0");
+    }
+    // The sign-in looks like one, and is refused when it is used: the
+    // same words, and not a failure.
+    let expired = stand.as_who(Arc::new(Expired));
+    let report = expired.update(Some("org1/ac-own")).unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(note_of(&report, "org1/ac-own").contains("sign in to check for updates"));
+    // It cannot be installed anew.
+    let no = nobody[1].add("org1/ac-own@0.4.0").unwrap_err();
+    assert!(format!("{no:#}").contains("not signed in"), "{no:#}");
+    // Signing out is not on record: signed in again, nothing is marked,
+    // and the update comes.
+    assert_eq!(stand.record(), None);
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    assert_eq!(dev.update(Some("org1/ac-own")).unwrap().installed.len(), 1);
+    assert_eq!(stand.entry("org1/ac-own").version_in(Some(DEV)), "0.4.0");
+    // With no workspace it is another matter: the module does not run
+    // there at all, and that is what is said of it.
+    let nowhere = Registry::new(&stand.home).with_keys(team_keys());
+    assert_eq!(stand.marks(&nowhere), [None, None, None]);
+}
+
+/// The owner takes the installed version back, or the whole module: the
+/// workspace is no longer shown it. It keeps working, is marked "no
+/// longer available to you", and is not updated — not put back to the
+/// older version either. Given again, the mark goes.
+#[test]
+fn a_version_taken_back_runs_and_is_marked() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "ac-back");
+    let dev = stand.member();
+    stand.publish("ac-own", "0.4.0");
+    stand.lists(&[("ac-own", "0.4.0"), ("ac-two", "1.0.0")]);
+    assert_eq!(dev.update(Some("org1/ac-own")).unwrap().installed.len(), 1);
+    let now = [
+        "barracuda/ac-plain/1.0.0",
+        "org1/ac-own/0.4.0",
+        "org1/ac-two/1.0.0",
+    ];
+    assert_eq!(loaded(&stand.home, Some(DEV)), now);
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    let gone = r#"{"error":"version_not_found","error_description":"gone"}"#;
+    let own = format!("/site/api/v1/workspaces/{DEV}/modules/org1/ac-own");
+
+    // 0.4.0 is taken back: the newest the workspace is shown is 0.3.0.
+    // Heard at the check, which lists the workspace's modules…
+    web.put(&format!("{own}/versions/0.4.0"), 404, gone);
+    stand.publish("ac-own", "0.3.0");
+    stand.lists(&[("ac-own", "0.3.0"), ("ac-two", "1.0.0")]);
+    assert_eq!(dev.workspace_updates(), Some(Default::default()));
+    assert_eq!(stand.marks(&dev), [None, Some(NotUpdated::Withdrawn), None]);
+    std::fs::remove_file(stand.home.join("access.json")).unwrap();
+    // …and at an update, which asks for the newest version.
+    let report = dev.update(None).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert_eq!(
+        note_of(&report, "org1/ac-own"),
+        "org1/ac-own: no longer available to you; not updated. It stays as it is, and runs"
+    );
+    assert_eq!(
+        note_of(&report, "org1/ac-two"),
+        "org1/ac-two: nothing newer released"
+    );
+    assert_eq!(stand.marks(&dev), [None, Some(NotUpdated::Withdrawn), None]);
+    // It runs, the version it was: not stopped, and not put back.
+    assert_eq!(loaded(&stand.home, Some(DEV)), now);
+    assert!(loadable(&stand.home, Some(DEV)).stopped.is_empty());
+    assert!(dev.revoked(&stand.entry("org1/ac-own")).is_none());
+
+    // The whole module is taken back from the workspace.
+    for at in [own.clone(), format!("{own}/versions/latest")] {
+        web.put(
+            &at,
+            404,
+            gone.replace("version_not_found", "module_not_found"),
+        );
+    }
+    stand.lists(&[("ac-two", "1.0.0")]);
+    std::fs::remove_file(stand.home.join("access.json")).unwrap();
+    let report = dev.update(Some("org1/ac-own")).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert!(!note_of(&report, "org1/ac-own").is_empty());
+    assert_eq!(stand.marks(&dev), [None, Some(NotUpdated::Withdrawn), None]);
+    std::fs::remove_file(stand.home.join("access.json")).unwrap();
+    assert_eq!(dev.workspace_updates(), Some(Default::default()));
+    assert_eq!(stand.marks(&dev), [None, Some(NotUpdated::Withdrawn), None]);
+    assert_eq!(loaded(&stand.home, Some(DEV)), now);
+    // Not to be had anew.
+    assert!(dev.add("org1/ac-own@0.4.0").is_err());
+
+    // An outage after that: the mark is as it was — nothing is taken
+    // from a website that did not answer, either way.
+    set_website(Some("http://127.0.0.1:9/site/api/v1".into()));
+    assert_eq!(dev.workspace_updates(), None);
+    let _ = dev.update(Some("org1/ac-own"));
+    set_website(Some(web.site_api()));
+    assert_eq!(stand.marks(&dev), [None, Some(NotUpdated::Withdrawn), None]);
+
+    // Given again, with a newer version: the mark goes, and the update
+    // is offered and comes.
+    stand.publish("ac-own", "0.5.0");
+    stand.lists(&[("ac-own", "0.5.0"), ("ac-two", "1.0.0")]);
+    let newer = dev.workspace_updates().unwrap();
+    assert_eq!(newer.get("org1/ac-own").map(String::as_str), Some("0.5.0"));
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    assert_eq!(dev.update(Some("org1/ac-own")).unwrap().installed.len(), 1);
+    assert_eq!(stand.entry("org1/ac-own").version_in(Some(DEV)), "0.5.0");
+}
+
+/// Removed from the workspace: its modules keep working, are marked "no
+/// access" and are not updated; the workspace is remembered, by the name
+/// it had, for as long as modules are installed under it. A revocation is
+/// another thing: it stops the module, and is said in its own words.
+#[test]
+fn removed_from_the_workspace_its_modules_run_and_are_marked() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "ac-removed");
+    let dev = stand.member();
+    let mine = [
+        workspace(DEV, "dev", "Development"),
+        workspace(BRANCH, "branch-1", "Branch 1"),
+    ];
+    // The website lists the user's workspaces: the one with modules
+    // installed under it is remembered, and the other is not kept.
+    dev.heard_workspaces(&mine);
+    let remembered = dev.remembered_workspaces();
+    assert_eq!(remembered.len(), 1);
+    assert_eq!(
+        (
+            remembered[0].id.as_str(),
+            remembered[0].name.as_str(),
+            remembered[0].ended
+        ),
+        (DEV, "Development", false)
+    );
+    assert!(!stand.record().unwrap().contains("Branch 1"));
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+
+    // Removed: every answer under the workspace is "no such workspace
+    // for you". Heard at an update…
+    stand.publish("ac-own", "0.4.0");
+    web.members_only(&format!("/site/api/v1/workspaces/{DEV}/"), "somebody-else");
+    let ended = [None, Some(NotUpdated::NoAccess), Some(NotUpdated::NoAccess)];
+    let report = dev.update(None).unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(report.installed.is_empty());
+    assert_eq!(
+        note_of(&report, "org1/ac-own"),
+        "org1/ac-own: you no longer have access to the workspace it came through; not \
+         updated. It stays as it is, and runs"
+    );
+    assert_eq!(
+        note_of(&report, "ac-plain"),
+        "ac-plain: nothing newer released"
+    );
+    assert_eq!(stand.marks(&dev), ended);
+    // …at the check…
+    std::fs::remove_file(stand.home.join("access.json")).unwrap();
+    assert_eq!(dev.workspace_updates(), None);
+    assert_eq!(stand.marks(&dev), ended);
+    // …and from the list of the user's workspaces, which no longer has
+    // it — whichever workspace Limen works in then.
+    std::fs::remove_file(stand.home.join("access.json")).unwrap();
+    dev.heard_workspaces(&mine);
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    let elsewhere = Registry::new(&stand.home)
+        .with_keys(team_keys())
+        .in_workspace(BRANCH, Arc::new(Bearer("member-token")));
+    elsewhere.heard_workspaces(&mine[1..]);
+    assert_eq!(stand.marks(&dev), ended);
+    let remembered = dev.remembered_workspaces();
+    assert_eq!(
+        (
+            remembered[0].id.as_str(),
+            remembered[0].name.as_str(),
+            remembered[0].ended
+        ),
+        (DEV, "Development", true)
+    );
+    // The modules run, the versions they were.
+    assert_eq!(loaded(&stand.home, Some(DEV)), ALL);
+    assert!(loadable(&stand.home, Some(DEV)).stopped.is_empty());
+    // Nothing new is installed there.
+    let no = dev.add("org1/ac-own@0.4.0").unwrap_err();
+    assert!(format!("{no:#}").contains("access ended"), "{no:#}");
+    // The list of revoked versions of that workspace is closed too: not
+    // read, and nothing is concluded from that.
+    let checked = dev.check_revocations(Wait::No).unwrap();
+    assert!(checked.new.is_empty());
+    assert!(
+        checked
+            .not_read
+            .iter()
+            .any(|(from, _)| from == "workspace:id-dev")
+    );
+    assert_eq!(loaded(&stand.home, Some(DEV)), ALL);
+
+    // An outage changes nothing of it.
+    set_website(Some("http://127.0.0.1:9/site/api/v1".into()));
+    assert_eq!(dev.workspace_updates(), None);
+    set_website(Some(web.site_api()));
+    assert_eq!(stand.marks(&dev), ended);
+
+    // A member again: the marks go, and the update comes.
+    web.members_only(&format!("/site/api/v1/workspaces/{DEV}/"), "member-token");
+    stand.lists(&[("ac-own", "0.4.0"), ("ac-two", "1.0.0")]);
+    assert!(dev.workspace_updates().unwrap().contains_key("org1/ac-own"));
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    assert!(!dev.remembered_workspaces()[0].ended);
+
+    // A revocation is told from all of this: the version is stopped,
+    // and it is that, not "not updated", that is said of it.
+    web.revoked_in(
+        DEV,
+        &[revocation(
+            &stand.org1.owner(),
+            "ac-two",
+            "1.0.0",
+            "revoked",
+            "it leaks",
+        )],
+    );
+    assert_eq!(dev.check_revocations(Wait::No).unwrap().new.len(), 1);
+    assert_eq!(
+        loaded(&stand.home, Some(DEV)),
+        ["barracuda/ac-plain/1.0.0", "org1/ac-own/0.3.0"]
+    );
+    // Its owner took it off the workspace's list as well: still the
+    // revocation that is said.
+    stand.lists(&[("ac-own", "0.4.0")]);
+    let _ = dev.workspace_updates();
+    assert!(dev.revoked(&stand.entry("org1/ac-two")).is_some());
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+
+    // Removed, the last module of the workspace: it is not remembered
+    // any longer than modules are installed under it.
+    web.members_only(&format!("/site/api/v1/workspaces/{DEV}/"), "somebody-else");
+    assert_eq!(dev.workspace_updates(), None);
+    assert!(dev.remembered_workspaces()[0].ended);
+    assert!(dev.remove("org1/ac-own").unwrap());
+    assert!(dev.remove("org1/ac-two").unwrap());
+    assert!(dev.remembered_workspaces().is_empty());
+    dev.heard_workspaces(&mine[1..]);
+    assert!(!stand.record().unwrap().contains("Development"));
+}

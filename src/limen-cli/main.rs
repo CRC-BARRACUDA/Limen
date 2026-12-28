@@ -234,6 +234,15 @@ fn revoked_mark(reg: &Registry, entry: &limen_registry::LockEntry) -> String {
     }
 }
 
+/// What a line of `list` says of a workspace's module that runs and is
+/// not updated: the user's access to it ended, and how.
+fn not_updated_mark(reg: &Registry, entry: &limen_registry::LockEntry) -> String {
+    match reg.not_updated(entry) {
+        Some(why) => format!("  [{}]", why.why()),
+        None => String::new(),
+    }
+}
+
 /// A place a version runs in, as a line says it.
 fn place_said(place: &limen_registry::Place) -> String {
     let current = limen_core::workspace::here();
@@ -642,6 +651,7 @@ fn run() -> Result<()> {
                             ),
                             None => e.origin(),
                         } + &revoked_mark(&reg, e)
+                            + &not_updated_mark(&reg, e)
                     );
                 }
                 for (dir, name, version) in &by_hand {

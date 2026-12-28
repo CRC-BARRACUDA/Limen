@@ -27,6 +27,18 @@ pub enum RevocationNeeds {
     TurnOn,
 }
 
+/// The mark of a module that runs and is not updated, and why, in the
+/// user's language: which of the three ways their access to it ended.
+pub fn not_updated_said(why: limen_registry::NotUpdated) -> (String, String) {
+    use limen_registry::NotUpdated;
+    let key = match why {
+        NotUpdated::SignedOut => "module.not_updated_signed_out",
+        NotUpdated::NoAccess => "module.not_updated_no_access",
+        NotUpdated::Withdrawn => "module.not_updated_withdrawn",
+    };
+    (i18n::t("module.not_updated"), i18n::t(key))
+}
+
 /// Which of the two, if either.
 pub fn revocation_needs(shown: &RevokedShown) -> Option<RevocationNeeds> {
     // One that is only kept beside the version that runs — it runs
@@ -224,14 +236,24 @@ impl LimenApp {
         self.revoked = shown;
     }
 
-    /// The modules that run here a version that was revoked, kept or not,
-    /// by what each goes by: with why, for the card.
-    pub(crate) fn revoked_marks(&self) -> HashMap<String, String> {
-        self.revoked
+    /// What a module's card says of it beside its name, by what each
+    /// goes by: the mark, and why. A version that was revoked, kept or
+    /// not; else one that runs and is not updated, because the user's
+    /// access to it ended.
+    pub(crate) fn card_marks(&self) -> HashMap<String, (String, String)> {
+        let mut marks: HashMap<String, (String, String)> = self
+            .not_updated
             .iter()
-            .filter(|shown| shown.here)
-            .map(|shown| (shown.revoked.module.clone(), shown.revoked.why()))
-            .collect()
+            .map(|(module, why)| (module.clone(), not_updated_said(*why)))
+            .collect();
+        let revoked = self.revoked.iter().filter(|shown| shown.here);
+        marks.extend(revoked.map(|shown| {
+            (
+                shown.revoked.module.clone(),
+                (i18n::t("module.revoked"), shown.revoked.why()),
+            )
+        }));
+        marks
     }
 
     fn answer_revoked(&mut self, shown: &RevokedShown, answer: Answer) {

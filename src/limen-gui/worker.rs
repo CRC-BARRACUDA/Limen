@@ -30,6 +30,10 @@ pub struct ModuleSnapshot {
     /// by: the version that would run here was revoked. They are among
     /// `specs`, and in `failed` with why.
     pub stopped: std::collections::HashMap<String, limen_registry::Revoked>,
+    /// The modules that run and are not updated, by what each goes by:
+    /// the user's access to them ended — signed out, removed from the
+    /// workspace, taken back. Nothing is wrong with them.
+    pub not_updated: HashMap<String, limen_registry::NotUpdated>,
     /// name → what Limen says of it (official, modified, third-party,
     /// local) and where it was installed from. Worked out here: it reads
     /// each module's files.
@@ -284,6 +288,10 @@ pub enum Event {
     InWorkspace(Option<limen_core::workspace::CurrentWorkspace>),
     /// Installed git modules that have a newer release: name → latest version.
     ModuleUpdates(HashMap<String, String>),
+    /// The modules that run and are not updated, as they are now
+    /// ([`ModuleSnapshot::not_updated`]): the website or the sign-in said
+    /// something new of the user's access. No module was touched.
+    NotUpdated(HashMap<String, limen_registry::NotUpdated>),
     /// The move of an older Limen's modules has something to say: a module
     /// that could not be moved, one left in place, that it was not tried
     /// because another user than its owner runs Limen — or why it could not start.
@@ -496,8 +504,12 @@ impl InWorkspace {
         if ask && let Some(found) = self.registry().workspace_updates() {
             *newer = found;
         }
+        // What the website said last of a module the user's access to
+        // has ended since is not an update to offer.
+        let ended = not_updated_now(self);
         newer
             .iter()
+            .filter(|(id, _)| !ended.contains_key(*id))
             .filter(|(id, to)| {
                 refs.iter()
                     .any(|(name, _, has)| name == *id && limen_proto::is_newer(to, has))
@@ -505,6 +517,18 @@ impl InWorkspace {
             .map(|(id, to)| (id.clone(), to.clone()))
             .collect()
     }
+}
+
+/// The installed modules that run in the workspace and are not updated,
+/// by what each goes by, with why: read from the record and the sign-in,
+/// with nobody asked.
+fn not_updated_now(here: &InWorkspace) -> HashMap<String, limen_registry::NotUpdated> {
+    let registry = here.registry();
+    let lock = Lockfile::load(&paths::home().join("limen.lock")).unwrap_or_default();
+    lock.modules
+        .iter()
+        .filter_map(|entry| Some((entry.id(), registry.not_updated(entry)?)))
+        .collect()
 }
 
 /// What to say of an install that did not go through. Refused as not signed
@@ -589,6 +613,7 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
     let mut git_installed = Vec::new();
     let mut git_meta = std::collections::HashMap::new();
     let mut standing = HashMap::new();
+    let mut not_updated = HashMap::new();
     let mut update_refs = Vec::new();
     if let Ok(mut lock) = Lockfile::load(&paths::home().join("limen.lock")) {
         let registry = here.registry();
@@ -599,6 +624,9 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
         lock.modules.retain(|e| runs.contains(&e.full_name()));
         for e in &lock.modules {
             standing.insert(e.id(), (registry.standing(e), e.origin()));
+            if let Some(why) = registry.not_updated(e) {
+                not_updated.insert(e.id(), why);
+            }
         }
         // What Limen installed and can update or remove: everything but a
         // local copy.
@@ -663,6 +691,7 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
         standing,
         failed,
         stopped,
+        not_updated,
         trusted,
         update_refs,
         loaded: engine.capabilities(),
@@ -727,6 +756,9 @@ fn spawn_update_check(
             updates.extend(here.updates(&refs, true));
             let _ = evt_tx.send(Event::ModuleUpdates(updates));
         }
+        // The same round heard whether the workspace is still the
+        // user's, and still shown each module.
+        let _ = evt_tx.send(Event::NotUpdated(not_updated_now(&here)));
     });
 }
 
@@ -1100,6 +1132,9 @@ fn run(
                     the_session(&mut session),
                 );
                 said_yes.clear();
+                // Signed out, a workspace's modules run on and are not
+                // updated; signed in, they are again.
+                let _ = evt_tx.send(Event::NotUpdated(not_updated_now(&here)));
             }
             Command::Workspace(to) => {
                 // What is loaded, before and after: each module's version
@@ -1155,13 +1190,18 @@ fn run(
                 // catalogue is the whole list in one answer.
                 let evt = evt_tx.clone();
                 let member = here.member.clone();
+                let here = here.clone();
                 thread::spawn(move || {
                     // In a workspace: what its members are shown — its
                     // private modules among them. Asked as a member, or the
                     // list is the one anybody is shown, and that is said.
                     if let Some(member) = member {
                         use limen_registry::{MemberError, WebError};
-                        match limen_registry::list_modules_in(&member.asking()) {
+                        let listed = limen_registry::list_modules_in(&member.asking());
+                        // Access to the workspace ended, or it is there.
+                        here.registry().heard(&listed);
+                        let _ = evt.send(Event::NotUpdated(not_updated_now(&here)));
+                        match listed {
                             Ok(modules) => {
                                 for mut m in modules {
                                     m.through = Some(member.workspace.name.clone());

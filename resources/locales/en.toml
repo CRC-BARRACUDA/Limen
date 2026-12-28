@@ -186,6 +186,10 @@ panic_help = "This module stopped part-way through a call. Limen kept running, b
 revoked = "Revoked"
 revoked_show = "Why it is off"
 revoked_help = "This version was revoked, and Limen does not load it. It is still installed: nothing was removed."
+not_updated = "Not updated"
+not_updated_signed_out = "Sign in to check for updates. The module works as it is."
+not_updated_no_access = "You no longer have access to the workspace this module came through. It works as it is, and is not updated."
+not_updated_withdrawn = "No longer available to you; not updated. The module works as it is."
 
 [dev]
 tab_dev_mode = "Dev mode"

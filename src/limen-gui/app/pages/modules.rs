@@ -24,7 +24,7 @@ pub(crate) fn modules_page(
     git_installed: &HashSet<String>,
     git_meta: &HashMap<String, (String, String, String)>,
     standing: &HashMap<String, (limen_registry::Standing, String)>,
-    revoked: &HashMap<String, String>,
+    marks: &HashMap<String, (String, String)>,
     available_updates: &HashMap<String, String>,
     remote: &[RemoteModule],
     remote_loading: bool,
@@ -203,7 +203,7 @@ pub(crate) fn modules_page(
                     git_installed.contains(&m.name),
                     git_meta.get(&m.name),
                     standing.get(&m.name),
-                    revoked.get(&m.name),
+                    marks.get(&m.name),
                     // Asked again against the version installed now. The list
                     // is filled by background checks that may land out of
                     // order: one begun before an update can answer after it,
@@ -291,9 +291,11 @@ pub(crate) fn module_card(
     // What Limen says of it, and where it was installed from. None: it is
     // not in the lockfile — put in the modules directory by hand.
     standing: Option<&(limen_registry::Standing, String)>,
-    // The version that runs here was revoked: why. It runs if the user
-    // said to keep it, and then this is the only sign of it on the card.
-    revoked: Option<&String>,
+    // What is said of it beside its name, and why: the version that runs
+    // here was revoked — it runs if the user said to keep it, and then
+    // this is the only sign of it on the card — or it is not updated,
+    // because the user's access to it ended.
+    mark: Option<&(String, String)>,
     latest: Option<&str>,
     installing: &Option<String>,
     installing_runtime: &Option<String>,
@@ -378,11 +380,11 @@ pub(crate) fn module_card(
                             for cap in &m.capabilities {
                                 badge(ui, cap);
                             }
-                            match (inactive, revoked) {
+                            match (inactive, mark) {
                                 (Some(reason), _) => warn_badge(ui, &i18n::t(reason.badge_key())),
-                                // Kept by the user, and still what it is.
-                                (None, Some(why)) => {
-                                    ui.scope(|ui| warn_badge(ui, &i18n::t("module.revoked")))
+                                // It runs, and is still what it is.
+                                (None, Some((said, why))) => {
+                                    ui.scope(|ui| warn_badge(ui, said))
                                         .response
                                         .on_hover_text(why);
                                 }
@@ -470,6 +472,11 @@ pub(crate) fn module_card(
                                         lines.push(format!("{} - {from}", i18n::t("about.third_party")));
                                     }
                                 }
+                            }
+                            // Why it is marked, in words: not only
+                            // under the pointer.
+                            if let (None, Some((_, why))) = (inactive, mark) {
+                                lines.push(why.clone());
                             }
                             if !lines.is_empty() {
                                 ui.add_space(4.0);

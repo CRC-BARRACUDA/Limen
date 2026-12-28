@@ -117,6 +117,8 @@ pub struct LimenApp {
     /// The modules that are installed and not loaded, by what each goes
     /// by: the version that would run here was revoked.
     pub(crate) stopped: HashMap<String, limen_registry::Revoked>,
+    /// The modules that run and are not updated: access to them ended.
+    pub(crate) not_updated: HashMap<String, limen_registry::NotUpdated>,
     /// The revoked versions that are installed, as the worker last told
     /// them; the question that is up, kept while it closes; the offer to
     /// finish a roll back here, with its words; and what the user put
@@ -456,6 +458,7 @@ impl LimenApp {
             available_updates: HashMap::new(),
             failed: HashMap::new(),
             stopped: HashMap::new(),
+            not_updated: HashMap::new(),
             revoked: Vec::new(),
             revocation: None,
             revocation_open: false,
@@ -1337,6 +1340,7 @@ impl LimenApp {
                     self.standing = snap.standing;
                     self.failed = snap.failed;
                     self.stopped = snap.stopped;
+                    self.not_updated = snap.not_updated;
                     self.contested = snap.contested;
                     // Trust was digested on the worker thread — just take the result.
                     self.trusted = snap.trusted.into_iter().collect();
@@ -1444,6 +1448,9 @@ impl LimenApp {
                 Event::Revoked(shown) => self.revoked_now(shown),
                 Event::ModuleUpdates(map) => {
                     self.available_updates = map;
+                }
+                Event::NotUpdated(marks) => {
+                    self.not_updated = marks;
                 }
                 Event::RuntimeInstalling(rt) => {
                     self.installing_runtime = rt;

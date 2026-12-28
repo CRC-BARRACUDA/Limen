@@ -287,13 +287,14 @@ fn a_private_module_is_installed_and_updated_in_the_workspace() {
     );
     assert_eq!(version().as_deref(), Some("0.3.0"));
 
-    // Signed out, in the workspace: said, and it stays as it is.
+    // Signed out, in the workspace: said, and it stays as it is. Nothing
+    // went wrong: the module runs, and is not updated until they sign in.
     let (out, _) = stand.limen(&["workspace", "use", "dev"]);
     assert!(out.status.success());
     let signed_in = std::fs::read(&stand.keychain).unwrap();
     std::fs::write(&stand.keychain, "{}").unwrap();
     let (out, said) = stand.limen(&["update"]);
-    assert!(!out.status.success(), "{said}");
+    assert!(out.status.success(), "{said}");
     assert!(
         said.contains("org1/vault-probe") && said.to_lowercase().contains("sign in"),
         "{said}"
@@ -612,4 +613,194 @@ fn a_revoked_version_is_marked_in_the_list_and_answered_with_update() {
         said.contains("kept: it runs") && !said.contains("Say what to do"),
         "{said}"
     );
+}
+
+/// Access that ended — signed out, removed from the workspace, the module
+/// taken back: the module runs, `list` says which of the three it is, and
+/// `update` says so and does not fail. An outage is none of them: it
+/// marks nothing.
+#[test]
+fn a_module_whose_access_ended_runs_and_is_marked() {
+    use limen_registry::Lockfile;
+    use limen_sign::testing::Signer;
+    use support::{Org, copy, entry, module, signed_as, tmp};
+    let web = support::server();
+    let stand = Stand::new(web, "access");
+    // A corner of the website of this test's own: who is a member of
+    // what changes here, and the other tests' workspaces are not touched.
+    const THEIRS: &str = r#"{"workspaces":[
+        {"id":"id-acc","name":"Access Team","slug":"acc","role":"member"},
+        {"id":"id-b1","name":"Branch 1","slug":"branch-1","role":"member"}]}"#;
+    let corner = "/access/api/v1";
+    let sixth = Org::new("sixth", "Org Six");
+    let key = Signer::new("sixth");
+    let mirror = || {
+        web.mirror("/site/api/v1", corner);
+        web.put(&format!("{corner}/workspaces"), 200, THEIRS);
+    };
+    let publish = |version: &str| {
+        let dir = tmp(&format!("cli-acc-tree-{version}"));
+        copy(&module("acc-probe", version), &dir);
+        let signature = signed_as(&key, "sixth", &dir);
+        web.publish_in(
+            "id-acc",
+            &sixth,
+            "acc-probe",
+            version,
+            &dir,
+            Some(&signature),
+            "private",
+        );
+        web.listed_in(
+            "id-acc",
+            &[entry(&sixth.owner(), "acc-probe", version, "private")],
+        );
+        mirror();
+    };
+    web.keys_of(&sixth, &[(&key, "active")]);
+    web.revoked(&[]);
+    web.revoked_in("id-acc", &[]);
+    web.members_only(&format!("{corner}/workspaces/"), "*");
+    publish("0.3.0");
+    let ok = |args: &[&str]| -> String {
+        let (out, said) = stand.limen(args);
+        assert!(out.status.success(), "{args:?}: {said}");
+        said
+    };
+    let line = |said: &str| -> String {
+        said.lines()
+            .find(|l| l.starts_with("sixth/acc-probe "))
+            .unwrap_or_default()
+            .to_string()
+    };
+    // It is loaded: a line of its own among the modules, the version it
+    // was, and nothing is said of it under "not loaded".
+    let runs = || {
+        let said = ok(&["modules"]);
+        assert!(!said.contains("installed and not loaded"), "{said}");
+        let lock = Lockfile::load(&stand.home.join("limen.lock")).unwrap_or_default();
+        let version = lock
+            .by_id("sixth/acc-probe")
+            .map(|e| e.version_in(Some("id-acc")).to_string());
+        said.lines().any(|l| l.starts_with("sixth/acc-probe "))
+            && version.as_deref() == Some("0.3.0")
+    };
+    ok(&["workspace", "use", "acc"]);
+    ok(&["add", "sixth/acc-probe", "--trust-key", key.fingerprint]);
+    assert!(runs());
+    let said = ok(&["update"]);
+    assert!(
+        said.contains("sixth/acc-probe: nothing newer released"),
+        "{said}"
+    );
+    let unmarked = |listed: &str| !listed.contains('[');
+    assert!(unmarked(&line(&ok(&["list"]))), "{}", ok(&["list"]));
+
+    // The website does not answer: nothing is marked, and it runs.
+    let away = Stand {
+        home: stand.home.clone(),
+        keychain: stand.keychain.clone(),
+        api: stand.api.clone(),
+        site: "http://127.0.0.1:9/access/api/v1".into(),
+    };
+    let (out, said) = away.limen(&["update"]);
+    assert!(!out.status.success(), "{said}");
+    let (out, said) = away.limen(&["list"]);
+    assert!(out.status.success() && unmarked(&line(&said)), "{said}");
+    let (out, said) = away.limen(&["modules"]);
+    assert!(
+        out.status.success() && said.contains("sixth/acc-probe "),
+        "{said}"
+    );
+    assert!(unmarked(&line(&ok(&["list"]))), "{}", ok(&["list"]));
+    assert!(runs());
+    let marks = std::fs::read_to_string(stand.home.join("access.json")).unwrap_or_default();
+    assert!(
+        !marks.contains("ended") && !marks.contains("not_shown"),
+        "{marks}"
+    );
+
+    // Its owner takes the module back from the workspace.
+    let at = format!("{corner}/workspaces/id-acc/modules/sixth/acc-probe");
+    for path in [at.clone(), format!("{at}/versions/latest")] {
+        web.put(
+            &path,
+            404,
+            r#"{"error":"module_not_found","error_description":"gone"}"#,
+        );
+    }
+    let said = ok(&["update"]);
+    assert!(
+        said.contains("sixth/acc-probe: the current workspace is not shown it"),
+        "{said}"
+    );
+    let listed = line(&ok(&["list"]));
+    assert!(
+        listed.contains("0.3.0") && listed.contains("[no longer available to you; not updated]"),
+        "{listed}"
+    );
+    assert!(runs());
+    // Given again: the mark goes.
+    mirror();
+    ok(&["update"]);
+    assert!(unmarked(&line(&ok(&["list"]))), "{}", ok(&["list"]));
+
+    // Removed from the workspace: under it everything answers "no such
+    // workspace for you", and a newer version there is not theirs.
+    publish("0.4.0");
+    web.members_only(&format!("{corner}/workspaces/id-acc/"), "nobody-has-this");
+    let said = ok(&["update"]);
+    assert!(
+        said.contains(
+            "sixth/acc-probe: you no longer have access to the workspace it came through; \
+             not updated. It stays as it is, and runs"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("updated 0 module(s)"), "{said}");
+    let listed = line(&ok(&["list"]));
+    assert!(
+        listed.contains("0.3.0")
+            && listed.contains(
+                "[you no longer have access to the workspace it came through; not updated]"
+            ),
+        "{listed}"
+    );
+    assert!(!listed.contains("revoked"), "{listed}");
+    assert!(runs());
+    // Not to be had anew.
+    let (out, said) = stand.limen(&["add", "sixth/acc-probe@0.4.0"]);
+    assert!(
+        !out.status.success() && said.contains("access ended"),
+        "{said}"
+    );
+    assert!(runs());
+
+    // Signed out — the keychain holds nothing — while a member again:
+    // said as that, and nothing is asked about the module.
+    web.members_only(&format!("{corner}/workspaces/id-acc/"), "*");
+    let keychain = std::fs::read_to_string(&stand.keychain).unwrap();
+    std::fs::write(&stand.keychain, "{}").unwrap();
+    let asked = asked(web, &format!("{corner}/workspaces/id-acc/modules"));
+    let said = ok(&["update"]);
+    assert!(
+        said.contains("sixth/acc-probe: sign in to check for updates. It stays as it is, and runs"),
+        "{said}"
+    );
+    assert_eq!(
+        asked,
+        self::asked(web, &format!("{corner}/workspaces/id-acc/modules"))
+    );
+    let listed = line(&ok(&["list"]));
+    assert!(
+        listed.contains("[sign in to check for updates]"),
+        "{listed}"
+    );
+    assert!(runs());
+    // Signed in again, and a member: updated, and nothing is marked.
+    std::fs::write(&stand.keychain, keychain).unwrap();
+    let said = ok(&["update"]);
+    assert!(said.contains("updated 1 module(s)"), "{said}");
+    let listed = line(&ok(&["list"]));
+    assert!(listed.contains("0.4.0") && unmarked(&listed), "{listed}");
 }

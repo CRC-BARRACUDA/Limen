@@ -841,4 +841,10 @@ impl limen_registry::SignedIn for Session {
     fn renewed(&self) -> Result<String, limen_registry::MemberError> {
         Ok(self.access(true)?)
     }
+
+    /// The tokens are in memory, or the keychain holds the sign-in.
+    fn signed_in(&self) -> bool {
+        let held = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        held.is_some() || matches!(kept(&self.platform), Ok(Some(_)))
+    }
 }

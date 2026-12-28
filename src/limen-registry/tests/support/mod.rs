@@ -109,9 +109,11 @@ impl Fake {
         let guard = {
             let members = self.members.lock().unwrap();
             let lower = path.to_lowercase();
+            // The closest rule: one workspace's over all workspaces'.
             members
                 .iter()
-                .find(|(prefix, _)| lower.starts_with(prefix))
+                .filter(|(prefix, _)| lower.starts_with(prefix))
+                .max_by_key(|(prefix, _)| prefix.len())
                 .cloned()
         };
         let refused = match (&guard, &bearer) {
@@ -250,6 +252,22 @@ impl Fake {
     /// `path` answers with these, one after the other; the last from then on.
     pub fn say(&self, path: &str, turns: Vec<Reply>) {
         self.routes.lock().unwrap().insert(path.to_lowercase(), turns);
+    }
+
+    /// Everything under `from` answers under `to` as well, as it is now:
+    /// a corner of the website for one test, which the others do not
+    /// change the rules of.
+    pub fn mirror(&self, from: &str, to: &str) {
+        let (from, to) = (from.to_lowercase(), to.to_lowercase());
+        let mut routes = self.routes.lock().unwrap();
+        let copied: Vec<(String, Vec<Reply>)> = routes
+            .iter()
+            .filter_map(|(path, turns)| {
+                let rest = path.strip_prefix(&from)?;
+                Some((format!("{to}{rest}"), turns.clone()))
+            })
+            .collect();
+        routes.extend(copied);
     }
 
     /// What `path` answers now: its body, as text.
