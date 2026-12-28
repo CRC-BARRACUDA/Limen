@@ -715,6 +715,14 @@ pub struct Held {
 /// Read the lockfile again after this returns: what was read before may be
 /// what the other one has just replaced.
 pub fn hold(home: &Path) -> Result<Held> {
+    hold_for(
+        home,
+        std::time::Duration::from_millis(WAIT_MS.load(Ordering::SeqCst)),
+    )
+}
+
+/// [`hold`], waiting for another Limen this long and no longer.
+pub(crate) fn hold_for(home: &Path, wait: std::time::Duration) -> Result<Held> {
     let path = busy_path(home);
     std::fs::create_dir_all(home).with_context(|| format!("creating {}", home.display()))?;
     let file = std::fs::OpenOptions::new()
@@ -734,8 +742,7 @@ pub fn hold(home: &Path) -> Result<Held> {
                 path.file_name().unwrap_or_default().to_string_lossy()
             )
         })?;
-    let until = std::time::Instant::now()
-        + std::time::Duration::from_millis(WAIT_MS.load(Ordering::SeqCst));
+    let until = std::time::Instant::now() + wait;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Held { _file: Some(file) }),

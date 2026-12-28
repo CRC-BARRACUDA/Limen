@@ -521,11 +521,17 @@ impl Steps {
 }
 
 /// What a Limen does before it loads any module: the move ([`migrate`]),
-/// and then the clearing of what an update could not delete
-/// ([`crate::Registry::tidy`]). Not for a process that only runs a command
+/// then the clearing of what an update could not delete
+/// ([`crate::Registry::tidy`]) and of what a Limen that was killed left
+/// ([`crate::clear_leftovers`]). Not for a process that only runs a command
 /// for another (`supervise`): that one touches nothing.
 pub fn prepare(home: &Path) -> Result<Migration> {
     let outcome = migrate(home)?;
+    if matches!(outcome, Migration::NotNeeded | Migration::Done(_)) {
+        for note in crate::clear_leftovers(home) {
+            limen_proto::say!("[registry] {note}");
+        }
+    }
     if matches!(outcome, Migration::NotNeeded | Migration::Done(_))
         && let Err(e) = crate::Registry::new(home).tidy()
     {

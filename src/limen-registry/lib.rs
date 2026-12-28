@@ -29,6 +29,7 @@ mod cache;
 mod http;
 #[doc(hidden)]
 pub use http::set_patience;
+mod leftovers;
 mod listing;
 mod lockfile;
 mod migrate;
@@ -47,6 +48,7 @@ pub mod website;
 
 pub use access::{Access, NotUpdated, Remembered};
 pub use cache::set_cache_dir as set_registry_cache_dir;
+pub use leftovers::clear_leftovers;
 pub use listing::{RemoteModule, RemoteOwner, list_modules, list_modules_in, remembered_modules};
 pub use lockfile::{
     FORMAT as LOCKFILE_FORMAT, GITHUB_DIR, Installed, LOCAL_DIR, LockEntry, LockOwner, Lockfile,

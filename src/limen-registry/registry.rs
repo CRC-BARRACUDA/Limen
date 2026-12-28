@@ -1541,9 +1541,17 @@ impl Registry {
         let shared = self.home.join(".tmp");
         let aside = shared.join(format!("{}-tools", self.temp));
         if let Some(tools) = &tools {
-            std::fs::create_dir_all(&shared)?;
             let _ = std::fs::remove_dir_all(&aside);
-            std::fs::rename(tools, &aside)
+            std::fs::create_dir_all(&aside)?;
+            // Where it goes back to, said first: a Limen that is killed
+            // from here on leaves it to be put back by the next one
+            // ([`crate::clear_leftovers`]).
+            let inside = tools.strip_prefix(self.modules_dir()).unwrap_or(tools);
+            std::fs::write(
+                aside.join(crate::leftovers::WHERE),
+                inside.to_string_lossy().as_bytes(),
+            )?;
+            std::fs::rename(tools, aside.join("tools"))
                 .with_context(|| format!("setting {} aside", tools.display()))?;
         }
         let pin = Pin::Website {
@@ -1562,7 +1570,10 @@ impl Registry {
             *must_be = None;
         }
         if let Some(tools) = &tools {
-            let back = std::fs::rename(&aside, tools);
+            let back = std::fs::rename(aside.join("tools"), tools);
+            if back.is_ok() {
+                let _ = std::fs::remove_dir_all(&aside);
+            }
             let _ = std::fs::remove_dir(&shared);
             back.with_context(|| format!("putting {} back", tools.display()))?;
         }
