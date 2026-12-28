@@ -74,7 +74,9 @@ if (-not $cargo) {
 }
 
 Write-Host ">> building release (Limen + limen-cli)"
-& $cargo build --release -p limen-gui -p limen-cli
+# With the versions on record and no others: a build that would change
+# Cargo.lock stops here.
+& $cargo build --release --locked -p limen-gui -p limen-cli
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
 
 $dist  = Join-Path $root 'dist'

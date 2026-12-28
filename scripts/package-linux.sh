@@ -29,7 +29,9 @@ ver=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
 stem="Limen-${ver}-linux-${arch}"
 
 echo ">> building release (Limen + limen-cli)"
-cargo build --release -p limen-gui -p limen-cli
+# With the versions on record and no others: a build that would change
+# Cargo.lock stops here.
+cargo build --release --locked -p limen-gui -p limen-cli
 
 dist="$root/dist"
 rm -rf "$dist" "$dist/.stage"
