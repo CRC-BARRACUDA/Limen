@@ -156,8 +156,8 @@ fn an_installed_dependency_that_is_too_old_is_brought_to_one_that_will_do() {
         ["barracuda/d2-base 0.2.0", "barracuda/d2-panel 1.0.0"]
     );
     assert!(
-        !reg.modules_dir().join("barracuda/d2-base/0.1.0").exists(),
-        "the version it took the place of is gone"
+        reg.modules_dir().join("barracuda/d2-base/0.1.0").exists(),
+        "the version it took the place of is kept, to go back to"
     );
 }
 

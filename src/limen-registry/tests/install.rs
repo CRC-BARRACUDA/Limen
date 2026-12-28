@@ -364,7 +364,7 @@ fn an_update_asks_the_website_and_never_goes_down() {
     web.catalogue(&[("mover", slug, "0.1.0")]);
     assert!(reg.update(Some("mover")).unwrap().installed.is_empty());
 
-    // The old version's directory went once the new one was in place.
+    // The version it took the place of is kept, to go back to.
     let versions = |reg: &Registry| {
         let mut found: Vec<_> = std::fs::read_dir(reg.modules_dir().join("barracuda/mover"))
             .unwrap()
@@ -373,7 +373,7 @@ fn an_update_asks_the_website_and_never_goes_down() {
         found.sort();
         found
     };
-    assert_eq!(versions(&reg), ["0.2.0"]);
+    assert_eq!(versions(&reg), ["0.1.0", "0.2.0"]);
 
     // The website down: said, and nothing else is asked in its place.
     web.say(&format!("{P}/modules"), vec![Reply::new(500, "")]);
@@ -385,9 +385,79 @@ fn an_update_asks_the_website_and_never_goes_down() {
     );
     assert!(err.contains("the website is unavailable"), "{err}");
     assert_eq!(reg.list().unwrap()[0].version(), "0.2.0");
-    assert_eq!(versions(&reg), ["0.2.0"]);
+    assert_eq!(versions(&reg), ["0.1.0", "0.2.0"]);
 
     assert_eq!(asked_elsewhere(web), Vec::<String>::new());
+}
+
+/// An update keeps the version it took the place of, and that one only:
+/// what is older, and runs nowhere, goes — from the record and the disk.
+/// The same version installed again lets go of nothing.
+#[test]
+fn the_previous_version_is_kept_and_older_ones_go() {
+    let (_held, web) = site();
+    let reg = registry();
+    let versions = |reg: &Registry| {
+        let mut found: Vec<_> = std::fs::read_dir(reg.modules_dir().join("barracuda/keeper"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        found.sort();
+        found
+    };
+    let on_record = |reg: &Registry| -> Vec<String> {
+        let entry = reg.list().unwrap().remove(0);
+        entry.installed.iter().map(|i| i.version.clone()).collect()
+    };
+    let release = |version: &str| {
+        web.catalogue(&[("keeper", "", version)]);
+        web.release("keeper", "", version, &module("keeper", version));
+    };
+    release("1.0.0");
+    reg.add("keeper").unwrap();
+    assert_eq!(
+        (versions(&reg), on_record(&reg)),
+        (vec!["1.0.0".into()], vec!["1.0.0".to_string()])
+    );
+
+    release("1.1.0");
+    reg.update(None).unwrap();
+    assert_eq!(versions(&reg), ["1.0.0", "1.1.0"]);
+    assert_eq!(on_record(&reg), ["1.0.0", "1.1.0"]);
+    // What the user left in the old version's directory is not touched,
+    // and not carried over.
+    let old = reg.modules_dir().join("barracuda/keeper/1.0.0");
+    let digest_before = reg.list().unwrap()[0].installed[0].digest.clone();
+    assert_eq!(digest_dir(&old).unwrap(), digest_before);
+
+    // The same version again: nothing goes.
+    reg.add("keeper@1.1.0").unwrap();
+    assert_eq!(on_record(&reg), ["1.0.0", "1.1.0"]);
+    assert_eq!(versions(&reg), ["1.0.0", "1.1.0"]);
+
+    // The next: 1.1.0 is the previous one now, and 1.0.0 goes.
+    release("1.2.0");
+    reg.update(None).unwrap();
+    assert_eq!(reg.list().unwrap()[0].version(), "1.2.0");
+    assert_eq!(on_record(&reg), ["1.1.0", "1.2.0"]);
+    assert_eq!(versions(&reg), ["1.1.0", "1.2.0"]);
+
+    // A lockfile that names a version the disk does not have is no ground
+    // to delete by: nothing is cleared at the next start.
+    std::fs::remove_dir_all(reg.modules_dir().join("barracuda/keeper/1.2.0")).unwrap();
+    std::fs::create_dir_all(reg.modules_dir().join("barracuda/keeper/0.9.0")).unwrap();
+    std::fs::write(
+        reg.modules_dir().join("barracuda/keeper/0.9.0/limen.toml"),
+        "",
+    )
+    .unwrap();
+    reg.tidy().unwrap();
+    assert_eq!(versions(&reg), ["0.9.0", "1.1.0"]);
+
+    // Removed: every version of it goes.
+    assert!(reg.remove("keeper").unwrap());
+    assert!(!reg.modules_dir().join("barracuda/keeper").exists());
+    assert!(reg.list().unwrap().is_empty());
 }
 
 /// `owner/repo` and a URL are no longer a way to install: refused, with the
@@ -971,30 +1041,33 @@ fn a_module_with_no_repository_installs_updates_and_goes() {
     let report = reg.update(Some("norepo")).unwrap();
     assert_eq!(report.installed[0].version(), "1.1.0");
     // The new version is in a directory of its own, and is the one that
-    // runs; the old one's directory is gone, with everything in it —
-    // nothing is carried over.
+    // runs; the old one's directory is kept as it was, to go back to —
+    // and nothing of it is carried over.
     let second = reg.modules_dir().join("barracuda/norepo/1.1.0");
-    assert!(second.join("limen.toml").is_file() && !first.exists());
+    assert!(second.join("limen.toml").is_file() && first.join("limen.toml").is_file());
     assert!(!second.join("tools").exists() && !second.join("topology.db").exists());
     let entry = reg.list().unwrap().remove(0);
     assert_eq!(
         (
             entry.active.as_deref(),
             entry.installed.len(),
-            entry.installed[0].version.as_str()
+            entry.current().map(|i| i.version.as_str())
         ),
-        (Some("1.1.0"), 1, "1.1.0")
+        (Some("1.1.0"), 2, Some("1.1.0"))
     );
     assert_eq!(reg.dir_of(&entry), Some(second.clone()));
     assert!(!reg.modules_dir().parent().unwrap().join(".tmp").exists());
 
     // An old version that could not be deleted then — a running module had
     // its library open — goes at the next start. Nothing else in there does.
-    std::fs::create_dir_all(&first).unwrap();
-    std::fs::write(first.join("limen.toml"), "left behind").unwrap();
+    // (One on no record: the version kept to go back to stays.)
+    let left = reg.modules_dir().join("barracuda/norepo/0.9.0");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("limen.toml"), "left behind").unwrap();
     std::fs::create_dir_all(reg.modules_dir().join("barracuda/norepo/notes")).unwrap();
     reg.tidy().unwrap();
-    assert!(!first.exists() && second.join("limen.toml").is_file());
+    assert!(!left.exists() && second.join("limen.toml").is_file());
+    assert!(first.join("limen.toml").is_file());
     assert!(
         reg.modules_dir().join("barracuda/norepo/notes").is_dir(),
         "not a version's directory: not Limen's to delete"
@@ -2048,7 +2121,8 @@ fn a_module_added_by_name_does_not_go_below_what_is_installed() {
     let report = reg.add("back@1.0.0").unwrap();
     assert_eq!(report.installed[0].version(), "1.0.0");
     assert_eq!(reg.list().unwrap()[0].version(), "1.0.0");
-    assert!(!reg.modules_dir().join("barracuda/back/2.0.0").exists());
+    // The one it took the place of is kept, to go back to.
+    assert!(reg.modules_dir().join("barracuda/back/2.0.0").exists());
 }
 
 /// What the fake website answers at `path` now.

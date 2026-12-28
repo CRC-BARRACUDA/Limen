@@ -132,6 +132,51 @@ impl LockEntry {
             .map(String::as_str)
     }
 
+    /// Every version that runs somewhere: with no workspace, or in one.
+    pub fn in_use(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = self
+            .active
+            .iter()
+            .chain(self.active_in.values())
+            .map(String::as_str)
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// This entry — one version, just put in place — as it takes the
+    /// place of `held`, the entry of the same module as it was.
+    ///
+    /// What `held` has of other versions is kept on record where it is
+    /// needed: a version that runs somewhere, and the one this install
+    /// took the place of here (`workspace`: where "here" is), for going
+    /// back to. Any older one that runs nowhere is let go of — the caller
+    /// deletes what is no longer on record. Installing the same version
+    /// again lets go of nothing.
+    pub fn after(mut self, held: &LockEntry, workspace: Option<&str>) -> LockEntry {
+        let new = self.version().to_string();
+        let replaced = held
+            .active_version(workspace)
+            .filter(|was| *was != new)
+            .map(str::to_string);
+        self.active_in = held.active_in.clone();
+        let needed: Vec<String> = self.in_use().into_iter().map(str::to_string).collect();
+        let mut installed: Vec<Installed> = held
+            .installed
+            .iter()
+            .filter(|i| i.version != new)
+            .filter(|i| match &replaced {
+                Some(replaced) => needed.contains(&i.version) || &i.version == replaced,
+                None => true,
+            })
+            .cloned()
+            .collect();
+        installed.append(&mut self.installed);
+        self.installed = installed;
+        self
+    }
+
     /// What is on the disk of the version that runs with no workspace.
     pub fn current(&self) -> Option<&Installed> {
         let active = self.active.as_deref()?;

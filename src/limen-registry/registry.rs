@@ -1226,8 +1226,10 @@ impl Registry {
             return Vec::new();
         }
         let home = module_home(&self.modules_dir(), entry);
-        let runs = entry.active.as_deref().filter(|v| plain_name(v));
-        if !runs.is_some_and(|v| home.join(v).join("limen.toml").is_file()) {
+        // Every version that runs somewhere, and at least one.
+        let runs = entry.in_use();
+        let whole = |v: &&str| plain_name(v) && home.join(v).join("limen.toml").is_file();
+        if runs.is_empty() || !runs.iter().all(whole) {
             return Vec::new();
         }
         let Ok(found) = std::fs::read_dir(&home) else {
@@ -2033,7 +2035,8 @@ impl Registry {
                 active: Some(r.version.clone()),
                 owner: r.owner.clone(),
                 active_in: BTreeMap::new(),
-                // The one version: the one it replaces is deleted below.
+                // The one version: what stays on record beside it is said
+                // below.
                 installed: vec![Installed {
                     version: r.version.clone(),
                     digest,
@@ -2042,6 +2045,14 @@ impl Registry {
                     commit: r.commit.clone(),
                     branch: String::new(),
                 }],
+            };
+            // The version it took the place of is kept, for going back to;
+            // older ones that run nowhere go — deleted below, last. The
+            // user's own is one directory; an older Limen's install was
+            // kept otherwise, and nothing of it is carried over.
+            let entry = match lock.exact(&owner, name) {
+                Some(held) if !local && held.source == WEBSITE => entry.after(held, None),
+                _ => entry,
             };
             lock.upsert(entry.clone());
             report.installed.push(entry);
@@ -2065,10 +2076,12 @@ impl Registry {
                 ));
             }
         }
-        // Last, with the new version in place and on record: the version it
-        // took the place of. Nothing is carried over from it. One that is
-        // held open — a library a running module has loaded — stays until
-        // the next start ([`Registry::tidy`]).
+        // Last, with the new version in place and on record: the versions
+        // that are on record no longer — older than the one it took the
+        // place of, and running nowhere. Nothing is carried over from one
+        // version to another. One that is held open — a library a running
+        // module has loaded — stays until the next start
+        // ([`Registry::tidy`]).
         for entry in &report.installed {
             for old in self.other_versions(entry) {
                 let _ = std::fs::remove_dir_all(old);
