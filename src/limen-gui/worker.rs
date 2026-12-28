@@ -519,6 +519,32 @@ impl InWorkspace {
     }
 }
 
+/// In the background, ask the website for the workspaces of the one
+/// signed in, and tell the window. The website having answered, which of
+/// the workspaces that modules are installed under are still theirs is
+/// put on record ([`limen_core::workspace::mine`]); from anything else
+/// nothing is concluded.
+fn list_workspaces(
+    who: Option<std::sync::Arc<limen_core::account::Session>>,
+    here: &InWorkspace,
+    evt: Sender<Event>,
+) {
+    let here = here.clone();
+    thread::spawn(move || {
+        let listed = match who {
+            Some(who) => limen_core::workspace::mine(who.as_ref()),
+            None => Err(limen_registry::MemberError::NotSignedIn(
+                "signing in is not set up for this platform".into(),
+            )),
+        };
+        let heard = listed.is_ok();
+        let _ = evt.send(Event::Workspaces(listed));
+        if heard {
+            let _ = evt.send(Event::NotUpdated(not_updated_now(&here)));
+        }
+    });
+}
+
 /// The installed modules that run in the workspace and are not updated,
 /// by what each goes by, with why: read from the record and the sign-in,
 /// with nobody asked.
@@ -1173,17 +1199,7 @@ fn run(
                 }
             }
             Command::ListWorkspaces => {
-                let evt = evt_tx.clone();
-                let who = the_session(&mut session);
-                thread::spawn(move || {
-                    let listed = match who {
-                        Some(who) => limen_registry::website::workspaces(who.as_ref()),
-                        None => Err(limen_registry::MemberError::NotSignedIn(
-                            "signing in is not set up for this platform".into(),
-                        )),
-                    };
-                    let _ = evt.send(Event::Workspaces(listed));
-                });
+                list_workspaces(the_session(&mut session), &here, evt_tx.clone());
             }
             Command::ListRemote => {
                 // Off-thread so the worker stays responsive: the website's
@@ -1446,6 +1462,11 @@ fn run(
                 // And, in the same round, whether a version installed
                 // here was revoked.
                 spawn_revocation_check(&here, evt_tx.clone(), cmd_tx.clone());
+                // And whose the workspaces are now: one the user was
+                // removed from is heard of here, whichever is current.
+                if here.session.is_some() {
+                    list_workspaces(here.session.clone(), &here, evt_tx.clone());
+                }
             }
             Command::Revoked => {
                 // A module that runs a revoked version is stopped now:

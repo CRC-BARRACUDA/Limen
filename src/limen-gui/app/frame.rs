@@ -409,6 +409,7 @@ impl eframe::App for LimenApp {
                                         let pick = workspace_switcher(
                                             ui,
                                             &self.workspaces,
+                                            &self.unlisted,
                                             self.workspace.as_ref(),
                                         );
                                         workspace_pick = workspace_pick.take().or(pick);
@@ -704,8 +705,12 @@ impl eframe::App for LimenApp {
                 if self.has_workspaces() {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
-                        let pick =
-                            workspace_switcher(ui, &self.workspaces, self.workspace.as_ref());
+                        let pick = workspace_switcher(
+                            ui,
+                            &self.workspaces,
+                            &self.unlisted,
+                            self.workspace.as_ref(),
+                        );
                         workspace_pick = workspace_pick.take().or(pick);
                     });
                 }

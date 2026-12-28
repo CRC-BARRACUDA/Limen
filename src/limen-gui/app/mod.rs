@@ -82,6 +82,9 @@ pub struct LimenApp {
     pub(crate) workspace: Option<limen_core::workspace::CurrentWorkspace>,
     /// The signed-in user's workspaces, as the website last listed them.
     pub(crate) workspaces: Vec<limen_registry::website::Workspace>,
+    /// The workspaces that modules are installed under and that are not
+    /// on that list: they stay in the switcher, marked.
+    pub(crate) unlisted: Vec<Unlisted>,
     /// Whose they were asked for, by account id: `None` while nobody is
     /// signed in.
     pub(crate) workspaces_for: Option<String>,
@@ -441,6 +444,7 @@ impl LimenApp {
             organization_open: false,
             workspace: limen_core::workspace::current(),
             workspaces: Vec::new(),
+            unlisted: Vec::new(),
             workspaces_for: None,
             pending_switch: None,
             switch_asked: Default::default(),
@@ -1341,6 +1345,9 @@ impl LimenApp {
                     self.failed = snap.failed;
                     self.stopped = snap.stopped;
                     self.not_updated = snap.not_updated;
+                    // Installed or removed: under which workspaces
+                    // modules are may have changed.
+                    self.keep_unlisted();
                     self.contested = snap.contested;
                     // Trust was digested on the worker thread — just take the result.
                     self.trusted = snap.trusted.into_iter().collect();
@@ -1352,6 +1359,7 @@ impl LimenApp {
                 }
                 Event::Workspaces(Ok(list)) => {
                     self.workspaces = list;
+                    self.keep_unlisted();
                 }
                 Event::Workspaces(Err(no)) => {
                     // The switcher keeps what it has: the current one, and
@@ -1451,6 +1459,7 @@ impl LimenApp {
                 }
                 Event::NotUpdated(marks) => {
                     self.not_updated = marks;
+                    self.keep_unlisted();
                 }
                 Event::RuntimeInstalling(rt) => {
                     self.installing_runtime = rt;

@@ -6,6 +6,12 @@
 //! too. A workspace that is the current one and is no longer on the
 //! website's list is still what the switcher says — it is not quietly
 //! swapped for another — with no option marked.
+//!
+//! A workspace that modules are installed under stays in the switcher
+//! when the website no longer lists it for the user, marked "no access",
+//! and when nobody is signed in, marked "signed out": the versions
+//! recorded for it run there, nothing is updated, and nothing new is
+//! installed. It goes when the last of its modules does.
 
 use super::*;
 use limen_core::workspace::CurrentWorkspace;
@@ -17,6 +23,49 @@ use limen_registry::website::Workspace;
 pub struct Switcher {
     pub options: Vec<String>,
     pub value: String,
+}
+
+/// Why a workspace of the switcher is not on the website's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreachable {
+    /// Nobody is signed in: the website is not asked whose it is.
+    SignedOut,
+    /// The website no longer lists it for the user.
+    NoAccess,
+}
+
+/// A workspace that modules are installed under and that the website's
+/// list does not have. `why`: `None` while the website has not said —
+/// not asked yet, or away — which is not "no access".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlisted {
+    pub workspace: CurrentWorkspace,
+    pub why: Option<Unreachable>,
+}
+
+/// The workspaces that modules are installed under (`remembered`) and
+/// that are not among the listed ones, each with why.
+pub fn unlisted(
+    remembered: &[limen_registry::Remembered],
+    list: &[Workspace],
+    signed_in: bool,
+) -> Vec<Unlisted> {
+    remembered
+        .iter()
+        .filter(|known| !list.iter().any(|w| w.id == known.id))
+        .map(|known| Unlisted {
+            workspace: CurrentWorkspace {
+                id: known.id.clone(),
+                slug: known.slug.clone(),
+                name: known.name.clone(),
+            },
+            why: match (signed_in, known.ended) {
+                (false, _) => Some(Unreachable::SignedOut),
+                (true, true) => Some(Unreachable::NoAccess),
+                (true, false) => None,
+            },
+        })
+        .collect()
 }
 
 /// How a workspace is called in the switcher: its name, with its short
@@ -38,20 +87,45 @@ fn label(of: (&str, &str), all: &[(&str, &str)], none: &str) -> String {
 
 /// The switcher for these workspaces, with `current` chosen.
 pub fn switcher(list: &[Workspace], current: Option<&CurrentWorkspace>) -> Switcher {
+    switcher_with(list, &[], current)
+}
+
+/// [`switcher`], with the workspaces that modules are installed under
+/// and that are not on the list after the listed ones, each marked with
+/// why it is not.
+pub fn switcher_with(
+    list: &[Workspace],
+    kept: &[Unlisted],
+    current: Option<&CurrentWorkspace>,
+) -> Switcher {
     let none = i18n::t("workspace.none");
-    let all: Vec<(&str, &str)> = list
+    let listed = list.iter().map(|w| (w.name.as_str(), w.slug.as_str()));
+    let unlisted = kept
         .iter()
-        .map(|w| (w.name.as_str(), w.slug.as_str()))
-        .collect();
+        .map(|k| (k.workspace.name.as_str(), k.workspace.slug.as_str()));
+    let all: Vec<(&str, &str)> = listed.chain(unlisted).collect();
     let mut options = vec![none.clone()];
-    options.extend(all.iter().map(|of| label(*of, &all, &none)));
-    let value = match current {
-        None => none,
-        Some(now) => match list.iter().position(|w| w.id == now.id) {
-            Some(at) => options[at + 1].clone(),
-            // Not on the list (any more): said as it was chosen.
-            None => label((&now.name, &now.slug), &[(&now.name, &now.slug)], &none),
-        },
+    options.extend(all.iter().enumerate().map(|(at, of)| {
+        let called = label(*of, &all, &none);
+        let why = at.checked_sub(list.len()).and_then(|i| kept[i].why);
+        match why {
+            Some(Unreachable::NoAccess) => i18n::t("workspace.kept_no_access"),
+            Some(Unreachable::SignedOut) => i18n::t("workspace.kept_signed_out"),
+            None => return called,
+        }
+        .replace("{name}", &called)
+    }));
+    let ids = list
+        .iter()
+        .map(|w| &w.id)
+        .chain(kept.iter().map(|k| &k.workspace.id));
+    let at = current.and_then(|now| ids.clone().position(|id| *id == now.id));
+    let value = match (current, at) {
+        (None, _) => none,
+        (Some(_), Some(at)) => options[at + 1].clone(),
+        // Not on the list (any more), and nothing is installed under it:
+        // said as it was chosen.
+        (Some(now), None) => label((&now.name, &now.slug), &[(&now.name, &now.slug)], &none),
     };
     Switcher { options, value }
 }
@@ -60,12 +134,24 @@ pub fn switcher(list: &[Workspace], current: Option<&CurrentWorkspace>) -> Switc
 /// workspace", `Some(Some(_))` for one of them, `None` for a value that
 /// is none of its options.
 pub fn picked(list: &[Workspace], value: &str) -> Option<Option<CurrentWorkspace>> {
-    let shown = switcher(list, None);
+    picked_among(list, &[], value)
+}
+
+/// [`picked`], in a [`switcher_with`] of `list` and `kept`.
+pub fn picked_among(
+    list: &[Workspace],
+    kept: &[Unlisted],
+    value: &str,
+) -> Option<Option<CurrentWorkspace>> {
+    let shown = switcher_with(list, kept, None);
     let at = shown.options.iter().position(|option| option == value)?;
-    Some(at.checked_sub(1).map(|i| CurrentWorkspace {
-        id: list[i].id.clone(),
-        slug: list[i].slug.clone(),
-        name: list[i].name.clone(),
+    Some(at.checked_sub(1).map(|i| match list.get(i) {
+        Some(listed) => CurrentWorkspace {
+            id: listed.id.clone(),
+            slug: listed.slug.clone(),
+            name: listed.name.clone(),
+        },
+        None => kept[i - list.len()].workspace.clone(),
     }))
 }
 
@@ -74,16 +160,17 @@ pub fn picked(list: &[Workspace], value: &str) -> Option<Option<CurrentWorkspace
 pub(crate) fn workspace_switcher(
     ui: &mut egui::Ui,
     list: &[Workspace],
+    kept: &[Unlisted],
     current: Option<&CurrentWorkspace>,
 ) -> Option<Option<CurrentWorkspace>> {
-    let shown = switcher(list, current);
+    let shown = switcher_with(list, kept, current);
     let mut value = shown.value.clone();
     ui::dropdown_slim(ui, "limen_workspace", &mut value, &shown.options)
         .on_hover_text(i18n::t("workspace.hint"));
     if value == shown.value {
         return None;
     }
-    let to = picked(list, &value)?;
+    let to = picked_among(list, kept, &value)?;
     (to.as_ref().map(|w| &w.id) != current.map(|w| &w.id)).then_some(to)
 }
 
@@ -194,6 +281,7 @@ impl LimenApp {
         }
         self.workspaces_for = who.clone();
         self.workspaces.clear();
+        self.keep_unlisted();
         // What the worker holds of the sign-in is the last user's.
         self.worker.send(Command::SignInChanged);
         if who.is_some() {
@@ -201,9 +289,20 @@ impl LimenApp {
         }
     }
 
-    /// Whether the switcher is shown: somebody is signed in.
+    /// Whether the switcher is shown: somebody is signed in, or Limen
+    /// works in a workspace still, or modules are installed under one —
+    /// signed out, that workspace stays, and so does the way out of it.
     pub(crate) fn has_workspaces(&self) -> bool {
-        self.workspaces_for.is_some()
+        self.workspaces_for.is_some() || self.workspace.is_some() || !self.unlisted.is_empty()
+    }
+
+    /// Read again which workspaces modules are installed under and the
+    /// website's list does not have: after the list came, a module was
+    /// installed or removed, or the website said something of access.
+    pub(crate) fn keep_unlisted(&mut self) {
+        let remembered =
+            limen_registry::Registry::new(limen_core::paths::home()).remembered_workspaces();
+        self.unlisted = unlisted(&remembered, &self.workspaces, self.workspaces_for.is_some());
     }
 
     /// The user picked a workspace, or none: kept in the settings, for

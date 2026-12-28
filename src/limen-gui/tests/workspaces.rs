@@ -95,7 +95,73 @@ fn the_switcher_lists_the_workspaces_with_no_workspace_first() {
         "which of the two is not guessed"
     );
 
+    // A workspace that modules are installed under stays when the
+    // website no longer lists it, after the listed ones and marked: no
+    // access, or — with nobody signed in — signed out. While the website
+    // has not said, it is not marked: that is not "no access".
+    use limen_gui::app::{Unreachable, picked_among, switcher_with, unlisted};
+    let remembered = |id: &str, slug: &str, name: &str, ended: bool| limen_registry::Remembered {
+        id: id.into(),
+        slug: slug.into(),
+        name: name.into(),
+        ended,
+    };
+    let known = [
+        remembered("id-dev", "dev", "Development", false),
+        remembered("id-old", "old", "Old Team", true),
+        remembered("id-b3", "branch-3", "Branch", false),
+    ];
+    let kept = unlisted(&known, &list, true);
+    assert_eq!(
+        kept.iter()
+            .map(|k| (k.workspace.id.as_str(), k.why))
+            .collect::<Vec<_>>(),
+        [("id-old", Some(Unreachable::NoAccess)), ("id-b3", None)],
+        "one that is listed is not kept twice"
+    );
+    let shown = switcher_with(&list, &kept, Some(&current("id-old", "old", "Old Team")));
+    assert_eq!(
+        shown.options[5..],
+        ["Old Team (no access)", "Branch (branch-3)"]
+    );
+    assert_eq!(shown.options.len(), 7);
+    assert_eq!(shown.value, "Old Team (no access)");
+    // It is a workspace to work in: picked, it is that one.
+    assert_eq!(
+        picked_among(&list, &kept, "Old Team (no access)"),
+        Some(Some(current("id-old", "old", "Old Team")))
+    );
+    assert_eq!(picked_among(&list, &kept, "No workspace"), Some(None));
+    assert_eq!(
+        picked_among(&list, &kept, "Development"),
+        Some(Some(current("id-dev", "dev", "Development")))
+    );
+    assert_eq!(picked_among(&list, &kept, "Old Team"), None);
+    // Nobody signed in: there is no list, and each of them stays, marked
+    // as that — the one Limen works in among them.
+    let kept = unlisted(&known, &[], false);
+    assert!(kept.iter().all(|k| k.why == Some(Unreachable::SignedOut)));
+    let shown = switcher_with(&[], &kept, Some(&current("id-dev", "dev", "Development")));
+    assert_eq!(
+        shown.options,
+        [
+            "No workspace",
+            "Development (signed out)",
+            "Old Team (signed out)",
+            "Branch (signed out)"
+        ]
+    );
+    assert_eq!(shown.value, "Development (signed out)");
+    // Nothing installed under any: nothing is kept.
+    assert!(unlisted(&[], &list, true).is_empty());
+
     i18n::set_locale(i18n::Lang::Uk);
+    let uk_kept = switcher_with(&[], &kept, None);
+    assert!(
+        !uk_kept.options[1].contains("workspace.") && uk_kept.options[1] != shown.options[1],
+        "{:?}",
+        uk_kept.options
+    );
     let uk = switcher(&list, None);
     assert_ne!(uk.options[0], "workspace.none");
     assert_ne!(uk.options[0], "No workspace");
@@ -618,17 +684,76 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
     worker.send(Command::CheckModules);
     marks_of(&worker, Some(NotUpdated::NoAccess));
     limen_registry::set_website(Some(web.site_api()));
-    // A member again: at the next check the mark goes.
+    // The website's list of the user's workspaces no longer has it —
+    // asked for in the same round: it stays, as one with no access, for
+    // the switcher; the one with nothing installed under it does not.
+    use limen_gui::app::{Unreachable, switcher_with, unlisted};
+    let the_list = web.document("/site/api/v1/workspaces");
+    web.put(
+        "/site/api/v1/workspaces",
+        200,
+        r#"{"workspaces":[{"id":"id-b1","name":"Branch 1","slug":"branch-1","role":"member"}]}"#,
+    );
+    worker.send(Command::CheckModules);
+    let mine = wait(&worker, |e| match e {
+        Event::Workspaces(Ok(mine)) if mine.len() == 1 => Some(mine),
+        _ => None,
+    });
+    let known = limen_registry::Registry::new(&home).remembered_workspaces();
+    let kept = unlisted(&known, &mine, true);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].workspace, current("id-dev", "dev", "Development"));
+    assert_eq!(kept[0].why, Some(Unreachable::NoAccess));
+    {
+        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+        i18n::set_locale(i18n::Lang::En);
+        let shown = switcher_with(&mine, &kept, dev().as_ref());
+        assert_eq!(
+            shown.options,
+            ["No workspace", "Branch 1", "Development (no access)"]
+        );
+        assert_eq!(shown.value, "Development (no access)");
+    }
+    // Left for "no workspace" and come back to: its versions run again,
+    // from the disk.
+    let had = fetched();
+    assert!(!running(&worker, None).contains(&"org1/secret-probe".to_string()));
+    assert_eq!(running(&worker, dev()), before_it);
+    assert_eq!(fetched(), had);
+    // The website away: the list is not read, and it is not "no access"
+    // that follows from that — what was known stays.
+    limen_registry::set_website(Some("http://127.0.0.1:9/site/api/v1".into()));
+    worker.send(Command::CheckModules);
+    wait(&worker, |e| match e {
+        Event::Workspaces(Err(MemberError::Web(_))) => Some(()),
+        _ => None,
+    });
+    limen_registry::set_website(Some(web.site_api()));
+    assert!(limen_registry::Registry::new(&home).remembered_workspaces()[0].ended);
+    // A member again: at the next check the marks go.
+    web.put("/site/api/v1/workspaces", 200, the_list);
     web.members_only("/site/api/v1/workspaces/id-dev/", "*");
     worker.send(Command::CheckModules);
     marks_of(&worker, None);
+    let mine = listed(&worker).expect("listed");
+    let known = limen_registry::Registry::new(&home).remembered_workspaces();
+    assert!(!known[0].ended && unlisted(&known, &mine, true).is_empty());
 
     // Somebody else signed in: the token in memory was the last user's,
     // and is not used for them.
+    let last = bearers().last().cloned();
+    assert_eq!(
+        last,
+        bearers().get(before).cloned(),
+        "one sign-in all along"
+    );
     worker.send(Command::SignInChanged);
     listed(&worker).expect("listed for the next user");
-    let used = bearers()[before..].to_vec();
-    assert_ne!(used[2], used[0], "a token of the new sign-in");
+    assert_ne!(
+        bearers().last().cloned(),
+        last,
+        "a token of the new sign-in"
+    );
 
     // Signed out — the keychain holds nothing: said as that, and the
     // website is not asked.

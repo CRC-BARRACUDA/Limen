@@ -66,17 +66,73 @@ pub fn set_current(to: Option<&CurrentWorkspace>) -> Result<()> {
         config.workspace = to.cloned();
         config.save()?;
     }
+    // What it is called is remembered with the modules' record: for the
+    // day modules are installed under it and it is no longer listed.
+    if let Some(chosen) = to {
+        limen_registry::access::remember(
+            &crate::paths::home(),
+            &chosen.id,
+            &chosen.slug,
+            &chosen.name,
+        );
+    }
     Ok(())
+}
+
+/// The workspaces `who` belongs to, as the website lists them now — and,
+/// the website having answered, which of the workspaces that modules are
+/// installed under are still among them is put on record: one that is
+/// not is marked "no access", and its modules run on.
+pub fn mine(who: &dyn SignedIn) -> Result<Vec<website::Workspace>, MemberError> {
+    let mine = website::workspaces(who)?;
+    let current = here().map(|w| w.id);
+    limen_registry::access::listed(&crate::paths::home(), &mine, current.as_deref());
+    Ok(mine)
+}
+
+/// The workspaces that modules are installed under and that the website
+/// does not list for the user now: they stay to be worked in, with what
+/// is installed. `listed`: what the website lists — nothing, when it was
+/// not asked or did not answer.
+pub fn unreachable(listed: &[website::Workspace]) -> Vec<limen_registry::Remembered> {
+    limen_registry::Registry::new(crate::paths::home())
+        .remembered_workspaces()
+        .into_iter()
+        .filter(|known| !listed.iter().any(|w| w.id == known.id))
+        .collect()
+}
+
+/// One of [`unreachable`] by its short name, as a workspace to work in.
+fn remembered(slug: &str, listed: &[website::Workspace]) -> Option<CurrentWorkspace> {
+    let known = unreachable(listed).into_iter().find(|w| w.slug == slug)?;
+    Some(CurrentWorkspace {
+        id: known.id,
+        slug: known.slug,
+        name: known.name,
+    })
 }
 
 /// The user's workspace with this short name, as the website has it now.
 /// One they do not belong to is an error that names those they do: it is
 /// never taken on trust from what was typed.
+///
+/// One that modules are installed under stays a workspace to work in
+/// when it is no longer the user's, and when the website cannot be asked
+/// — signed out, or away: what is installed there runs, and nothing new
+/// is to be had.
 pub fn by_slug(who: &dyn SignedIn, slug: &str) -> Result<CurrentWorkspace> {
-    let mine = match website::workspaces(who) {
+    let mine = match mine(who) {
         Ok(mine) => mine,
-        Err(no) => return Err(not_listed(no)),
+        Err(no) => {
+            return match remembered(slug, &[]) {
+                Some(kept) => Ok(kept),
+                None => Err(not_listed(no)),
+            };
+        }
     };
+    if let Some(kept) = remembered(slug, &mine) {
+        return Ok(kept);
+    }
     match mine.iter().find(|w| w.slug == slug) {
         Some(found) => Ok(CurrentWorkspace {
             id: found.id.clone(),
@@ -141,6 +197,9 @@ pub fn named(config: &Config, slug: &str) -> Result<CurrentWorkspace> {
         return Ok(current.clone());
     }
     let Some(session) = session(config) else {
+        if let Some(kept) = remembered(slug, &[]) {
+            return Ok(kept);
+        }
         bail!(
             "--workspace {slug}: signing in is not set up for this platform (Limen has no \
              client id for it), so there is no workspace to work in"

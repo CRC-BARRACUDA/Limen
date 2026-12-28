@@ -776,6 +776,63 @@ fn a_module_whose_access_ended_runs_and_is_marked() {
     );
     assert!(runs());
 
+    // The website's list of their workspaces no longer has it. It stays
+    // among them, marked, for as long as a module is installed under it.
+    web.put(
+        &format!("{corner}/workspaces"),
+        200,
+        r#"{"workspaces":[{"id":"id-b1","name":"Branch 1","slug":"branch-1","role":"member"}]}"#,
+    );
+    let said = ok(&["workspace"]);
+    let kept: Vec<&str> = said.lines().filter(|l| l.contains(" acc ")).collect();
+    assert_eq!(kept.len(), 1, "{said}");
+    assert!(
+        kept[0].starts_with("* acc")
+            && kept[0].contains("Access Team")
+            && kept[0].contains("[no access: its installed modules run, and are not updated]"),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "the current workspace is Access Team (acc): you no longer have access to it"
+        ),
+        "{said}"
+    );
+    assert!(said.lines().any(|l| l.starts_with("  branch-1")), "{said}");
+    // It is still a workspace to work in: left, named for one run, and
+    // made the current one again — its module runs each time.
+    let loaded = |said: &str| said.lines().any(|l| l.starts_with("sixth/acc-probe "));
+    ok(&["workspace", "use", "--none"]);
+    assert!(!loaded(&ok(&["modules"])));
+    assert!(loaded(&ok(&["--workspace", "acc", "modules"])));
+    let said = ok(&["--workspace", "acc", "workspace"]);
+    assert!(
+        said.contains("this run works in acc (--workspace)"),
+        "{said}"
+    );
+    let listed = line(&ok(&["--workspace", "acc", "list"]));
+    assert!(
+        listed.contains("not updated]") && listed.contains("0.3.0"),
+        "{listed}"
+    );
+    let said = ok(&["workspace", "use", "acc"]);
+    assert!(
+        said.contains("the current workspace is now Access Team (acc)"),
+        "{said}"
+    );
+    assert!(runs());
+    // One that was never theirs is not taken on its name.
+    let (out, said) = stand.limen(&["workspace", "use", "acme"]);
+    assert!(
+        !out.status.success() && said.contains("acme is not a workspace of yours"),
+        "{said}"
+    );
+    // The website away: nothing is concluded, and the workspace named
+    // for a run is still that one — what runs there is on the disk.
+    let (out, said) = away.limen(&["--workspace", "acc", "modules"]);
+    assert!(out.status.success() && loaded(&said), "{said}");
+    web.put(&format!("{corner}/workspaces"), 200, THEIRS);
+
     // Signed out — the keychain holds nothing — while a member again:
     // said as that, and nothing is asked about the module.
     web.members_only(&format!("{corner}/workspaces/id-acc/"), "*");
@@ -797,6 +854,13 @@ fn a_module_whose_access_ended_runs_and_is_marked() {
         "{listed}"
     );
     assert!(runs());
+    // Signed out, the workspace is still one to name for a run; one
+    // with nothing installed under it is not.
+    ok(&["workspace", "use", "--none"]);
+    assert!(loaded(&ok(&["--workspace", "acc", "modules"])));
+    let (out, said) = stand.limen(&["--workspace", "branch-1", "modules"]);
+    assert!(!out.status.success(), "{said}");
+    ok(&["workspace", "use", "acc"]);
     // Signed in again, and a member: updated, and nothing is marked.
     std::fs::write(&stand.keychain, keychain).unwrap();
     let said = ok(&["update"]);

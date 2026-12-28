@@ -794,16 +794,25 @@ fn run() -> Result<()> {
                      (platform_client_id in the settings). Nothing was asked"
                 );
             };
-            let list = limen_registry::website::workspaces(session.as_ref())
+            let list = limen_core::workspace::mine(session.as_ref())
                 .map_err(limen_core::workspace::not_listed)?;
+            // Those that modules are installed under and that are not
+            // the user's any more: they stay, with what is installed.
+            let ended = limen_core::workspace::unreachable(&list);
             // The one this run works in: named for it, or the setting's.
             let current = match &cli.workspace {
-                Some(slug) => list.iter().find(|w| &w.slug == slug).map(|w| w.id.clone()),
+                Some(slug) => list
+                    .iter()
+                    .map(|w| (&w.slug, &w.id))
+                    .chain(ended.iter().map(|w| (&w.slug, &w.id)))
+                    .find(|(s, _)| *s == slug)
+                    .map(|(_, id)| id.clone()),
                 None => config.workspace.as_ref().map(|w| w.id.clone()),
             };
             if list.is_empty() {
                 println!("you belong to no workspace that uses Limen");
-            } else {
+            }
+            if !list.is_empty() || !ended.is_empty() {
                 println!("  {:<24} {:<8} NAME", "WORKSPACE", "ROLE");
             }
             for workspace in &list {
@@ -819,7 +828,22 @@ fn run() -> Result<()> {
                     workspace.name
                 );
             }
+            for workspace in &ended {
+                println!(
+                    "{} {:<24} {:<8} {}  [no access: its installed modules run, and are not \
+                     updated]",
+                    if current.as_deref() == Some(workspace.id.as_str()) {
+                        "*"
+                    } else {
+                        " "
+                    },
+                    workspace.slug,
+                    "-",
+                    workspace.name
+                );
+            }
             let among = |id: &str| list.iter().find(|w| w.id == id);
+            let no_access = |id: &str| ended.iter().any(|w| w.id == id);
             match (&cli.workspace, &config.workspace) {
                 (Some(slug), _) if current.is_none() => {
                     bail!("--workspace {slug}: not a workspace of yours that uses Limen")
@@ -828,6 +852,12 @@ fn run() -> Result<()> {
                 (None, None) => println!(
                     "no workspace is current: the team's modules only. To choose one: \
                      limen-cli workspace use <WORKSPACE>"
+                ),
+                (None, Some(kept)) if no_access(&kept.id) => println!(
+                    "the current workspace is {} ({}): you no longer have access to it. Its \
+                     installed modules run, and are not updated; nothing new is installed \
+                     there",
+                    kept.name, kept.slug
                 ),
                 (None, Some(kept)) => match among(&kept.id) {
                     Some(now) => println!("the current workspace is {} ({})", now.name, now.slug),
