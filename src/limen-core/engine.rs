@@ -371,6 +371,7 @@ fn collect_in(
     };
     let mut found: Vec<Found> = Vec::new();
     let mut notes = Vec::new();
+    let mut read_installed = false;
     // In the order the roots are given, which is what decides between two
     // copies of one module; within a root, by name.
     let add = |dirs: Vec<Found>, found: &mut Vec<Found>| {
@@ -391,6 +392,12 @@ fn collect_in(
             continue;
         }
         if same(root, &installed) {
+            // Limen's own folder, given twice — as itself, and as
+            // `./modules` of where Limen was started — is read once: what
+            // there is to say of it is said once.
+            if std::mem::replace(&mut read_installed, true) {
+                continue;
+            }
             let kept = limen_registry::loadable(home, workspace);
             notes.extend(kept.notes);
             let whose = |dir: &PathBuf| {
