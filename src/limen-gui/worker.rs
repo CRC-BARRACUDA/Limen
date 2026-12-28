@@ -595,7 +595,7 @@ fn held_or_failed(e: anyhow::Error, what: HeldInstall, failed: &str, evt: &Sende
             let _ = evt.send(Event::ModulesUnsigned {
                 modules: held.modules.clone(),
             });
-            "not installed: not signed by the Limen team".to_string()
+            "not installed: not signed by the Barracuda team".to_string()
         }
         None => {
             let asked = match &what {

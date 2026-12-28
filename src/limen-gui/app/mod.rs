@@ -150,7 +150,7 @@ pub struct LimenApp {
     /// The category the Modules page is narrowed to, if any. Not persisted —
     /// it is where you are looking, like the search box, not a preference.
     pub(crate) category_filter: Option<String>,
-    /// The list of modules shows only what the Limen team publishes.
+    /// The list of modules shows only what the Barracuda team publishes.
     pub(crate) official_only: bool,
     /// What is typed in the "new category" box on a card's menu.
     pub(crate) new_category: String,
@@ -1432,7 +1432,7 @@ impl LimenApp {
                         })
                         .collect();
                     self.push_log(format!(
-                        "[modules] refused, not signed by the Limen team: {}",
+                        "[modules] refused, not signed by the Barracuda team: {}",
                         lines.join("; ")
                     ));
                     self.unsigned_subject = Some(format!(
@@ -1750,7 +1750,7 @@ impl LimenApp {
                 Event::UpdateUnsigned { unknown_key } => {
                     self.updating = false;
                     self.busy = false;
-                    self.push_log("[update] refused: not signed by the Limen team".to_string());
+                    self.push_log("[update] refused: not signed by the Barracuda team".to_string());
                     self.update_unsigned = Some(unknown_key);
                 }
                 Event::Fatal(e) => {

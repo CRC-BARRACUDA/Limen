@@ -101,7 +101,7 @@ fn a_catalogue_module_comes_from_the_website_signed() {
     // repository — and with the key that signed it, by its fingerprint.
     assert_eq!(
         (entry.source.as_str(), entry.origin().as_str()),
-        ("website", "the Limen team")
+        ("website", "the Barracuda team")
     );
     assert_eq!(
         (entry.owner.clone(), entry.repo.as_str()),
@@ -247,7 +247,7 @@ fn what_the_website_gives_is_checked_here_and_not_taken_on_its_word() {
     assert_eq!(unsigned.modules[0].unknown_key, None);
     let said = format!("{refused:#}");
     assert!(
-        said.contains("refused, not signed by the Limen team: signed-demo 1.2.3")
+        said.contains("refused, not signed by the Barracuda team: signed-demo 1.2.3")
             && said.contains("modules/local/")
             && said.contains("limen-cli add ./dir"),
         "{said}"
@@ -2355,7 +2355,7 @@ fn somebody_elses_module_is_not_a_dependency_on_the_teams() {
     assert!(
         said.contains("dep-panel 1.0.0 needs dep-base *")
             && said.contains("dep-base is already installed from someone/limen-dep-base, as github/dep-base")
-            && said.contains("To install the one from the Limen team, remove that one first: limen-cli remove github/dep-base"),
+            && said.contains("To install the one from the Barracuda team, remove that one first: limen-cli remove github/dep-base"),
         "{said}"
     );
     assert!(err.chain().any(|cause| cause.is::<NameTaken>()), "{said}");

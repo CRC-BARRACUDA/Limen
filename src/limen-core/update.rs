@@ -100,13 +100,13 @@ impl std::fmt::Display for UpdateError {
         match self {
             UpdateError::Unsigned { unknown_key: None } => write!(
                 f,
-                "refused: the update is not signed by the Limen team as this version (no signed release statement)"
+                "refused: the update is not signed by the Barracuda team as this version (no signed release statement)"
             ),
             UpdateError::Unsigned {
                 unknown_key: Some(k),
             } => write!(
                 f,
-                "refused: the update is signed by a key that is not the Limen team's ({k})"
+                "refused: the update is signed by a key that is not the Barracuda team's ({k})"
             ),
             UpdateError::Refused(why) => write!(f, "refused: {why}"),
             UpdateError::Failed(why) => write!(f, "{why}"),

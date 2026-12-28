@@ -159,7 +159,7 @@ pub enum VerifyStatus {
 /// on files the website gave as the team's and that have not changed since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
-    /// Published by the Limen team, and these are exactly the files they
+    /// Published by the Barracuda team, and these are exactly the files they
     /// signed.
     Official,
     /// It was official when it was installed; its files have changed since.
@@ -3057,7 +3057,7 @@ impl Registry {
                 let taken = crate::signing::NameTaken {
                     name: on.clone(),
                     installed: runs.origin,
-                    wanted: "the Limen team".to_string(),
+                    wanted: "the Barracuda team".to_string(),
                     full_name: runs.full_name,
                 };
                 return Err(anyhow::Error::from(taken).context(need.said()));

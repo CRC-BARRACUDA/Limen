@@ -127,7 +127,7 @@ enum Command {
     Add {
         /// e.g. `sysinfo`, `sysinfo@0.2.0`, `./path/to/module`, `file:/abs`.
         reference: String,
-        /// Gone: a module that the Limen team did not sign is not installed
+        /// Gone: a module that the Barracuda team did not sign is not installed
         /// from the website. Kept so that a script that passes it is told.
         #[arg(long, hide = true)]
         allow_unsigned: bool,
@@ -1449,7 +1449,7 @@ fn agree_to(
     let (name, module) = (&question.name, &question.module);
     if question.first {
         eprintln!(
-            "{module} is published by {name} ({}), not by the Limen team.",
+            "{module} is published by {name} ({}), not by the Barracuda team.",
             question.slug
         );
         eprintln!("{name}'s signing keys:");
@@ -1537,7 +1537,7 @@ fn explain_unsigned(e: anyhow::Error) -> anyhow::Error {
     let Some(held) = e.downcast_ref::<limen_registry::UnsignedModules>() else {
         return e;
     };
-    let mut lines = vec!["refused: not signed by the Limen team —".to_string()];
+    let mut lines = vec!["refused: not signed by the Barracuda team —".to_string()];
     for m in &held.modules {
         lines.push(match &m.unknown_key {
             Some(key) => format!("  {} {} from {} (signed by an unknown key, {key})", m.name, m.version, m.repo),

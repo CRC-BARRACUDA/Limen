@@ -12,7 +12,7 @@ pub(crate) struct Categories<'a> {
     pub all: &'a BTreeMap<String, BTreeSet<String>>,
     /// The category the list is narrowed to, if any.
     pub filter: &'a mut Option<String>,
-    /// Only what the Limen team publishes is shown: one more way of
+    /// Only what the Barracuda team publishes is shown: one more way of
     /// narrowing the list, beside those chips.
     pub official_only: &'a mut bool,
 }
@@ -105,7 +105,7 @@ pub(crate) fn modules_page(
                 *filter = value;
             }
         }
-        // Whose: only the Limen team's, or everybody's.
+        // Whose: only the Barracuda team's, or everybody's.
         ui.add_space(6.0);
         if ui::chip(ui, &i18n::t("modules.filter.official"), *cats.official_only)
             .on_hover_text(i18n::t("modules.filter.official_hint"))

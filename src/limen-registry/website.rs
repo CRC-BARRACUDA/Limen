@@ -713,7 +713,7 @@ pub const RESERVED_OWNERS: [&str; 4] = [TEAM_SLUG, "limen", "local", "github"];
 /// came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
-    /// The Limen team.
+    /// The Barracuda team.
     Team,
     /// A workspace: an organization that publishes modules of its own.
     Workspace {
@@ -754,7 +754,7 @@ impl Default for Owner {
 impl std::fmt::Display for Owner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Owner::Team => write!(f, "the Limen team"),
+            Owner::Team => write!(f, "the Barracuda team"),
             Owner::Workspace { name, slug, .. } if name.is_empty() => {
                 write!(f, "the organization {slug}")
             }
@@ -815,7 +815,7 @@ pub fn not_the_teams(name: &str, owner: &Owner) -> Option<String> {
     match owner {
         Owner::Team => None,
         Owner::Workspace { slug, .. } => Some(format!(
-            "{name} is published by {owner}, not by the Limen team: it is installed by its \
+            "{name} is published by {owner}, not by the Barracuda team: it is installed by its \
              full name, {slug}/{name}"
         )),
         Owner::Unknown(_) => Some(format!(

@@ -63,7 +63,7 @@ pub const GIT: &str = "git";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum LockOwner {
-    /// The Limen team.
+    /// The Barracuda team.
     Team,
     /// A workspace. It is its `id`; the slug is for showing, and for the
     /// check of a module's name.
@@ -383,7 +383,7 @@ impl LockEntry {
                 format!("the organization {id}")
             }
             (_, Some(LockOwner::Workspace { slug, .. })) => format!("the organization {slug}"),
-            _ => "the Limen team".to_string(),
+            _ => "the Barracuda team".to_string(),
         }
     }
 

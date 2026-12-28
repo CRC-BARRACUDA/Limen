@@ -376,7 +376,7 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
     assert_eq!(
         website::not_the_teams("scan", &version.owner).as_deref(),
         Some(
-            "scan is published by the organization One, not by the Limen team: it is \
+            "scan is published by the organization One, not by the Barracuda team: it is \
              installed by its full name, org1/scan"
         )
     );

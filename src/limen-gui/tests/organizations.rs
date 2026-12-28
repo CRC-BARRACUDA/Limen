@@ -365,7 +365,7 @@ fn the_question_names_the_organization_and_shows_every_fingerprint() {
     let first = asking(&a_question(true));
     assert_eq!(
         first.lead,
-        "org1/probe is published by Org One, not by the Limen team."
+        "org1/probe is published by Org One, not by the Barracuda team."
     );
     assert_eq!(
         first.ask,

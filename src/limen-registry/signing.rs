@@ -233,7 +233,7 @@ impl std::fmt::Display for OrganizationQuestion {
         if self.first {
             write!(
                 f,
-                "{} {} was not installed: it is published by {} ({}), not by the Limen team, and \
+                "{} {} was not installed: it is published by {} ({}), not by the Barracuda team, and \
                  you have not agreed to receive {}'s modules. {}'s signing keys: {}",
                 self.module,
                 self.version,
@@ -330,7 +330,7 @@ impl std::fmt::Display for UnsignedModules {
         let names: Vec<String> = self.modules.iter().map(|m| format!("{} {}", m.name, m.version)).collect();
         write!(
             f,
-            "refused, not signed by the Limen team: {}. {OWN_MODULE_HINT}",
+            "refused, not signed by the Barracuda team: {}. {OWN_MODULE_HINT}",
             names.join(", ")
         )
     }

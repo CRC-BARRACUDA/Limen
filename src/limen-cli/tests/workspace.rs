@@ -453,7 +453,9 @@ fn each_organization_of_one_install_is_agreed_to() {
     ]);
     assert!(!out.status.success(), "{said}");
     assert!(
-        said.contains("second/chain-tool is published by Org Two (second), not by the Limen team."),
+        said.contains(
+            "second/chain-tool is published by Org Two (second), not by the Barracuda team."
+        ),
         "{said}"
     );
     assert_eq!(installed(), Vec::<String>::new());

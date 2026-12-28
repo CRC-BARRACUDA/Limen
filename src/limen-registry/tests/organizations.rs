@@ -130,7 +130,7 @@ fn the_first_module_of_an_organization_asks_and_the_next_does_not() {
     assert_eq!(asked.keys[1].state, "retired");
     let said = no.to_string();
     assert!(
-        said.contains("published by Org One (org1), not by the Limen team")
+        said.contains("published by Org One (org1), not by the Barracuda team")
             && said.contains(key.fingerprint),
         "{said}"
     );

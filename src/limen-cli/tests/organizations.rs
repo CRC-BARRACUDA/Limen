@@ -136,7 +136,7 @@ fn without_a_terminal_it_is_refused_unless_the_fingerprint_is_named() {
     let (out, said) = limen(web, &home, &["add", "org1/flagged"]);
     assert!(!out.status.success(), "{said}");
     assert!(
-        said.contains("org1/flagged is published by Org One (org1), not by the Limen team."),
+        said.contains("org1/flagged is published by Org One (org1), not by the Barracuda team."),
         "{said}"
     );
     assert!(
@@ -334,7 +334,7 @@ fn in_a_terminal_it_is_asked_and_only_yes_is_yes() {
         };
         assert!(!ok, "{answer:?}: {shown}");
         assert!(
-            shown.contains("org1/asked is published by Org One (org1), not by the Limen team."),
+            shown.contains("org1/asked is published by Org One (org1), not by the Barracuda team."),
             "{shown}"
         );
         assert!(shown.contains(&grouped(key.fingerprint)), "{shown}");
@@ -457,7 +457,7 @@ fn the_agreements_are_listed_and_taken_back() {
     let (out, said) = limen(web, &home, &["add", "org1/kept"]);
     assert!(!out.status.success(), "{said}");
     assert!(
-        said.contains("org1/kept is published by Org One (org1), not by the Limen team."),
+        said.contains("org1/kept is published by Org One (org1), not by the Barracuda team."),
         "{said}"
     );
     assert!(!home.join("modules/org1/kept/2.0.0").exists());

@@ -52,7 +52,7 @@ fn update_goes_on_past_a_refused_module_says_so_and_fails() {
         "{errors}"
     );
     assert!(
-        errors.contains("cli-a: refused: not signed by the Limen team"),
+        errors.contains("cli-a: refused: not signed by the Barracuda team"),
         "{errors}"
     );
     assert!(errors.contains("limen-cli add ./dir"), "{errors}");
