@@ -1313,3 +1313,92 @@ fn a_public_version_is_revoked_for_nobody_signed_in_and_rolled_back_past_a_revok
         "no sign-in was sent"
     );
 }
+
+/// A later answer replaces an earlier one: after "keep" or "wait" all
+/// four are open still, and each says what it replaced. One that cannot
+/// be applied — rolling back with nothing to go back to — is an error,
+/// and the answer there was stands.
+#[test]
+fn a_later_answer_replaces_an_earlier_one() {
+    let (_held, web) = site();
+    let home = tmp("rv-later");
+    set_registry_cache_dir(home.clone());
+    web.open_to_anybody();
+    web.revoked(&[]);
+    let reg = Registry::new(&home).with_keys(team_keys());
+    // `la-two`: 1.1.0 runs, 1.0.0 is kept. `la-one`: one version ever.
+    team_releases(web, "la-one", &["1.0.0"]);
+    reg.add("la-one").unwrap();
+    team_releases(web, "la-two", &["1.0.0"]);
+    reg.add("la-two").unwrap();
+    team_releases(web, "la-two", &["1.0.0", "1.1.0"]);
+    assert_eq!(reg.update(Some("la-two")).unwrap().installed.len(), 1);
+    web.revoked(&[
+        revocation(TEAM, "la-two", "1.1.0", "revoked", ""),
+        revocation(TEAM, "la-one", "1.0.0", "revoked", ""),
+    ]);
+    assert_eq!(reg.check_revocations(Wait::No).unwrap().new.len(), 2);
+    assert!(loaded(&home, None).is_empty(), "both are off");
+    let choice = |module: &str, version: &str| {
+        Revocations::load(&home)
+            .unwrap()
+            .of(module, version)
+            .and_then(|known| known.choice)
+    };
+    let two = "barracuda/la-two/1.1.0";
+    let one = "barracuda/la-one/1.0.0";
+
+    // Keep, then wait, then keep again: each replaces the one before.
+    let answered = reg.answer_revoked("la-two", "1.1.0", Answer::Keep).unwrap();
+    assert_eq!(answered.was, None);
+    assert_eq!(loaded(&home, None), [two]);
+    let answered = reg.answer_revoked("la-two", "1.1.0", Answer::Wait).unwrap();
+    assert_eq!(answered.was, Some(Choice::Keep));
+    assert_eq!(choice("la-two", "1.1.0"), Some(Choice::Wait));
+    assert!(loaded(&home, None).is_empty(), "off again, at once");
+    let answered = reg.answer_revoked("la-two", "1.1.0", Answer::Keep).unwrap();
+    assert_eq!(answered.was, Some(Choice::Wait));
+    assert_eq!(loaded(&home, None), [two]);
+    // All four are offered still.
+    let shown = reg.revoked_shown(false).unwrap();
+    let shown = shown.iter().find(|s| s.revoked.module == "la-two").unwrap();
+    assert!(shown.here && shown.roll_back.is_some());
+
+    // Rolling back with nothing to go back to cannot be applied: an
+    // error, and the module is kept as it was.
+    reg.answer_revoked("la-one", "1.0.0", Answer::Keep).unwrap();
+    assert_eq!(loaded(&home, None), [one, two]);
+    let no = reg
+        .answer_revoked("la-one", "1.0.0", Answer::RollBack)
+        .unwrap_err();
+    assert!(
+        format!("{no:#}").contains("there is no earlier version to go back to"),
+        "{no:#}"
+    );
+    assert_eq!(choice("la-one", "1.0.0"), Some(Choice::Keep));
+    assert_eq!(loaded(&home, None), [one, two]);
+    // The same after "wait": it stays off, and waiting.
+    reg.answer_revoked("la-one", "1.0.0", Answer::Wait).unwrap();
+    assert!(
+        reg.answer_revoked("la-one", "1.0.0", Answer::RollBack)
+            .is_err()
+    );
+    assert_eq!(choice("la-one", "1.0.0"), Some(Choice::Wait));
+    assert_eq!(loaded(&home, None), [two]);
+
+    // Kept, then rolled back; left off, then removed.
+    let answered = reg
+        .answer_revoked("la-two", "1.1.0", Answer::RollBack)
+        .unwrap();
+    assert_eq!(answered.was, Some(Choice::Keep));
+    assert_eq!(answered.rolled_back, [(None, "1.0.0".to_string())]);
+    assert_eq!(loaded(&home, None), ["barracuda/la-two/1.0.0"]);
+    let answered = reg
+        .answer_revoked("la-one", "1.0.0", Answer::Remove)
+        .unwrap();
+    assert_eq!(answered.was, Some(Choice::Wait));
+    assert!(answered.removed);
+    assert!(!home.join("modules/barracuda/la-one").exists());
+    // Gone from the record: there is nothing left to answer about.
+    assert!(reg.answer_revoked("la-one", "1.0.0", Answer::Keep).is_err());
+}

@@ -575,16 +575,64 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
         home.join("modules/org1/secret-probe/0.4.0/limen.toml")
             .is_file()
     );
-    // Rolled back: the earlier version runs, from the disk.
-    let had = fetched();
-    worker.send(Command::AnswerRevoked {
-        module: "org1/secret-probe".into(),
-        version: "0.4.0".into(),
-        answer: limen_registry::Answer::RollBack,
+    // Kept: it runs again. Then left off instead — a later answer
+    // replaces an earlier one — and the running module stops at once.
+    let answer = |answer: limen_registry::Answer| {
+        worker.send(Command::AnswerRevoked {
+            module: "org1/secret-probe".into(),
+            version: "0.4.0".into(),
+            answer,
+        });
+    };
+    answer(limen_registry::Answer::Keep);
+    assert_eq!(
+        ended(&worker, "is kept"),
+        "org1/secret-probe 0.4.0 is kept, though it was revoked"
+    );
+    let snap = wait(&worker, |e| match e {
+        Event::Modules(snap) => Some(snap),
+        _ => None,
+    });
+    assert!(snap.stopped.is_empty() && !snap.failed.contains_key("org1/secret-probe"));
+    let told = wait(&worker, |e| match e {
+        Event::Revoked(shown) => Some(shown),
+        _ => None,
+    });
+    assert!(limen_gui::app::revocation_needs(&told[0]).is_none());
+    assert!(
+        limen_gui::app::revocation_reopens(&told[0]),
+        "and can be changed"
+    );
+    answer(limen_registry::Answer::Wait);
+    assert_eq!(
+        ended(&worker, "stays installed"),
+        "was: keep, now: wait. org1/secret-probe 0.4.0 stays installed and is not loaded"
+    );
+    let snap = wait(&worker, |e| match e {
+        Event::Modules(snap) => Some(snap),
+        _ => None,
     });
     assert_eq!(
+        snap.stopped.keys().collect::<Vec<_>>(),
+        ["org1/secret-probe"],
+        "stopped at once"
+    );
+    assert!(
+        !snap.loaded.iter().any(|c| c.contains("secret-probe")),
+        "{:?}",
+        snap.loaded
+    );
+    let told = wait(&worker, |e| match e {
+        Event::Revoked(shown) => Some(shown),
+        _ => None,
+    });
+    assert!(limen_gui::app::revocation_reopens(&told[0]));
+    // Rolled back: the earlier version runs, from the disk.
+    let had = fetched();
+    answer(limen_registry::Answer::RollBack);
+    assert_eq!(
         ended(&worker, "rolled back"),
-        "org1/secret-probe was rolled back to 0.3.0"
+        "was: wait, now: rollback. org1/secret-probe was rolled back to 0.3.0"
     );
     let snap = wait(&worker, |e| match e {
         Event::Modules(snap) => Some(snap),

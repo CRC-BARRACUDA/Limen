@@ -1,7 +1,9 @@
 //! The question about a revoked version: what it says, and when it is
 //! asked.
 
-use limen_gui::app::{RevocationNeeds, places_named, revocation_asking, revocation_needs};
+use limen_gui::app::{
+    RevocationNeeds, places_named, revocation_asking, revocation_needs, revocation_reopens,
+};
 use limen_gui::i18n;
 use limen_registry::{Choice, KEY_COMPROMISED, REVOKED, Revoked, RevokedShown, RollBackTo};
 
@@ -28,6 +30,9 @@ fn shown(module: &str, version: &str, reason: &str, note: &str) -> RevokedShown 
     }
 }
 
+/// The language is one for the process: the tests that set it take turns.
+static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn names(id: &str) -> String {
     match id {
         "id-dev" => "Development".to_string(),
@@ -42,6 +47,7 @@ fn names(id: &str) -> String {
 /// something to roll back to.
 #[test]
 fn the_question_says_what_was_revoked_and_where_it_runs() {
+    let _turn = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
     i18n::set_locale(i18n::Lang::En);
     // The team's module, revoked by the platform, the same everywhere.
     let teams = shown(
@@ -205,4 +211,85 @@ fn a_revoked_version_is_asked_about_once() {
         None,
         "not this workspace's to finish"
     );
+}
+
+/// A later answer replaces an earlier one: after "keep" or "leave it off"
+/// the question can be asked again where the version runs, with all four
+/// choices, and it says what the answer was. Not so of one that was not
+/// answered (it is asked about anyway), rolled back, or no longer revoked.
+#[test]
+fn the_question_is_asked_again_after_keep_or_wait_and_says_the_answer_there_was() {
+    let _turn = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+    i18n::set_locale(i18n::Lang::En);
+    let mut one = shown("org1/probe", "0.3.0", REVOKED, "");
+    one.roll_back = Some(RollBackTo {
+        version: "0.2.0".into(),
+        on_disk: true,
+    });
+    assert!(!revocation_reopens(&one), "not answered yet");
+    let asking = revocation_asking(&one, &names);
+    assert_eq!(asking.was, None);
+    assert_eq!(asking.stopped, i18n::t("revocation.stopped"));
+
+    one.revoked.choice = Some(Choice::Keep);
+    assert!(revocation_reopens(&one));
+    let asking = revocation_asking(&one, &names);
+    assert_eq!(
+        asking.was.as_deref(),
+        Some("Your answer so far: keep using it. Another one replaces it.")
+    );
+    // It runs: the question does not say that Limen turned it off.
+    assert_eq!(
+        asking.stopped,
+        "It runs, because you chose to keep it. Nothing was removed."
+    );
+    // All four are there.
+    assert!(asking.roll_back.is_some());
+    assert!(!asking.keep.is_empty() && !asking.remove.is_empty() && !asking.wait.is_empty());
+
+    one.revoked.choice = Some(Choice::Wait);
+    assert!(revocation_reopens(&one));
+    let asking = revocation_asking(&one, &names);
+    assert_eq!(
+        asking.was.as_deref(),
+        Some("Your answer so far: leave it off until a newer version. Another one replaces it.")
+    );
+    assert_eq!(asking.stopped, i18n::t("revocation.stopped"));
+
+    // Not where it does not run, not one that runs nowhere, not after a
+    // roll back, and not one that is no longer revoked.
+    let mut elsewhere = one.clone();
+    elsewhere.here = false;
+    assert!(!revocation_reopens(&elsewhere));
+    let mut beside = one.clone();
+    beside.runs_in = Vec::new();
+    assert!(!revocation_reopens(&beside));
+    let mut rolled = one.clone();
+    rolled.revoked.choice = Some(Choice::RollBack);
+    assert!(!revocation_reopens(&rolled));
+    assert_eq!(revocation_asking(&rolled, &names).was, None);
+    let mut undone = one.clone();
+    undone.revoked.undone = true;
+    assert!(!revocation_reopens(&undone));
+
+    // In Ukrainian too, with nothing left untranslated.
+    i18n::set_locale(i18n::Lang::Uk);
+    one.revoked.choice = Some(Choice::Keep);
+    let uk = revocation_asking(&one, &names);
+    for said in [uk.was.as_deref().unwrap(), uk.stopped.as_str()] {
+        assert!(
+            !said.contains("revocation.") && !said.contains('{') && !said.contains("answer"),
+            "{said}"
+        );
+    }
+    for key in [
+        "revocation.change",
+        "revocation.kept",
+        "revocation.was",
+        "revocation.was_keep",
+        "revocation.was_wait",
+    ] {
+        assert_ne!(i18n::t(key), key);
+    }
+    i18n::set_locale(i18n::Lang::En);
 }

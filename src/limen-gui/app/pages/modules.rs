@@ -363,6 +363,10 @@ pub(crate) fn module_card(
                 // buttons use exactly the same (localized) text.
                 let open_lbl = i18n::t("modules.open");
                 let panic_lbl = i18n::t(inactive.map_or("module.show_panic", Inactive::show_key));
+                // Its version here was revoked, and the user kept it or
+                // left it off: the answer can be changed.
+                let answer_lbl = crate::app::revocation::answerable(ui.ctx(), &m.name)
+                    .then(|| i18n::t("revocation.change"));
                 let remove_lbl = i18n::t("modules.remove");
                 let github_lbl = i18n::t("modules.github");
                 let report_lbl = i18n::t("modules.report");
@@ -377,6 +381,9 @@ pub(crate) fn module_card(
                 }];
                 if let Some(u) = &update_lbl {
                     labels.push(u);
+                }
+                if let Some(answer) = &answer_lbl {
+                    labels.push(answer);
                 }
                 labels.push(&remove_lbl);
                 if from_git && m.repo.is_some() {
@@ -590,6 +597,11 @@ pub(crate) fn module_card(
                             if open_clicked {
                                 *open = Some(m.name.clone());
                             }
+                        }
+                        if let Some(answer_lbl) = &answer_lbl
+                            && ui::outline_button(ui, answer_lbl, bw).clicked()
+                        {
+                            crate::app::revocation::ask_again(ui.ctx(), &m.name);
                         }
                         if runtime_busy {
                             ui.horizontal(|ui| {
@@ -948,6 +960,20 @@ mod entrance {
     /// transparent — the count catches those, the alpha catches the ones
     /// part-way in.
     fn painted(ctx: &egui::Context, armed: f64, time: f64) -> (usize, u8) {
+        let shapes = shapes(ctx, armed, time);
+        let mut faintest = 255;
+        let mut texts = 0;
+        for clipped in &shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                texts += 1;
+                faintest = faintest.min(t.fallback_color.a());
+            }
+        }
+        (texts, faintest)
+    }
+
+    /// The page with three installed modules, as it is painted.
+    fn shapes(ctx: &egui::Context, armed: f64, time: f64) -> Vec<egui::epaint::ClippedShape> {
         let mods = [spec("alpha"), spec("beta"), spec("gamma")];
         let mut revealed = Some(armed);
         let out = ctx.run(
@@ -1001,15 +1027,32 @@ mod entrance {
                 });
             },
         );
-        let mut faintest = 255;
-        let mut texts = 0;
-        for clipped in &out.shapes {
-            if let egui::Shape::Text(t) = &clipped.shape {
-                texts += 1;
-                faintest = faintest.min(t.fallback_color.a());
-            }
-        }
-        (texts, faintest)
+        out.shapes
+    }
+
+    /// A module whose revoked version was kept, or left off, has the
+    /// button that asks about it again on its card — and no other has.
+    #[test]
+    fn the_card_of_an_answered_revoked_module_offers_to_change_the_answer() {
+        let ctx = egui::Context::default();
+        ui::apply_theme(&ctx);
+        // Long after the page was arrived at: every card is there.
+        let label = i18n::t("revocation.change").to_uppercase();
+        let buttons = |ctx: &egui::Context| {
+            let _ = shapes(ctx, 0.0, 5.0);
+            shapes(ctx, 0.0, 6.0)
+                .iter()
+                .filter(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) => t.galley.text().to_uppercase() == label,
+                    _ => false,
+                })
+                .count()
+        };
+        assert_eq!(buttons(&ctx), 0);
+        crate::app::revocation::set_answerable(&ctx, ["beta".to_string()].into());
+        assert_eq!(buttons(&ctx), 1);
+        crate::app::revocation::set_answerable(&ctx, HashSet::new());
+        assert_eq!(buttons(&ctx), 0);
     }
 
     /// The card list has a staggered entrance: the cards are not all there at

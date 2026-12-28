@@ -618,6 +618,61 @@ fn a_revoked_version_is_marked_in_the_list_and_answered_with_update() {
         said.contains("kept: it runs") && !said.contains("Say what to do"),
         "{said}"
     );
+    // The answer can be changed: all four are open still, and it says so.
+    assert!(
+        said.contains("to change that: limen-cli update --revoked keep|remove|rollback|wait"),
+        "{said}"
+    );
+
+    // A later answer replaces an earlier one, and what changed is said.
+    let said = ok(&["update", "--revoked", "wait"]);
+    assert!(
+        said.contains("was: keep, now: wait")
+            && said.contains("it stays installed, and is not loaded"),
+        "{said}"
+    );
+    assert!(!loaded(), "it stopped");
+    // The same answer again changes nothing, and is no failure.
+    let said = ok(&["update", "fifth/cli-probe", "--revoked", "wait"]);
+    assert!(
+        said.contains("that is the answer it has: nothing changed"),
+        "{said}"
+    );
+    // One that cannot be applied — there is nothing to roll back to —
+    // is an error, said, and the answer there was stands.
+    let (out, said) = stand.limen(&["update", "--revoked", "rollback"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("not done:")
+            && said.contains("there is no earlier version to go back to")
+            && said.contains("the answer about a revoked version was not applied to 1"),
+        "{said}"
+    );
+    assert!(!loaded());
+    assert!(
+        line(&ok(&["list"])).contains("installed, not loaded"),
+        "still waiting"
+    );
+    // An answer for a module of which nothing is revoked: an error too.
+    let (out, said) = stand.limen(&["update", "ws-plain", "--revoked", "remove"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains(
+            "--revoked remove was not applied: no installed version of ws-plain is revoked"
+        ),
+        "{said}"
+    );
+    let said = ok(&["update", "--revoked", "keep"]);
+    assert!(said.contains("was: wait, now: keep"), "{said}");
+    assert!(loaded());
+    // The last module of this home goes with it: the update after it
+    // has nothing to do, and says so in its own way.
+    let (_, said) = stand.limen(&["update", "--revoked", "remove"]);
+    assert!(
+        said.contains("was: keep, now: remove") && said.contains("removed"),
+        "{said}"
+    );
+    assert_eq!(version(), None);
 }
 
 /// Access that ended — signed out, removed from the workspace, the module

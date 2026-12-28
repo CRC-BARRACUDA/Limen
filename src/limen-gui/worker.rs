@@ -910,6 +910,29 @@ fn answered_status(
     answer: limen_registry::Answer,
     answered: &limen_registry::Answered,
 ) -> String {
+    use limen_registry::{Answer, Choice};
+    // A later answer replaced an earlier one: what changed, first.
+    let now = match answer {
+        Answer::Keep => "keep",
+        Answer::Wait => "wait",
+        Answer::Remove => "remove",
+        Answer::RollBack => "rollback",
+    };
+    let changed = match answered.was {
+        Some(Choice::Keep) if now != "keep" => format!("was: keep, now: {now}. "),
+        Some(Choice::Wait) if now != "wait" => format!("was: wait, now: {now}. "),
+        _ => String::new(),
+    };
+    let done = answered_done(module, version, answer, answered);
+    format!("{changed}{done}")
+}
+
+fn answered_done(
+    module: &str,
+    version: &str,
+    answer: limen_registry::Answer,
+    answered: &limen_registry::Answered,
+) -> String {
     use limen_registry::Answer;
     match answer {
         Answer::Keep if !answered.revoked => format!("{module} {version} is turned on again"),

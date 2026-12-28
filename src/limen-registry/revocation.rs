@@ -347,6 +347,9 @@ pub struct Answered {
     /// The version is still on record as revoked. Not so after it was
     /// removed, and after one that is no longer revoked was turned on.
     pub revoked: bool,
+    /// The answer this one replaced: a later answer replaces an earlier
+    /// one. `None` when the version had not been answered about.
+    pub was: Option<Choice>,
 }
 
 /// The places of `entry` that run `version`.
@@ -492,10 +495,16 @@ impl Registry {
     ///   with it its approval and its data; when nothing of it runs
     ///   anywhere it is removed whole.
     /// - [`Answer::RollBack`]: each place goes back to the newest earlier
-    ///   version it may have that is not revoked — kept on the disk, or,
-    ///   for the place this registry goes by, downloaded. A place with
-    ///   nothing to go back to keeps the version, not loaded, and is
-    ///   rolled back by answering again when Limen works there.
+    ///   version it may have that is not revoked and is kept on the disk;
+    ///   only with none there is the newest earlier one downloaded, for
+    ///   the place this registry goes by. A place with nothing to go back
+    ///   to keeps the version, not loaded, and is rolled back by
+    ///   answering again when Limen works there.
+    ///
+    /// A later answer replaces an earlier one: after "keep" or "wait" all
+    /// four are open still, and [`Answered::was`] says what was replaced.
+    /// One that cannot be applied — rolling back, with nothing to go back
+    /// to anywhere — is an error, and the earlier answer stands.
     pub fn answer_revoked(&self, module: &str, version: &str, answer: Answer) -> Result<Answered> {
         let (held, mut lock) = self.lock_to_change()?;
         let mut record = Revocations::load(self.home())?;
@@ -509,7 +518,11 @@ impl Registry {
         else {
             anyhow::bail!("{module} {version} is not installed");
         };
-        let mut answered = Answered::default();
+        let was = record.of(module, version).and_then(|known| known.choice);
+        let mut answered = Answered {
+            was,
+            ..Default::default()
+        };
         let places = places_running(&lock.modules[at], version);
         match answer {
             // No longer revoked, and offered again: "keep" turns it on,
@@ -581,12 +594,15 @@ impl Registry {
                 }
                 record.save(self.home())?;
                 drop(held);
+                let entry = lock.modules[at].clone();
                 // Nothing on the disk for the place Limen works in: the
                 // earlier version is downloaded, for this place alone.
-                if answered.left.contains(&here) {
-                    let entry = lock.modules[at].clone();
-                    if let Some(to) = self.earlier_offered(&entry, version, Wait::Yes) {
-                        self.add(&format!("{module}@{to}"))?;
+                let mut downloaded = Ok(());
+                if answered.left.contains(&here)
+                    && let Some(to) = self.earlier_offered(&entry, version, Wait::Yes)
+                {
+                    downloaded = self.add(&format!("{module}@{to}")).map(|_| ());
+                    if downloaded.is_ok() {
                         answered.rolled_back.push((here, to));
                         // As the lockfile has it now: a version that is
                         // the same everywhere is every place's.
@@ -599,6 +615,24 @@ impl Registry {
                             .unwrap_or_default();
                     }
                 }
+                // In place of "keep" or "wait", and nothing went back
+                // anywhere: that answer cannot be applied, and the one
+                // there was stands.
+                if answered.rolled_back.is_empty()
+                    && let Some(before) = was.filter(|was| *was != Choice::RollBack)
+                {
+                    let mut record = Revocations::load(self.home())?;
+                    if let Some(known) = record.of_mut(module, version) {
+                        known.choice = Some(before);
+                    }
+                    record.save(self.home())?;
+                    downloaded?;
+                    anyhow::bail!(
+                        "{module} {version} was not rolled back: there is no earlier version \
+                         to go back to. The answer stays as it was"
+                    );
+                }
+                downloaded?;
             }
         }
         answered.revoked = Revocations::load(self.home())?

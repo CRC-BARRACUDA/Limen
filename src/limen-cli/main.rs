@@ -275,11 +275,43 @@ fn place_said(place: &limen_registry::Place) -> String {
     }
 }
 
+/// What an answer about a revoked version did, a line for each thing.
+fn answered_said(answer: limen_registry::Answer, answered: &limen_registry::Answered) {
+    use limen_registry::Answer;
+    match answer {
+        Answer::Keep if !answered.revoked => println!("  turned on again"),
+        Answer::Keep => println!("  kept: it runs, though it was revoked"),
+        Answer::Wait => println!("  it stays installed, and is not loaded"),
+        Answer::Remove if answered.removed => println!("  removed"),
+        Answer::Remove => {
+            println!("  removed where that version ran; another workspace runs another version")
+        }
+        Answer::RollBack => {
+            for (place, to) in &answered.rolled_back {
+                println!("  rolled back to {to} in: {}", place_said(place));
+            }
+            for place in &answered.left {
+                println!(
+                    "  nothing to roll back to in: {}; it stays turned off there",
+                    place_said(place)
+                );
+            }
+        }
+    }
+}
+
 /// Before an update: ask the website what was revoked, say what is — the
 /// module is turned off already — and, with `choice` (`update --revoked`),
 /// do with each what the user said. `name`: of that module only. Nothing
 /// here stops the update: a website that does not answer says nothing.
-fn revoked_report(reg: &Registry, name: Option<&str>, choice: Option<&str>) {
+///
+/// A later answer replaces an earlier one: after "keep" or "wait" all four
+/// are open still, and what changed is said. Returned: how many versions
+/// the answer was given for and could not be applied to — each said, and
+/// the command fails for them at its end. Never silence.
+fn revoked_report(reg: &Registry, name: Option<&str>, choice: Option<&str>) -> usize {
+    let mut not_applied = 0;
+    let mut matched = false;
     use limen_registry::{Answer, Choice, Wait};
     match reg.check_revocations(Wait::Yes) {
         Ok(checked) => {
@@ -301,8 +333,13 @@ fn revoked_report(reg: &Registry, name: Option<&str>, choice: Option<&str>) {
         Ok(shown) => shown,
         Err(e) => {
             println!("what was revoked is not known: {e:#}");
-            return;
+            return usize::from(choice.is_some());
         }
+    };
+    let said = |choice: Choice| match choice {
+        Choice::Keep => "keep",
+        Choice::Wait => "wait",
+        Choice::RollBack => "rollback",
     };
     // A name alone is the team's module; `barracuda/sysinfo` is too.
     let named = name.map(|name| name.strip_prefix("barracuda/").unwrap_or(name));
@@ -317,39 +354,48 @@ fn revoked_report(reg: &Registry, name: Option<&str>, choice: Option<&str>) {
         if named.is_some_and(|name| name != revoked.module) || one.runs_in.is_empty() {
             continue;
         }
+        matched = true;
         let places: Vec<String> = one.runs_in.iter().map(place_said).collect();
         println!("{} {}: {}", revoked.module, revoked.version, revoked.why());
         println!("  it runs in: {}", places.join("; "));
-        // What there is to say to it now: the answer, when it was not
-        // given; the rest of a roll back, here; turning it on again.
+        // What there is to say to it now: any of the four, answered
+        // before or not — a later answer replaces an earlier one; the
+        // rest of a roll back, here; turning it on again.
+        const ALL: &str = "keep|remove|rollback|wait";
+        let answered_before = matches!(revoked.choice, Some(Choice::Keep | Choice::Wait));
         let open = match (revoked.undone, revoked.choice) {
             (true, _) => one.here.then_some("keep"),
-            (false, None) => Some("keep|remove|rollback|wait"),
+            (false, None) => Some(ALL),
             (false, Some(Choice::RollBack)) => {
                 (one.here && one.roll_back.is_some()).then_some("rollback")
             }
             (false, Some(Choice::Keep)) => {
                 println!("  kept: it runs");
-                None
+                Some(ALL)
             }
             (false, Some(Choice::Wait)) => {
                 println!("  installed, not loaded, until a newer version is installed");
-                None
+                Some(ALL)
             }
         };
-        let Some(open) = open else {
-            continue;
-        };
-        let applies = match (choice, answer) {
-            (Some(choice), Some(answer)) if open.split('|').any(|o| o == choice) => Some(answer),
+        let applies = match (choice, answer, open) {
+            (Some(choice), Some(answer), Some(open)) if open.split('|').any(|o| o == choice) => {
+                Some(answer)
+            }
             _ => None,
         };
         let Some(answer) = applies else {
-            println!(
-                "  it is turned off. Say what to do with it: limen-cli update --revoked {open}"
-            );
+            match open {
+                Some(open) if answered_before && !revoked.undone => {
+                    println!("  to change that: limen-cli update --revoked {open}")
+                }
+                Some(open) => println!(
+                    "  it is turned off. Say what to do with it: limen-cli update --revoked {open}"
+                ),
+                None => {}
+            }
             match &one.roll_back {
-                Some(to) if revoked.choice.is_none() => {
+                Some(to) if revoked.choice != Some(Choice::RollBack) && !revoked.undone => {
                     println!("  rollback would bring {}", to.version)
                 }
                 None if revoked.choice.is_none() => {
@@ -357,32 +403,46 @@ fn revoked_report(reg: &Registry, name: Option<&str>, choice: Option<&str>) {
                 }
                 _ => {}
             }
+            // An answer was given, and is not one of those: said, and
+            // the command fails.
+            if let Some(choice) = choice {
+                not_applied += 1;
+                eprintln!(
+                    "  --revoked {choice} was not applied to {} {}: {}",
+                    revoked.module,
+                    revoked.version,
+                    match open {
+                        Some(open) => format!("what can be said of it now is {open}"),
+                        None => "there is nothing to say of it here now".to_string(),
+                    }
+                );
+            }
             continue;
         };
+        // The answer it has already.
+        if revoked.choice.map(said) == choice && answered_before {
+            println!("  that is the answer it has: nothing changed");
+            continue;
+        }
         match reg.answer_revoked(&revoked.module, &revoked.version, answer) {
-            Ok(answered) => match answer {
-                Answer::Keep if !answered.revoked => println!("  turned on again"),
-                Answer::Keep => println!("  kept: it runs, though it was revoked"),
-                Answer::Wait => println!("  it stays installed, and is not loaded"),
-                Answer::Remove if answered.removed => println!("  removed"),
-                Answer::Remove => println!(
-                    "  removed where that version ran; another workspace runs another version"
-                ),
-                Answer::RollBack => {
-                    for (place, to) in &answered.rolled_back {
-                        println!("  rolled back to {to} in: {}", place_said(place));
-                    }
-                    for place in &answered.left {
-                        println!(
-                            "  nothing to roll back to in: {}; it stays turned off there",
-                            place_said(place)
-                        );
-                    }
+            Ok(answered) => {
+                if let Some(was) = answered.was.filter(|_| answered_before) {
+                    println!("  was: {}, now: {}", said(was), choice.unwrap_or_default());
                 }
-            },
-            Err(e) => println!("  not done: {e:#}"),
+                answered_said(answer, &answered);
+            }
+            Err(e) => {
+                not_applied += 1;
+                eprintln!("  not done: {e:#}");
+            }
         }
     }
+    // An answer for a module by its name, and nothing of it is revoked.
+    if let (Some(choice), Some(name), false) = (choice, named, matched) {
+        not_applied += 1;
+        eprintln!("--revoked {choice} was not applied: no installed version of {name} is revoked");
+    }
+    not_applied
 }
 
 /// Where the versions of `entry` run, for one that has none here: how
@@ -704,7 +764,7 @@ fn run() -> Result<()> {
             // First what was revoked, and the answer if one was given: a
             // version that is turned off is not what an update starts
             // from unasked.
-            revoked_report(&reg, name.as_deref(), revoked.as_deref());
+            let not_applied = revoked_report(&reg, name.as_deref(), revoked.as_deref());
             let report = reg.update(name.as_deref())?;
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {
@@ -724,7 +784,16 @@ fn run() -> Result<()> {
                     let why = format!("{:#}", explain_unsigned(why));
                     eprintln!("  {name}: {}", why.replace('\n', "\n    "));
                 }
+                if not_applied > 0 {
+                    bail!(
+                        "{count} module(s) could not be updated, and the answer about a \
+                         revoked version was not applied to {not_applied}"
+                    );
+                }
                 bail!("{count} module(s) could not be updated");
+            }
+            if not_applied > 0 {
+                bail!("the answer about a revoked version was not applied to {not_applied}");
             }
         }
         Command::Remove { name } => {

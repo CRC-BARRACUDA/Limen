@@ -63,6 +63,45 @@ pub fn revocation_needs(shown: &RevokedShown) -> Option<RevocationNeeds> {
         .then_some(RevocationNeeds::RollBackHere)
 }
 
+/// Whether the answer about this version can be given anew where Limen
+/// works now: it was "keep" or "leave it off", and it is still revoked.
+/// A later answer replaces an earlier one, and all four are open.
+pub fn revocation_reopens(shown: &RevokedShown) -> bool {
+    shown.here
+        && !shown.runs_in.is_empty()
+        && !shown.revoked.undone
+        && matches!(shown.revoked.choice, Some(Choice::Keep | Choice::Wait))
+}
+
+fn answerable_id() -> egui::Id {
+    egui::Id::new("limen_revocation_answerable")
+}
+
+fn ask_again_id() -> egui::Id {
+    egui::Id::new("limen_revocation_ask_again")
+}
+
+/// The modules whose card offers to change the answer, for this frame.
+pub(crate) fn set_answerable(ctx: &egui::Context, modules: HashSet<String>) {
+    ctx.data_mut(|d| d.insert_temp(answerable_id(), std::sync::Arc::new(modules)));
+}
+
+/// Whether the card of `module` offers to change the answer.
+pub(crate) fn answerable(ctx: &egui::Context, module: &str) -> bool {
+    ctx.data(|d| d.get_temp::<std::sync::Arc<HashSet<String>>>(answerable_id()))
+        .is_some_and(|modules| modules.contains(module))
+}
+
+/// The card's button was pressed: the question about `module` is asked
+/// again, at the end of this frame.
+pub(crate) fn ask_again(ctx: &egui::Context, module: &str) {
+    ctx.data_mut(|d| d.insert_temp(ask_again_id(), module.to_string()));
+}
+
+fn take_ask_again(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(ask_again_id()))
+}
+
 /// The words of the question, in the user's language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevocationAsking {
@@ -71,7 +110,10 @@ pub struct RevocationAsking {
     pub lead: String,
     /// The platform's reason, when it gave one.
     pub reason: Option<String>,
-    /// That it is off already, and nothing was removed.
+    /// The answer there is already, when the question is asked again.
+    pub was: Option<String>,
+    /// That it is off already, and nothing was removed — or, kept, that
+    /// it runs.
     pub stopped: String,
     /// Every workspace that runs it.
     pub runs_in: String,
@@ -120,7 +162,16 @@ pub fn revocation_asking(shown: &RevokedShown, names: &dyn Fn(&str) -> String) -
             "" => None,
             note => Some(i18n::t("revocation.reason").replace("{note}", note)),
         },
-        stopped: i18n::t("revocation.stopped"),
+        was: match (revoked.undone, revoked.choice) {
+            (false, Some(Choice::Keep)) => Some("revocation.was_keep"),
+            (false, Some(Choice::Wait)) => Some("revocation.was_wait"),
+            _ => None,
+        }
+        .map(|answer| i18n::t("revocation.was").replace("{answer}", &i18n::t(answer))),
+        stopped: i18n::t(match (revoked.undone, revoked.choice) {
+            (false, Some(Choice::Keep)) => "revocation.kept",
+            _ => "revocation.stopped",
+        }),
         runs_in: i18n::t("revocation.runs_in")
             .replace("{places}", &places_named(&shown.runs_in, names)),
         needed_by: (!shown.needed_by.is_empty()).then(|| {
@@ -178,6 +229,10 @@ pub fn revocation_dialog(
         }
         ui.add_space(10.0);
         ui.label(&asking.stopped);
+        if let Some(was) = &asking.was {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(was).strong());
+        }
         ui.add_space(6.0);
         ui.label(egui::RichText::new(&asking.runs_in).color(ui::color::TEXT_MUTED));
         if let Some(needed_by) = &asking.needed_by {
@@ -263,6 +318,25 @@ impl LimenApp {
         marks
     }
 
+    /// Ask about the revoked version of `module` again: it was kept, or
+    /// left off, and the user wants another answer. Whether there was
+    /// such a version to ask about.
+    pub(crate) fn answer_again(&mut self, module: &str) -> bool {
+        let Some(shown) = self
+            .revoked
+            .iter()
+            .find(|shown| shown.revoked.module == module && revocation_reopens(shown))
+            .cloned()
+        else {
+            return false;
+        };
+        let names = |id: &str| self.workspace_name(id);
+        let asking = revocation_asking(&shown, &names);
+        self.revocation = Some((shown, asking));
+        self.revocation_open = true;
+        true
+    }
+
     fn answer_revoked(&mut self, shown: &RevokedShown, answer: Answer) {
         let revoked = &shown.revoked;
         self.revocation_later
@@ -282,6 +356,21 @@ impl LimenApp {
     /// offer to finish a roll back where Limen works now. Called every
     /// frame, so that they can fade out.
     pub(crate) fn revocation_frame(&mut self, ctx: &egui::Context) {
+        // The cards that offer to change an answer, for the next frame;
+        // and the one whose button was pressed in this one.
+        set_answerable(
+            ctx,
+            self.revoked
+                .iter()
+                .filter(|shown| revocation_reopens(shown))
+                .map(|shown| shown.revoked.module.clone())
+                .collect(),
+        );
+        if let Some(module) = take_ask_again(ctx)
+            && !self.revocation_open
+        {
+            self.answer_again(&module);
+        }
         let put_off = |this: &Self, shown: &RevokedShown| {
             this.revocation_later
                 .contains(&(shown.revoked.module.clone(), shown.revoked.version.clone()))
