@@ -85,7 +85,6 @@ impl Stand {
         let home = tmp(tag);
         set_registry_cache_dir(home.clone());
         set_website(Some(web.site_api()));
-        website::let_organizations_through(false);
         web.open_to_anybody();
         web.members_only("/site/api/v1/workspaces/", "member-token");
         web.revoked(&[]);
@@ -253,9 +252,18 @@ fn signed_out_a_workspaces_module_runs_and_is_not_updated() {
     let report = expired.update(Some("org1/ac-own")).unwrap();
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert!(note_of(&report, "org1/ac-own").contains("sign in to check for updates"));
-    // It cannot be installed anew.
+    // It cannot be installed anew: signed out it is asked for as anybody
+    // asks, and a private version is there for nobody.
+    web.put(
+        "/site/api/v1/modules/org1/ac-own/versions/0.4.0",
+        404,
+        r#"{"error":"module_not_found","error_description":"No such module."}"#,
+    );
     let no = nobody[1].add("org1/ac-own@0.4.0").unwrap_err();
-    assert!(format!("{no:#}").contains("not signed in"), "{no:#}");
+    assert!(
+        format!("{no:#}").contains("no such module on the website: org1/ac-own"),
+        "{no:#}"
+    );
     // Signing out is not on record: signed in again, nothing is marked,
     // and the update comes.
     assert_eq!(stand.record(), None);

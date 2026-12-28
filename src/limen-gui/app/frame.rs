@@ -869,6 +869,7 @@ impl eframe::App for LimenApp {
                 categories_revealed_at,
                 vault_revealed_at,
                 category_filter,
+                official_only,
                 new_category,
                 modules_revealed_at,
                 shown_filter,
@@ -953,6 +954,7 @@ impl eframe::App for LimenApp {
                             &mut Categories {
                                 all: categories,
                                 filter: category_filter,
+                                official_only,
                             },
                         ),
                         Some(Tab::OpenPgp) => openpgp_page(ui, openpgp),

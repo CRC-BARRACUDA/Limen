@@ -58,7 +58,6 @@ impl Stand {
             .env("LIMEN_PLATFORM_URL", &self.api)
             .env("LIMEN_PLATFORM_CLIENT_ID", "limen-test")
             .env("LIMEN_WEBSITE_URL", &self.site)
-            .env_remove("LIMEN_ORGANIZATIONS")
             .stdin(std::process::Stdio::null())
             .current_dir(&self.home)
             .output()
@@ -247,11 +246,17 @@ fn a_private_module_is_installed_and_updated_in_the_workspace() {
     };
     let add = ["add", "org1/vault-probe", "--trust-key", key.fingerprint];
 
-    // No workspace: this Limen installs no organization's module.
+    // No workspace: asked for as anybody asks, and a private module is
+    // there for nobody.
+    web.put(
+        "/site/api/v1/modules/org1/vault-probe/versions/latest",
+        404,
+        r#"{"error":"module_not_found","error_description":"No such module."}"#,
+    );
     let (out, said) = stand.limen(&add);
     assert!(!out.status.success(), "{said}");
     assert!(
-        said.contains("not supported in this version of Limen yet"),
+        said.contains("no such module on the website: org1/vault-probe"),
         "{said}"
     );
     assert_eq!(version(), None);

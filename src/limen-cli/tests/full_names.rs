@@ -371,13 +371,14 @@ fn a_name_alone_is_the_teams_in_every_command() {
     // organization's is not asked about. (The website here is not there.)
     let (_, said) = limen(&home, &["update", "sysinfo"]);
     assert!(!said.contains("org1"), "{said}");
-    // The organization's, by its full name, is updated in a workspace —
-    // none is current here — and never from the team's catalogue.
+    // The organization's, by its full name, is asked about as the
+    // organization's — the website here is not there, and that is what
+    // is said — and never from the team's catalogue.
     let (out, said) = limen(&home, &["update", "org1/sysinfo"]);
     assert!(
-        out.status.success()
-            && said.contains("org1/sysinfo: an organization's module")
-            && said.contains("none is the current one"),
+        !out.status.success()
+            && said.contains("org1/sysinfo: the website is unavailable")
+            && said.contains("/modules/org1/sysinfo/versions/latest"),
         "{said}"
     );
     assert!(!said.contains("barracuda"), "{said}");

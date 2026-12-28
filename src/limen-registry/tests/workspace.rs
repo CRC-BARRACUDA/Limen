@@ -177,7 +177,6 @@ fn a_member_installs_and_updates_a_private_module_and_nobody_else_can() {
     let (_held, web) = site();
     let home = tmp("ws-install");
     set_registry_cache_dir(home.clone());
-    website::let_organizations_through(false);
     let org1 = Org::new("org1", "Org One");
     let key = Signer::new("org1");
     // Everything under a workspace is its members': the module, its
@@ -208,17 +207,23 @@ fn a_member_installs_and_updates_a_private_module_and_nobody_else_can() {
         );
     };
 
-    // With no workspace: this Limen installs no organization's module,
-    // and asks nobody.
+    // With no workspace: asked for as anybody asks, and a private module
+    // is not there for anybody.
+    web.put(
+        "/site/api/v1/modules/org1/vault-probe/versions/latest",
+        404,
+        r#"{"error":"module_not_found","error_description":"No such module."}"#,
+    );
     let no = Registry::new(&home)
         .with_keys(team_keys())
         .add("org1/vault-probe")
         .unwrap_err();
     assert!(
         no.to_string()
-            .contains("not supported in this version of Limen yet"),
+            .contains("no such module on the website: org1/vault-probe"),
         "{no:#}"
     );
+    nothing_installed();
     // In the workspace, signed in as somebody who is not a member of it:
     // told that, and nothing of the module arrives.
     let no = member_of(&home, "another-token", &org1, &key)
@@ -445,7 +450,6 @@ fn an_organizations_public_version_holds_no_native_code_whatever_it_says() {
     let member = || anybody().in_workspace(DEV, Arc::new(Bearer("member-token")));
 
     // To anybody (the public address, as a later Limen will ask).
-    website::let_organizations_through(true);
     for (dir, why) in [
         (&elf, "it holds vendor/helper.dat, native code (ELF)"),
         (
@@ -506,7 +510,6 @@ fn an_organizations_public_version_holds_no_native_code_whatever_it_says() {
         asked.downcast_ref::<OrganizationQuestion>().is_some(),
         "{asked:#}"
     );
-    website::let_organizations_through(false);
 
     // To a member: a public version is as public there, and "private"
     // said of it is believed of the workspace's own address only.
@@ -576,7 +579,6 @@ fn a_dependency_on_another_owners_module_goes_by_that_owners_rules() {
     let (_held, web) = site();
     let home = tmp("ws-deps");
     set_registry_cache_dir(home.clone());
-    website::let_organizations_through(false);
     web.open_to_anybody();
     web.members_only("/site/api/v1/workspaces/", "member-token");
     let (org1, org2) = (Org::new("org1", "Org One"), Org::new("org2", "Org Two"));
@@ -797,7 +799,6 @@ fn each_workspace_runs_its_own_version_and_switching_downloads_nothing() {
     let (_held, web) = site();
     let home = tmp("ws-versions");
     set_registry_cache_dir(home.clone());
-    website::let_organizations_through(false);
     web.open_to_anybody();
     web.members_only("/site/api/v1/workspaces/", "member-token");
     let org1 = Org::new("org1", "Org One");
@@ -992,7 +993,6 @@ fn never_downgrade_is_a_rule_of_one_workspace() {
     let (_held, web) = site();
     let home = tmp("ws-floor");
     set_registry_cache_dir(home.clone());
-    website::let_organizations_through(false);
     web.open_to_anybody();
     web.members_only("/site/api/v1/workspaces/", "member-token");
     let org1 = Org::new("org1", "Org One");
@@ -1110,7 +1110,6 @@ fn a_dependency_is_resolved_among_the_versions_of_the_same_workspace() {
     let (_held, web) = site();
     let home = tmp("ws-needs");
     set_registry_cache_dir(home.clone());
-    website::let_organizations_through(false);
     web.open_to_anybody();
     web.members_only("/site/api/v1/workspaces/", "member-token");
     let org1 = Org::new("org1", "Org One");

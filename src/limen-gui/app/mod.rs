@@ -148,6 +148,8 @@ pub struct LimenApp {
     /// The category the Modules page is narrowed to, if any. Not persisted —
     /// it is where you are looking, like the search box, not a preference.
     pub(crate) category_filter: Option<String>,
+    /// The list of modules shows only what the Limen team publishes.
+    pub(crate) official_only: bool,
     /// What is typed in the "new category" box on a card's menu.
     pub(crate) new_category: String,
     /// When the Categories page was last shown, so its blocks can cascade in.
@@ -484,6 +486,7 @@ impl LimenApp {
                 })
                 .unwrap_or_default(),
             category_filter: None,
+            official_only: false,
             new_category: String::new(),
             categories_revealed_at: None,
             vault_revealed_at: None,

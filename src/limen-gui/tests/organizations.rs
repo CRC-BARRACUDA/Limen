@@ -80,7 +80,6 @@ fn the_window_asks_before_an_organizations_module_and_no_is_the_answer() {
     // The only test in this binary that reads it.
     unsafe { std::env::set_var("LIMEN_HOME", &home) };
     limen_registry::set_registry_cache_dir(home.clone());
-    limen_registry::website::let_organizations_through(true);
 
     let (_held, web) = site();
     let (org1, org2) = (Org::new("org1", "Org One"), Org::new("org2", "Org Two"));
@@ -236,7 +235,6 @@ fn the_window_asks_before_an_organizations_module_and_no_is_the_answer() {
         .filter(|path| !path.starts_with("/site/api/v1"))
         .collect();
     assert_eq!(elsewhere, Vec::<String>::new());
-    limen_registry::website::let_organizations_through(false);
     let _ = std::fs::remove_dir_all(&home);
 }
 

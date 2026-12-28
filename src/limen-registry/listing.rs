@@ -52,21 +52,38 @@ pub struct RemoteOwner {
 
 /// The modules there are to install on this machine, by name.
 ///
-/// The catalogue's, of the team's: a module that does not run on this system
-/// is left out, and so is a native one with no library for this machine —
-/// told from the catalogue itself, with no request per module. The card's
-/// words come in the language Limen is shown in, or in English.
+/// The catalogue's, as anybody is shown it with no sign-in: the team's
+/// modules, and the organizations' public ones, each with whose it is. A
+/// module that does not run on this system is left out, and so is a
+/// native one with no library for this machine — told from the catalogue
+/// itself, with no request per module — and one of an owner of a kind
+/// this Limen does not know. The card's words come in the language Limen
+/// is shown in, or in English.
 ///
 /// An error is the website's: it cannot be asked, or says to ask later.
 /// There is nowhere else to ask.
 pub fn list_modules(wait: Wait) -> Result<Vec<RemoteModule>, WebError> {
-    Ok(shown(website::team_modules(wait)?))
+    Ok(shown(known_owners(website::catalogue(wait)?)))
 }
 
 /// [`list_modules`], from the catalogue as it was last read: no request.
 /// Empty when it never was.
 pub fn remembered_modules() -> Vec<RemoteModule> {
-    shown(website::remembered_team_modules())
+    shown(known_owners(website::remembered_catalogue()))
+}
+
+/// Those of the team and of organizations: an owner of another kind is
+/// one this Limen cannot name, ask about or check the keys of.
+fn known_owners(listed: Vec<website::CatalogueEntry>) -> Vec<website::CatalogueEntry> {
+    listed
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                m.owner,
+                website::Owner::Team | website::Owner::Workspace { .. }
+            )
+        })
+        .collect()
 }
 
 /// The modules there are to install for a member of a workspace: the
@@ -79,18 +96,7 @@ pub fn remembered_modules() -> Vec<RemoteModule> {
 pub fn list_modules_in(
     member: &website::Member,
 ) -> Result<Vec<RemoteModule>, website::MemberError> {
-    let listed = website::catalogue_in(member)?;
-    Ok(shown(
-        listed
-            .into_iter()
-            .filter(|m| {
-                matches!(
-                    m.owner,
-                    website::Owner::Team | website::Owner::Workspace { .. }
-                )
-            })
-            .collect(),
-    ))
+    Ok(shown(known_owners(website::catalogue_in(member)?)))
 }
 
 fn shown(listed: Vec<website::CatalogueEntry>) -> Vec<RemoteModule> {

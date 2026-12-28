@@ -4,8 +4,9 @@
 //! whatever the key is, and no answer installs a module that is not signed
 //! by the organization itself.
 //!
-//! The install of an organization's module is open in a debug build with
-//! `LIMEN_ORGANIZATIONS=1` only; the last test is the build without it.
+//! Nobody is signed in in any of these: there is no keychain and no
+//! platform in the environment. An organization's public module is for
+//! anybody, after they agreed to its publisher.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -17,21 +18,20 @@ use limen_sign::testing::Signer;
 mod support;
 use support::{Fake, Org, copy, module, signed_as, signed_as_the_team, site, team, tmp};
 
-fn cli(web: &Fake, home: &Path, open: bool) -> Command {
+fn cli(web: &Fake, home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_limen-cli"));
     cmd.env("LIMEN_HOME", home)
         .env("LIMEN_WEBSITE_URL", web.site_api())
-        .env_remove("LIMEN_ORGANIZATIONS")
+        .env_remove("LIMEN_KEYCHAIN_FILE")
+        .env_remove("LIMEN_PLATFORM_URL")
+        .env_remove("LIMEN_PLATFORM_CLIENT_ID")
         .current_dir(home);
-    if open {
-        cmd.env("LIMEN_ORGANIZATIONS", "1");
-    }
     cmd
 }
 
 /// Run with no terminal: both streams, and how it ended.
 fn limen(web: &Fake, home: &Path, args: &[&str]) -> (Output, String) {
-    let out = cli(web, home, true)
+    let out = cli(web, home)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -75,7 +75,6 @@ sys.exit(0 if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 else 1)
         .args(args)
         .env("LIMEN_HOME", home)
         .env("LIMEN_WEBSITE_URL", web.site_api())
-        .env("LIMEN_ORGANIZATIONS", "1")
         .current_dir(home);
     let out = python.output().ok()?;
     Some((
@@ -464,37 +463,87 @@ fn the_agreements_are_listed_and_taken_back() {
     assert!(!home.join("modules/org1/kept/2.0.0").exists());
 }
 
-/// Without the switch — every Limen that is given out — an organization's
-/// module is not installed, flag or no flag, and the website is not asked.
+/// Nobody signed in: an organization's public module is installed after
+/// agreeing once — here with `--trust-key`, there being no terminal to
+/// be asked in. Its update and its next module come with no flag, and
+/// nothing is asked with a token.
 #[test]
-fn without_the_switch_it_is_not_installed_at_all() {
+fn with_no_sign_in_it_is_installed_after_agreeing_once() {
     let (_held, web) = site();
-    let home = tmp("cli-orgs-closed");
+    let home = tmp("cli-orgs-open");
     let org1 = Org::new("org1", "Org One");
     let key = Signer::new("org1");
     web.keys_of(&org1, &[(&key, "active")]);
-    let theirs = tree("shut", "1.0.0", "org1");
-    web.publish_of(
-        &org1,
-        "shut",
-        "1.0.0",
-        &theirs,
-        Some(&signed_as(&key, "org1", &theirs)),
-    );
-    for args in [
-        vec!["add", "org1/shut"],
-        vec!["add", "org1/shut", "--trust-key", key.fingerprint],
-    ] {
-        let out = cli(web, &home, false).args(&args).output().unwrap();
-        let said =
-            String::from_utf8_lossy(&[out.stdout.as_slice(), out.stderr.as_slice()].concat())
-                .into_owned();
-        assert!(!out.status.success(), "{said}");
-        assert!(
-            said.contains("not supported in this version of Limen yet"),
-            "{said}"
+    web.revoked(&[]);
+    let publish = |name: &str, version: &str| {
+        let theirs = tree(name, version, "org1");
+        web.publish_of(
+            &org1,
+            name,
+            version,
+            &theirs,
+            Some(&signed_as(&key, "org1", &theirs)),
         );
-        nothing_installed(&home);
-    }
-    assert!(web.asked("/shut/").is_empty(), "the website was not asked");
+    };
+    publish("shut", "1.0.0");
+    let version = |name: &str| {
+        let lock = Lockfile::load(&home.join("limen.lock")).unwrap_or_default();
+        lock.by_id(&format!("org1/{name}"))
+            .map(|e| e.version().to_string())
+    };
+
+    // No terminal and no flag: asked about, and not installed.
+    let (out, said) = limen(web, &home, &["add", "org1/shut"]);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("Org One") && said.contains("--trust-key"),
+        "{said}"
+    );
+    assert!(!said.contains("needs a newer Limen"), "{said}");
+    nothing_installed(&home);
+
+    // Agreed, by the fingerprint of its key: installed, and it runs.
+    let (out, said) = limen(
+        web,
+        &home,
+        &["add", "org1/shut", "--trust-key", key.fingerprint],
+    );
+    assert!(out.status.success(), "{said}");
+    assert_eq!(version("shut").as_deref(), Some("1.0.0"));
+    let (out, said) = limen(web, &home, &["modules"]);
+    assert!(
+        out.status.success() && said.lines().any(|l| l.starts_with("org1/shut ")),
+        "{said}"
+    );
+    let (out, said) = limen(web, &home, &["list"]);
+    let line = said
+        .lines()
+        .find(|l| l.starts_with("org1/shut "))
+        .unwrap_or_default();
+    assert!(
+        out.status.success() && line.contains("the organization org1"),
+        "{said}"
+    );
+    assert!(!line.contains('['), "nothing is said against it: {line}");
+
+    // Agreed once: its update, and another module of theirs, with no flag.
+    publish("shut", "1.1.0");
+    let (out, said) = limen(web, &home, &["update"]);
+    assert!(
+        out.status.success() && said.contains("updated 1 module(s)"),
+        "{said}"
+    );
+    assert_eq!(version("shut").as_deref(), Some("1.1.0"));
+    publish("next", "0.1.0");
+    let (out, said) = limen(web, &home, &["add", "org1/next"]);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(version("next").as_deref(), Some("0.1.0"));
+
+    assert!(
+        web.requests("/org1/")
+            .iter()
+            .chain(&web.requests("/id-of-org1/"))
+            .all(|head| !head.contains("Authorization")),
+        "no sign-in was sent"
+    );
 }

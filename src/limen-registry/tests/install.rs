@@ -475,9 +475,17 @@ fn a_repository_is_refused_and_the_name_is_suggested() {
     );
     let reg = registry();
     // `a/b` is an owner and a name on the website, never a repository on
-    // GitHub: a module of another publisher, which this Limen does not
-    // install. Said as that — not as "not found" — and nobody is asked.
-    let asked = web.requests("").len();
+    // GitHub: a module of another publisher, asked for there as that.
+    // The website has none of these.
+    let none = r#"{"error":"module_not_found","error_description":"No such module."}"#;
+    for at in [
+        "someone/limen-web-outside/versions/latest",
+        "someone/limen-web-outside/versions/v0.3.0",
+        "someone/limen-web-outside/versions/0.3.0",
+        "org1/scan/versions/latest",
+    ] {
+        web.put(&format!("{P}/modules/{at}"), 404, none);
+    }
     for (reference, full) in [
         ("someone/limen-web-outside", "someone/limen-web-outside"),
         (
@@ -488,16 +496,15 @@ fn a_repository_is_refused_and_the_name_is_suggested() {
     ] {
         let err = format!("{:#}", reg.add(reference).unwrap_err());
         assert!(
-            err.contains(&format!("{full} is a module of another publisher"))
-                && err.contains("not supported in this version of Limen yet"),
+            err.contains(&format!("no such module on the website: {full}")),
             "{err}"
         );
-        assert!(
-            !err.contains("no such module") && !err.contains("GitHub"),
-            "{err}"
-        );
+        assert!(!err.contains("GitHub"), "{err}");
     }
-    assert_eq!(web.requests("").len(), asked, "nobody was asked");
+    assert!(
+        web.requests("").iter().all(|head| !head.contains("github")),
+        "nothing was asked of GitHub"
+    );
     // A repository's address: Limen no longer installs from GitHub, and a
     // module of the team's is added by its name.
     for reference in [
@@ -880,7 +887,7 @@ fn official_is_the_teams_signature_on_the_teams_module_unchanged() {
 }
 
 #[test]
-fn an_organizations_module_is_not_installed_by_this_limen() {
+fn an_organizations_module_is_asked_for_by_its_full_name_only() {
     let (_held, web) = site();
     let at = format!("{P}/modules/org1/scan/versions");
     let document = r#"{"name":"scan","owner":{"kind":"workspace","id":"w1","slug":"org1","name":"One"},
@@ -888,24 +895,15 @@ fn an_organizations_module_is_not_installed_by_this_limen() {
     web.put(&format!("{at}/latest"), 200, document);
     web.put(&format!("{at}/2.0.0"), 200, document);
 
-    // By its full name, from the command line: said, and nothing fetched —
-    // the website may publish such modules before a Limen that knows about
-    // organizations is out.
-    for err in [
-        registry().add("org1/scan").unwrap_err(),
-        registry().add("org1/scan@2.0.0").unwrap_err(),
-    ] {
-        let err = format!("{err:#}");
-        assert!(
-            err.contains("org1/scan is a module of another publisher (org1)")
-                && err.contains("not supported in this version of Limen yet"),
-            "{err}"
-        );
+    // By its full name it is asked for as the organization's. This one
+    // has no files to give and no signature: nothing of it is installed.
+    for reg in [registry(), registry()] {
+        let err = format!("{:#}", reg.add("org1/scan").unwrap_err());
+        assert!(err.contains("scan 2.0.0"), "{err}");
+        assert!(reg.list().unwrap().is_empty());
+        assert!(!reg.modules_dir().join("org1").exists());
     }
-    assert!(
-        web.asked(&at).is_empty(),
-        "nothing was asked for, or downloaded"
-    );
+    assert!(!web.asked(&at).is_empty(), "asked for as org1's");
 
     // The name alone is the team's module, and is asked for as the team's:
     // there is none, and the organization's is not taken for it.

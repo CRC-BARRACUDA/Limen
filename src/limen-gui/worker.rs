@@ -507,8 +507,12 @@ impl InWorkspace {
         // What the website said last of a module the user's access to
         // has ended since is not an update to offer.
         let ended = not_updated_now(self);
-        newer
-            .iter()
+        // And what anybody is shown as newer, of the organizations'
+        // modules that are the same for everybody: with no workspace,
+        // and signed out, that is all there is to go by.
+        let mut all = self.registry().public_updates(ask).unwrap_or_default();
+        all.extend(newer.iter().map(|(id, to)| (id.clone(), to.clone())));
+        all.iter()
             .filter(|(id, _)| !ended.contains_key(*id))
             .filter(|(id, to)| {
                 refs.iter()

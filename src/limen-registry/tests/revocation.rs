@@ -91,7 +91,6 @@ fn a_revoked_version_is_installed_and_not_loaded() {
     let (_held, web) = site();
     let home = tmp("rv-state");
     set_registry_cache_dir(home.clone());
-    website::let_organizations_through(false);
     web.open_to_anybody();
     web.members_only("/site/api/v1/workspaces/", "member-token");
     let org1 = Org::new("org1", "Org One");
@@ -225,7 +224,6 @@ impl Stand {
     fn new(web: &Fake, tag: &'static str) -> Stand {
         let home = tmp(tag);
         set_registry_cache_dir(home.clone());
-        website::let_organizations_through(false);
         web.open_to_anybody();
         web.members_only("/site/api/v1/workspaces/", "member-token");
         let stand = Stand {
@@ -825,7 +823,6 @@ fn the_teams_own_module_is_revoked_like_any_other() {
     let (_held, web) = site();
     let home = tmp("rt");
     set_registry_cache_dir(home.clone());
-    website::let_organizations_through(false);
     web.open_to_anybody();
     web.revoked(&[]);
     let nobody = Registry::new(&home).with_keys(team_keys());

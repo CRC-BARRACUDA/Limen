@@ -41,15 +41,6 @@ pub(crate) fn no_repositories(reference: &str) -> String {
     )
 }
 
-/// What a module of another owner than the team is answered with: the
-/// website may have it, and this Limen does not install it.
-pub(crate) fn no_other_publishers(owner: &str, name: &str) -> String {
-    format!(
-        "{owner}/{name} is a module of another publisher ({owner}): modules of other publishers are \
-         not supported in this version of Limen yet"
-    )
-}
-
 impl SourceSpec {
     /// Parse a user-supplied ref: an existing/`./`/`/`/`file:` path is a
     /// [`SourceSpec::Path`], a name a module of the website's. A repository
@@ -92,11 +83,17 @@ impl SourceSpec {
                     requirement: None,
                 })
             }
+            // Another publisher's: by its full name, as it is asked for.
             limen_proto::Dependency::Module {
                 owner: Some(owner),
                 name,
-                ..
-            } => bail!("{}", no_other_publishers(&owner, &name)),
+                requirement,
+            } => Ok(Wanted {
+                source: SourceSpec::Website {
+                    name: format!("{owner}/{name}"),
+                },
+                requirement: Some(requirement),
+            }),
             limen_proto::Dependency::Module {
                 owner: None,
                 name,

@@ -394,17 +394,22 @@ fn the_repository_form_is_refused_with_the_line_to_change() {
             "[dependencies]\nd6-base = \"*\"\n\"barracuda/d6-base\" = \">=1\"\n",
             "[dependencies] names d6-base twice, as barracuda/d6-base and as d6-base: keep one of the lines",
         ),
-        // Another publisher's: read, and not installed by this Limen.
+        // Another publisher's: asked for by its full name, and the
+        // website shows nobody such a module.
         (
             "[dependencies]\n\"org1/d6-scan\" = \">=1.0\"\n",
-            "it needs org1/d6-scan is a module of another publisher (org1): modules of other \
-             publishers are not supported in this version of Limen yet",
+            "org1/d6-scan is not a module you are shown. Nothing was installed",
         ),
     ] {
         published(web, "d6-needs", &[("1.0.0", lines, None)]);
+        web.put(
+            &format!("{P}/modules/org1/d6-scan"),
+            404,
+            r#"{"error":"module_not_found","error_description":"No such module."}"#,
+        );
         let said = error(reg.add("d6-needs"));
         assert!(
-            said.starts_with("d6-needs 1.0.0 was not installed: ") && said.contains(change),
+            said.contains("d6-needs 1.0.0") && said.contains(change),
             "{lines}\n{said}"
         );
         assert!(installed(&reg).is_empty(), "{lines}");
@@ -434,7 +439,7 @@ fn the_repository_form_is_refused_with_the_line_to_change() {
         )],
     );
     reg.add("d6-opt").unwrap();
-    assert!(web.asked("d6-scan").is_empty() && web.asked("d6-base").is_empty());
+    assert!(web.asked("d6-base").is_empty());
     assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 
@@ -535,12 +540,19 @@ fn an_optional_dependency_is_installed_by_name_when_asked_for() {
             && said.contains("Change the line to: d9-old = \"*\""),
         "{said}"
     );
+    // Another publisher's is asked for by its full name: the website
+    // shows nobody such a module, and that is said.
+    web.put(
+        &format!("{P}/modules/org1/d9-scan"),
+        404,
+        r#"{"error":"module_not_found","error_description":"No such module."}"#,
+    );
     let said = error(reg.add_dependency("org1/d9-scan", &entry("org1/d9-scan"), &owner));
     assert!(
-        said.contains("org1/d9-scan is a module of another publisher (org1)"),
+        said.contains("org1/d9-scan is not a module you are shown"),
         "{said}"
     );
-    assert!(web.asked("d9-old").is_empty() && web.asked("d9-scan").is_empty());
+    assert!(web.asked("d9-old").is_empty());
     assert_eq!(asked_elsewhere(web), Vec::<String>::new());
 }
 

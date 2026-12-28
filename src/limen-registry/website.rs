@@ -805,37 +805,24 @@ impl<'de> Deserialize<'de> for Owner {
     }
 }
 
-/// What installing or showing a module with this owner needs that this Limen
-/// does not have. Until Limen knows about organizations — their keys, the
-/// question asked before the first install — only the team's modules are
-/// shown and installed; the website may publish the others before then.
-pub fn needs_newer_limen(name: &str, owner: &Owner) -> Option<String> {
-    (!owner.is_team())
-        .then(|| format!("{name} is published by {owner}: installing it needs a newer Limen"))
-}
-
-/// Whether an organization's module may be installed at all, when it is
-/// asked for by its full name. Not yet: the workspace it is taken in, and
-/// what stops a revoked version, are not built, so every Limen that is
-/// given out answers "needs a newer Limen". A debug build with
-/// `LIMEN_ORGANIZATIONS=1` in its environment lets the install through,
-/// so that what guards it — the owner's keys, the user's agreement — can be
-/// tried end to end before the rest is there. A release build does not
-/// read the variable.
-pub fn organizations_installable() -> bool {
-    cfg!(debug_assertions)
-        && (LET_THROUGH.load(std::sync::atomic::Ordering::SeqCst)
-            || std::env::var("LIMEN_ORGANIZATIONS").is_ok_and(|v| v == "1"))
-}
-
-static LET_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// [`organizations_installable`], said by a test in this process — which
-/// cannot change its own environment under other tests. Nothing in a
-/// release build.
-#[doc(hidden)]
-pub fn let_organizations_through(yes: bool) {
-    LET_THROUGH.store(yes, std::sync::atomic::Ordering::SeqCst);
+/// Why a module asked for by its name alone is not installed: a name
+/// alone is the team's module, and what the website has under it is
+/// another publisher's. That one is asked for by its full name — which
+/// is what brings the question about its publisher before anything of
+/// it is installed. An owner of a kind this Limen does not know has no
+/// name to ask by.
+pub fn not_the_teams(name: &str, owner: &Owner) -> Option<String> {
+    match owner {
+        Owner::Team => None,
+        Owner::Workspace { slug, .. } => Some(format!(
+            "{name} is published by {owner}, not by the Limen team: it is installed by its \
+             full name, {slug}/{name}"
+        )),
+        Owner::Unknown(_) => Some(format!(
+            "{name} is published by {owner}: this Limen does not know that kind of publisher, \
+             and does not install its modules"
+        )),
+    }
 }
 
 fn public() -> String {
@@ -1138,10 +1125,10 @@ pub fn random() -> u64 {
         .finish()
 }
 
-/// The catalogue's modules this Limen shows and installs: the team's.
+/// The catalogue's modules of the team: what a name alone means.
 ///
-/// One with another owner, or an owner of a kind not known here, is left
-/// out — see [`needs_newer_limen`].
+/// One with another owner is not among them — it goes by its full name
+/// ([`not_the_teams`]).
 pub fn team_modules(wait: Wait) -> R<Vec<CatalogueEntry>> {
     Ok(catalogue(wait)?
         .into_iter()

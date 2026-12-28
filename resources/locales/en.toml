@@ -136,6 +136,8 @@ all = "All"
 favorites = "Favourites"
 installed = "Installed"
 available = "Available"
+official = "Official only"
+official_hint = "Show only the modules the Limen team publishes. Modules of organizations, and your own, are hidden."
 
 [tabstrip]
 

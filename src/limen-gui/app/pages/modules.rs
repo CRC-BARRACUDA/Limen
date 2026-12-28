@@ -12,6 +12,21 @@ pub(crate) struct Categories<'a> {
     pub all: &'a BTreeMap<String, BTreeSet<String>>,
     /// The category the list is narrowed to, if any.
     pub filter: &'a mut Option<String>,
+    /// Only what the Limen team publishes is shown: one more way of
+    /// narrowing the list, beside those chips.
+    pub official_only: &'a mut bool,
+}
+
+/// Whether an installed module is the team's as it was signed: what
+/// "official only" keeps. An organization's, the user's own copy, and
+/// one whose files were changed are not.
+pub fn is_official(standing: Option<&(limen_registry::Standing, String)>) -> bool {
+    matches!(standing, Some((limen_registry::Standing::Official, _)))
+}
+
+/// Whether a module on offer is the team's: it has no other publisher.
+pub fn offered_by_the_team(module: &RemoteModule) -> bool {
+    module.owner.is_none()
 }
 
 /// The Modules page — a Zed-Extensions-style list: installed modules plus the
@@ -86,6 +101,14 @@ pub(crate) fn modules_page(
             if ui::chip(ui, &i18n::t(key), *filter == value).clicked() {
                 *filter = value;
             }
+        }
+        // Whose: only the Limen team's, or everybody's.
+        ui.add_space(6.0);
+        if ui::chip(ui, &i18n::t("modules.filter.official"), *cats.official_only)
+            .on_hover_text(i18n::t("modules.filter.official_hint"))
+            .clicked()
+        {
+            *cats.official_only = !*cats.official_only;
         }
         // The categories dropdown sits with the filters because that is what it
         // is: another way of narrowing the same list. Only shown once there is a
@@ -184,6 +207,9 @@ pub(crate) fn modules_page(
             if *filter == ModuleFilter::Favorites && !favorites.contains(&m.name) {
                 continue;
             }
+            if *cats.official_only && !is_official(standing.get(&m.name)) {
+                continue;
+            }
             if let Some(cat) = cats.filter.as_deref()
                 && !cats.all.get(cat).is_some_and(|ms| ms.contains(&m.name))
             {
@@ -242,6 +268,7 @@ pub(crate) fn modules_page(
                 || cats.filter.is_some()
                 || installed_names.contains(r.name.as_str())
                 || !remote_matches(r, &terms)
+                || (*cats.official_only && !offered_by_the_team(r))
             {
                 continue;
             }
@@ -924,6 +951,7 @@ mod entrance {
                         &mut Categories {
                             all: &std::collections::BTreeMap::new(),
                             filter: &mut None,
+                            official_only: &mut false,
                         },
                     );
                 });
@@ -1016,6 +1044,12 @@ mod no_answer {
         }
     }
 
+    thread_local! {
+        /// "Official only", as the page drawn by [`frame`] has it: a test
+        /// sets it for its own thread.
+        static OFFICIAL_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// The page long after it was arrived at, so that everything is there.
     fn frame(
         ctx: &egui::Context,
@@ -1071,6 +1105,7 @@ mod no_answer {
                     &mut Categories {
                         all: &std::collections::BTreeMap::new(),
                         filter: &mut None,
+                        official_only: &mut OFFICIAL_ONLY.get(),
                     },
                 );
             });
@@ -1173,6 +1208,57 @@ mod no_answer {
             "{:?}",
             page.texts
         );
+    }
+
+    /// With no sign-in the list has the organizations' public modules
+    /// beside the team's, each with whose it is; "official only" leaves
+    /// the team's. It is a chip of the page, and is said in words.
+    #[test]
+    fn official_only_leaves_the_teams_modules() {
+        let ctx = egui::Context::default();
+        ui::apply_theme(&ctx);
+        let theirs = RemoteModule {
+            name: "org1/probe".into(),
+            owner: Some(limen_registry::RemoteOwner {
+                slug: "org1".into(),
+                name: "Org One".into(),
+                gone: false,
+            }),
+            ..listed("org1/probe")
+        };
+        let remote = [listed("alpha"), theirs];
+        let by = i18n::t("modules.by_organization").replace("{name}", "Org One");
+        let chip = i18n::t("modules.filter.official");
+        assert_ne!(chip, "modules.filter.official");
+        let _ = frame(&ctx, &remote, &None, false, false, vec![]);
+        let page = frame(&ctx, &remote, &None, false, false, vec![]);
+        assert!(page.says(&chip), "{:?}", page.texts);
+        assert!(page.says("alpha") && page.says("org1/probe") && page.says(&by));
+        // Not private: nobody is signed in, and it is anybody's.
+        assert!(!page.says(&i18n::t("modules.mark_private")));
+
+        OFFICIAL_ONLY.set(true);
+        let _ = frame(&ctx, &remote, &None, false, false, vec![]);
+        let page = frame(&ctx, &remote, &None, false, false, vec![]);
+        OFFICIAL_ONLY.set(false);
+        assert!(page.says("alpha"), "{:?}", page.texts);
+        assert!(
+            !page.says("org1/probe") && !page.says(&by),
+            "{:?}",
+            page.texts
+        );
+
+        // What it keeps: the team's on offer, and of what is installed
+        // the team's as it was signed — not an organization's, not the
+        // user's own copy, not one whose files were changed.
+        use limen_registry::Standing;
+        assert!(offered_by_the_team(&remote[0]) && !offered_by_the_team(&remote[1]));
+        let of = |standing: Standing| (standing, String::new());
+        assert!(is_official(Some(&of(Standing::Official))));
+        for other in [Standing::ThirdParty, Standing::Local, Standing::Modified] {
+            assert!(!is_official(Some(&of(other))));
+        }
+        assert!(!is_official(None));
     }
 
     /// "Try again" asks again — once, and not while the answer is awaited.

@@ -298,8 +298,7 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
         "no owner said: nobody's that is known here"
     );
 
-    // What is shown and installed until Limen knows about organizations:
-    // the team's, with a repository or without.
+    // What a name alone means: the team's, with a repository or without.
     let shown = |listed: Vec<website::CatalogueEntry>| {
         listed.into_iter().map(|m| m.name).collect::<Vec<_>>()
     };
@@ -317,10 +316,15 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
         .iter()
         .map(|m| (m.name.as_str(), m.repo.as_str(), m.url.as_str()))
         .collect();
+    // What is shown, with no sign-in: the team's and the organizations',
+    // each of these by its full name and with whose it is. An owner of a
+    // kind not known here, and one with none, are not shown.
     assert_eq!(
         cards,
         [
             ("bare", "", ""),
+            ("org1/scan", "", ""),
+            ("org2/gone", "", ""),
             (
                 "probe",
                 "CRC-BARRACUDA/limen-probe",
@@ -328,6 +332,19 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
             )
         ]
     );
+    let cards = limen_registry::list_modules(Wait::Yes).unwrap();
+    assert!(cards[0].owner.is_none() && cards[3].owner.is_none());
+    let theirs = cards[1].owner.as_ref().unwrap();
+    assert_eq!(
+        (theirs.slug.as_str(), theirs.name.as_str(), theirs.gone),
+        ("org1", "Organization One", false)
+    );
+    assert!(cards[2].owner.as_ref().unwrap().gone);
+    let kept: Vec<String> = limen_registry::remembered_modules()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(kept, ["bare", "org1/scan", "org2/gone", "probe"]);
 
     // A module and a version say whose they are too, and need no repository.
     web.put(
@@ -354,11 +371,21 @@ fn the_catalogue_is_read_as_the_website_writes_it_now() {
         (version.repo.as_str(), version.signature.as_deref()),
         ("", None)
     );
+    // A name alone is the team's module: another publisher's is asked
+    // for by its full name, and that is what is said.
     assert_eq!(
-        website::needs_newer_limen("scan", &version.owner).as_deref(),
-        Some("scan is published by the organization One: installing it needs a newer Limen")
+        website::not_the_teams("scan", &version.owner).as_deref(),
+        Some(
+            "scan is published by the organization One, not by the Limen team: it is \
+             installed by its full name, org1/scan"
+        )
     );
-    assert_eq!(website::needs_newer_limen("probe", &Owner::Team), None);
+    assert_eq!(website::not_the_teams("probe", &Owner::Team), None);
+    assert!(
+        website::not_the_teams("probe", &Owner::Unknown("guild".into()))
+            .unwrap()
+            .contains("does not know that kind of publisher")
+    );
 }
 
 /// A module is asked for by its owner and its name, and the answer has to

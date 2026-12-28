@@ -10,7 +10,6 @@ mod support;
 
 use std::sync::Arc;
 
-use limen_registry::website::let_organizations_through;
 use limen_registry::*;
 use limen_sign::testing::Signer;
 use support::{Fake, Org, copy, module, signed_as, signed_as_the_team, site, team, tmp};
@@ -21,7 +20,6 @@ fn start(tag: &str) -> (std::sync::MutexGuard<'static, ()>, &'static Fake, Regis
     let (held, web) = site();
     let home = tmp(tag);
     set_registry_cache_dir(home.clone());
-    let_organizations_through(true);
     (held, web, registry(&home))
 }
 
@@ -519,39 +517,141 @@ fn an_agreement_is_shown_and_can_be_taken_back() {
     assert_eq!(reg.organizations().unwrap().agreed.len(), 1);
 }
 
-/// A Limen that is given out installs no organization's module: asked for
-/// by its full name it says so, and asks the website nothing.
+/// Nobody is signed in, and no workspace is the current one: an
+/// organization's public module is installed after the user agreed to
+/// that organization — asked once. After that its updates and its other
+/// modules come with no question, and no token is sent anywhere.
 #[test]
-fn without_the_switch_an_organizations_module_is_not_installed() {
-    let (_held, web, reg) = start("org-closed");
-    let_organizations_through(false);
+fn with_no_sign_in_an_organizations_public_module_is_installed_after_agreeing_once() {
+    let (_held, web, reg) = start("org-open");
+    let home = home_of(&reg);
     let org1 = Org::new("org1", "Org One");
     let key = Signer::new("org1");
     web.keys_of(&org1, &[(&key, "active")]);
-    let theirs = tree("closed", "1.0.0", "org1");
+    web.revoked(&[]);
+    let publish = |name: &str, version: &str| {
+        let theirs = tree(name, version, "org1");
+        web.publish_of(
+            &org1,
+            name,
+            version,
+            &theirs,
+            Some(&signed_as(&key, "org1", &theirs)),
+        );
+    };
+    publish("open", "1.0.0");
+    let version = |name: &str| {
+        let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+        lock.by_id(&format!("org1/{name}"))
+            .map(|e| e.version().to_string())
+    };
+
+    // No sign-in at all, and one with nobody in it: asked first, by the
+    // organization's name and its keys, and nothing is installed.
+    for nobody in [registry(&home), registry(&home).signed_in(Arc::new(Nobody))] {
+        let no = nobody.add("org1/open").unwrap_err();
+        let asked = question(&no);
+        assert_eq!(asked.slug, "org1");
+        assert_eq!(asked.name, "Org One");
+        nothing_of(&nobody, &org1);
+    }
+    // Agreed: installed, and it runs with no workspace.
+    let report = registry(&home)
+        .agreeing(yes(&org1, &[&key]))
+        .add("org1/open")
+        .unwrap();
+    assert_eq!(report.installed.len(), 1);
+    assert_eq!(version("open").as_deref(), Some("1.0.0"));
+    assert!(
+        loadable(&home, None)
+            .dirs
+            .iter()
+            .any(|dir| dir.ends_with("org1/open/1.0.0"))
+    );
+    // It is not the team's, and is never marked as that.
+    let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+    let entry = lock.by_id("org1/open").unwrap();
+    assert_eq!(registry(&home).standing(entry), Standing::ThirdParty);
+    // Not a workspace's own version: nothing about access is said of it.
+    assert_eq!(registry(&home).not_updated(entry), None);
+
+    // Agreed once: an update, and another module of theirs, with no
+    // question — whoever is or is not signed in.
+    publish("open", "1.1.0");
+    web.put(
+        "/site/api/v1/modules",
+        200,
+        format!(
+            r#"{{"modules":[{{"name":"open","owner":{},"version":"1.1.0","visibility":"public","language":"python"}}]}}"#,
+            org1.owner()
+        ),
+    );
+    let newer = registry(&home).public_updates(true).unwrap();
+    assert_eq!(newer.get("org1/open").map(String::as_str), Some("1.1.0"));
+    let report = registry(&home)
+        .signed_in(Arc::new(Nobody))
+        .update(None)
+        .unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(report.installed.len(), 1, "{:?}", report.notes);
+    assert_eq!(version("open").as_deref(), Some("1.1.0"));
+    assert!(registry(&home).public_updates(true).unwrap().is_empty());
+    publish("second", "0.1.0");
+    assert_eq!(
+        registry(&home).add("org1/second").unwrap().installed.len(),
+        1
+    );
+    let report = registry(&home).update(None).unwrap();
+    assert!(report.installed.is_empty() && report.refused.is_empty());
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n == "org1/open: nothing newer released"),
+        "{:?}",
+        report.notes
+    );
+    // Another organization is another question.
+    let org2 = Org::new("org2", "Org Two");
+    let key2 = Signer::new("org2");
+    web.keys_of(&org2, &[(&key2, "active")]);
+    let theirs = tree("open", "1.0.0", "org2");
     web.publish_of(
-        &org1,
-        "closed",
+        &org2,
+        "open",
         "1.0.0",
         &theirs,
-        Some(&signed_as(&key, "org1", &theirs)),
+        Some(&signed_as(&key2, "org2", &theirs)),
     );
-    let no = registry(&home_of(&reg))
-        .agreeing(yes(&org1, &[&key]))
-        .signed_in(Arc::new(Nobody))
-        .add("org1/closed")
-        .unwrap_err()
-        .to_string();
+    let no = registry(&home).add("org2/open").unwrap_err();
+    assert_eq!(question(&no).slug, "org2");
+
+    // The website takes the module away from everybody: it stays, runs,
+    // and is not updated — said, and not a failure.
+    for at in ["versions/latest", "versions/1.1.0"] {
+        web.put(
+            &format!("/site/api/v1/modules/org1/open/{at}"),
+            404,
+            r#"{"error":"module_not_found","error_description":"No such module."}"#,
+        );
+    }
+    let report = registry(&home).update(Some("org1/open")).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
     assert!(
-        no.contains("not supported in this version of Limen yet"),
-        "{no}"
+        report.notes[0].contains("the website no longer has it for anybody"),
+        "{:?}",
+        report.notes
     );
+    assert_eq!(version("open").as_deref(), Some("1.1.0"));
+
+    // Nothing of all this was asked with a token.
     assert!(
-        web.asked("/closed/").is_empty(),
-        "the website was not asked"
+        web.requests("/org1/")
+            .iter()
+            .chain(&web.requests("/id-of-org1/"))
+            .all(|head| !head.contains("Authorization")),
+        "no sign-in was sent"
     );
-    nothing_of(&reg, &org1);
-    let_organizations_through(true);
 }
 
 struct Nobody;
