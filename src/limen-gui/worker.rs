@@ -535,6 +535,9 @@ fn running(lock: &Lockfile, registry: &Registry, engine: &Engine) -> Vec<String>
     };
     lock.modules
         .iter()
+        // One with no version for this workspace does not run here: it is
+        // another workspace's, and here it is a module there is to install.
+        .filter(|e| registry.runs(e).is_some())
         .filter(
             // By what each goes by: an organization's `org1/sysinfo` is not
             // the team's `sysinfo`, and neither stands in for the other.

@@ -399,11 +399,18 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
             _ => None,
         });
         worker.send(Command::Refresh);
-        let mut names: Vec<String> = wait(worker, |e| match e {
-            Event::Modules(snap) => Some(snap.specs.iter().map(|m| m.name.clone()).collect()),
+        let (mut names, mut installed): (Vec<String>, Vec<String>) = wait(worker, |e| match e {
+            Event::Modules(snap) => Some((
+                snap.specs.iter().map(|m| m.name.clone()).collect(),
+                snap.git_installed.clone(),
+            )),
             _ => None,
         });
         names.sort();
+        installed.sort();
+        // What is not loaded here is not "installed" here either: the
+        // window offers it, where the website does, as one to install.
+        assert_eq!(installed, names);
         names
     };
     let fetched = || web.requests("/source").len();

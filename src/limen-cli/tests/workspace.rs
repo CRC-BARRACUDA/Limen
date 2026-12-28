@@ -350,6 +350,14 @@ fn a_private_module_is_installed_and_updated_in_the_workspace() {
         out.status.success() && !line(&said).contains("0.4.0"),
         "{said}"
     );
+    // Said as it is: installed, for another workspace, and how it is
+    // added here. Not "missing", and not "modified".
+    assert!(
+        line(&said).contains("[not in this workspace: installed for another workspace")
+            && line(&said).contains("limen-cli add org1/vault-probe")
+            && !line(&said).contains("missing"),
+        "{said}"
+    );
     let (out, said) = stand.limen(&["--workspace", "branch-1", "modules"]);
     assert!(
         out.status.success() && !said.contains("vault-probe"),

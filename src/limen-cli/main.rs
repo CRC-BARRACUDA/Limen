@@ -209,6 +209,17 @@ fn registry() -> Registry {
     limen_core::workspace::registry(paths::home())
 }
 
+/// Where the versions of `entry` run, for one that has none here: how
+/// many workspaces have one of their own, and whether one is the same
+/// everywhere else.
+fn elsewhere(entry: &limen_registry::LockEntry) -> String {
+    match (entry.active_in.len(), entry.active.is_some()) {
+        (0, _) => "no workspace".to_string(),
+        (1, false) => "another workspace".to_string(),
+        (n, _) => format!("{n} other workspaces"),
+    }
+}
+
 /// What a line says of the version of `entry` that runs here: the
 /// version, and the digest of its files, short.
 fn runs_here(reg: &Registry, entry: &limen_registry::LockEntry) -> (String, String) {
@@ -446,10 +457,16 @@ fn run() -> Result<()> {
                     println!(
                         "{:<26} {:<9} {:<7} {:<11} {}",
                         e.full_name(),
-                        runs_here(&reg, e).0,
+                        match reg.runs(e) {
+                            Some(runs) => runs.version,
+                            None => "-".to_string(),
+                        },
                         e.source,
-                        // Gone from the disk is not "modified".
-                        if reg.missing(e) {
+                        // No version of it for this workspace is not
+                        // "missing"; gone from the disk is not "modified".
+                        if reg.runs(e).is_none() {
+                            "-"
+                        } else if reg.missing(e) {
                             "missing"
                         } else {
                             reg.standing(e).word()
@@ -461,6 +478,15 @@ fn run() -> Result<()> {
                         {
                             Some(by) =>
                                 format!("{}  [not run: {by} runs in place of it]", e.origin()),
+                            // Another workspace's: installed, and not loaded
+                            // in this one.
+                            None if reg.runs(e).is_none() => format!(
+                                "{}  [not in this workspace: installed for {}; here it is \
+                                 added with: limen-cli add {}]",
+                                e.origin(),
+                                elsewhere(e),
+                                e.id()
+                            ),
                             // An organization's, and the user took the
                             // agreement back: it stays, and is not updated.
                             None if reg.taken_back(e) => format!(
