@@ -17,3 +17,4 @@ anyhow = { workspace = true }
 semver = { workspace = true }
 sha2 = { workspace = true }
 libloading = { workspace = true }
+getrandom = { workspace = true }

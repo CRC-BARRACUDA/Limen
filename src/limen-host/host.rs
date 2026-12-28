@@ -44,6 +44,9 @@ pub struct Host {
     /// Who holds each capability among the organizations' modules that
     /// provide it ([`crate::spec::Held`]).
     held: std::collections::BTreeMap<String, crate::spec::Held>,
+    /// Where Python keeps compiled files while this host runs modules:
+    /// made when the first is started, removed when they are shut down.
+    bytecode: Option<Bytecode>,
 }
 
 /// Two copies of one module: the one that runs, and one that does not.
@@ -111,6 +114,7 @@ impl Host {
             in_place,
             chosen,
             held,
+            bytecode: None,
         })
     }
 
@@ -197,10 +201,20 @@ impl Host {
     }
 
     /// The log sink, and the handler modules reach the host through.
-    fn wiring(&self) -> Result<(SdkPaths, Arc<IncomingHandler>, Logger)> {
+    fn wiring(&mut self) -> Result<(SdkPaths, Arc<IncomingHandler>, Logger)> {
+        // Python's compiled files, for this run alone.
+        let bytecode = match &self.bytecode {
+            Some(there) => there.dir().to_path_buf(),
+            None => {
+                let made = Bytecode::new()?;
+                let dir = made.dir().to_path_buf();
+                self.bytecode = Some(made);
+                dir
+            }
+        };
         // Make the embedded language SDKs available on disk so scripted modules
         // can `import limen_sdk` (etc.) without vendoring anything.
-        let sdk = install_sdks()?;
+        let sdk = install_sdks(&bytecode)?;
 
         let logger = self.logger.clone();
         let handler: Arc<IncomingHandler> = {
@@ -583,6 +597,8 @@ impl Host {
             conn.shutdown();
         }
         self.connections.clear();
+        // Nothing runs that reads them: Python's compiled files go.
+        self.bytecode = None;
     }
 }
 

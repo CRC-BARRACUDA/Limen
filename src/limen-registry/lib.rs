@@ -72,5 +72,5 @@ pub use signing::{
 };
 pub use source::{SourceSpec, Wanted, same_repository};
 pub use trust::TrustStore;
-pub use util::digest_dir;
+pub use util::{digest_dir, fetched_tools, not_installed};
 pub use website::{MemberError, SignedIn, Wait, WebError, module_page, set_website, website_error};

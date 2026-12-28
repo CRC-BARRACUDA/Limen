@@ -493,7 +493,7 @@ impl Old {
             let found = match item.status {
                 VerifyStatus::Ok => "ok",
                 VerifyStatus::Missing => "missing",
-                VerifyStatus::Modified { .. } => "modified",
+                VerifyStatus::Modified { .. } | VerifyStatus::Added { .. } => "modified",
             };
             assert_eq!(found, expected, "{}", item.name);
         }
@@ -686,6 +686,88 @@ fn the_whole_move_loses_nothing_and_asks_nothing_of_the_network() {
         fetched,
         "nothing was fetched"
     );
+}
+
+/// 0.36.0 let Python write `__pycache__` beside a module's sources, and
+/// it is in every home it left. It goes from the modules that are the
+/// website's, with nothing said and nothing lost: they load, and are what
+/// was installed. In a module from somebody's repository it stays where
+/// it is — and is not read: Python is told to look elsewhere.
+#[test]
+fn a_pycache_that_0_36_0_left_is_removed_and_nothing_is_said() {
+    let (_held, web) = site();
+    limen_registry::set_registry_cache_dir(tmp("cache-pycache"));
+    let old = Old::new("pycache");
+    for name in ["sysinfo", "hello", "thirdp"] {
+        let cache = old.modules().join(name).join("__pycache__");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("main.cpython-313.pyc"), "compiled by 0.36.0").unwrap();
+    }
+    done(migrate_as(&old.home, false, None).unwrap());
+    old.moved();
+    let listing = r#"{"modules":[
+        {"name":"devices","owner":{"kind":"team"},"repo":"CRC-BARRACUDA/limen-devices","version":"1.4.0","language":"native"},
+        {"name":"sysinfo","owner":{"kind":"team"},"version":"0.9.0","language":"python"},
+        {"name":"hello","owner":{"kind":"team"},"version":"0.1.0","language":"python"}
+    ]}"#;
+    web.say(
+        &format!("{P}/modules"),
+        vec![Reply::new(200, listing).header("ETag", "\"pycache\"")],
+    );
+    for repo in ["thirdp", "programs", "odd"] {
+        web.put(
+            &format!("/api/repos/someone/limen-{repo}/releases/latest"),
+            404,
+            "{}",
+        );
+    }
+    let reg = Registry::new(&old.home);
+    let installed: Vec<(String, String, String)> = reg
+        .list()
+        .unwrap()
+        .iter()
+        .filter(|e| e.source != "path")
+        .map(|e| (e.name.clone(), e.repo.clone(), e.version().to_string()))
+        .collect();
+    reg.check_updates(&installed).unwrap();
+
+    let there = limen_registry::loadable(&old.home, None);
+    assert!(there.changed.is_empty(), "{:?}", there.changed);
+    assert!(
+        !there.notes.iter().any(|note| note.contains("__pycache__")),
+        "{:?}",
+        there.notes
+    );
+    let loaded = old.loaded();
+    for name in ["sysinfo", "hello", "thirdp", "devices"] {
+        assert!(loaded.contains_key(name), "{name} is not loaded");
+    }
+    // The website's: gone. Somebody's repository: as it was.
+    assert!(!loaded["sysinfo"].join("__pycache__").exists());
+    assert!(!loaded["hello"].join("__pycache__").exists());
+    assert!(
+        loaded["thirdp"]
+            .join("__pycache__/main.cpython-313.pyc")
+            .is_file()
+    );
+    // And nothing else went with it.
+    for name in ["sysinfo", "hello"] {
+        assert_eq!(&tree(&loaded[name]), &old.files[name], "{name}");
+    }
+    let standing: BTreeMap<String, Standing> = reg
+        .list()
+        .unwrap()
+        .iter()
+        .map(|e| (e.name.clone(), reg.standing(e)))
+        .collect();
+    assert_eq!(standing["sysinfo"], Standing::Official);
+    for item in reg.verify().unwrap() {
+        if ["sysinfo", "hello"].contains(&item.name.as_str()) {
+            assert_eq!(item.status, VerifyStatus::Ok, "{}", item.name);
+        }
+    }
+    old.approvals_kept("after the compiled files went");
+    old.secrets_kept("after the compiled files went");
 }
 
 /// A crash can come after any change to the disk. Whenever it comes, every

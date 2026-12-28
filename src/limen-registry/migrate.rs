@@ -550,6 +550,11 @@ pub struct Loadable {
     /// would run here was revoked, and the user has not said to keep it.
     /// Each by what it goes by, with its version.
     pub stopped: Vec<(String, String)>,
+    /// The modules from the website that are installed and not loaded
+    /// because their folder holds a directory that was not installed with
+    /// them ([`crate::not_installed`]): what each goes by, and that
+    /// directory.
+    pub changed: Vec<(String, String)>,
 }
 
 /// What of `<home>/modules` is loaded.
@@ -580,6 +585,7 @@ pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
         Default::default()
     });
     let mut stopped: Vec<(String, String, String)> = Vec::new();
+    let mut changed: Vec<(String, String, String)> = Vec::new();
     let modules = home.join("modules");
     // By what the module goes by: (rank, what it is called in full, where).
     let mut by_name: BTreeMap<String, Vec<(u8, String, PathBuf)>> = BTreeMap::new();
@@ -625,6 +631,14 @@ pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
                     continue;
                 }
                 let dir = version_dir(&modules, entry, version);
+                // From the website, and its folder holds what was not
+                // installed with it: not what was installed. Not loaded.
+                if entry.source == crate::lockfile::WEBSITE
+                    && let Some(what) = crate::not_installed(&dir)
+                {
+                    changed.push((entry.id(), version.to_string(), what));
+                    continue;
+                }
                 if is_module(&dir) {
                     add(entry.rank(), entry.full_name(), dir, entry.organization());
                 }
@@ -666,6 +680,13 @@ pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
         .dirs
         .sort_by(|a, b| (of_organization(a), a).cmp(&(of_organization(b), b)));
     loadable.owned = owned;
+    for (module, version, what) in changed {
+        loadable.notes.push(format!(
+            "{module} {version} is installed and not loaded: its folder holds {what}, which was \
+             not installed with it. Delete that directory, and the module is loaded again"
+        ));
+        loadable.changed.push((module, what));
+    }
     for (module, version, why) in stopped {
         loadable.notes.push(format!(
             "{module} {version} is installed and not loaded: {why}"

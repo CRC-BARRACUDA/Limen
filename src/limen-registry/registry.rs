@@ -130,6 +130,9 @@ pub struct VerifyItem {
     pub full_name: String,
     /// From the website: `update` fetches it again when its files are gone.
     pub from_website: bool,
+    /// `tools/` at its root holds files: what the module fetched for
+    /// itself. Limen does not check them, and that is said.
+    pub fetched_tools: bool,
     pub status: VerifyStatus,
 }
 
@@ -139,6 +142,11 @@ pub enum VerifyStatus {
     Ok,
     /// The files changed since install (tamper / local edit).
     Modified { expected: String, actual: String },
+    /// Installed from the website, and its folder holds a directory that
+    /// was not installed with it — `node_modules/`, `target/`, `.git/`,
+    /// `__pycache__/` — named here ([`crate::not_installed`]). Changed, as
+    /// much as with a signed file changed: it is not loaded.
+    Added { what: String },
     /// Locked but the files are gone.
     Missing,
 }
@@ -1532,6 +1540,15 @@ impl Registry {
         // verified when it was installed. What the website says alone makes
         // nothing official: a version that was not signed is not.
         let runs = entry.runs_in(self.workspace());
+        // Whoever's it is: with a directory in it that was not installed,
+        // it is not what was installed, and is not loaded.
+        if entry.source == WEBSITE
+            && self
+                .dir_of(entry)
+                .is_some_and(|dir| crate::not_installed(&dir).is_some())
+        {
+            return Standing::Modified;
+        }
         if entry.owner != Some(LockOwner::Team) || runs.is_none_or(|i| i.signed_by.is_empty()) {
             return Standing::ThirdParty;
         }
@@ -1559,8 +1576,18 @@ impl Registry {
                 true => VerifyStatus::Missing,
                 false => VerifyStatus::Ok,
             };
+            let mut fetched_tools = false;
             for version in here {
                 let dir = version_dir(&self.modules_dir(), entry, version);
+                fetched_tools |= crate::fetched_tools(&dir);
+                // What the website's archive cannot hold, before the
+                // files that it did.
+                if entry.source == WEBSITE
+                    && let Some(what) = crate::not_installed(&dir)
+                {
+                    status = VerifyStatus::Added { what };
+                    break;
+                }
                 let expected = entry
                     .installed
                     .iter()
@@ -1581,6 +1608,7 @@ impl Registry {
                 name: entry.name.clone(),
                 full_name: entry.full_name(),
                 from_website: entry.source == WEBSITE,
+                fetched_tools,
                 status,
             });
         }

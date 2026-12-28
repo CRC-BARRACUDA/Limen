@@ -710,6 +710,31 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
                 specs.push(spec);
             }
         }
+        // And one from the website whose folder holds a directory that
+        // was not installed with it: shown with why, the same way.
+        for (id, what) in here.loadable().changed {
+            if specs.iter().any(|m| m.name == id) {
+                continue;
+            }
+            let Some(e) = lock.by_id(&id) else {
+                continue;
+            };
+            let Some(dir) = registry.dir_of(e) else {
+                continue;
+            };
+            let owner = e.organization();
+            if let Ok(spec) = limen_host::ModuleSpec::from_manifest_dir_of(&dir, owner.as_deref()) {
+                failed.insert(
+                    id,
+                    format!(
+                        "installed, not loaded: its folder holds {what}, which was not \
+                         installed with it. Delete that directory, and the module is loaded \
+                         again"
+                    ),
+                );
+                specs.push(spec);
+            }
+        }
     }
     // Trust check (digests each sensitive module's dir) — on the worker thread.
     let trust = TrustStore::load(&paths::home()).unwrap_or_default();

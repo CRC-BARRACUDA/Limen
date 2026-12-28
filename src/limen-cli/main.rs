@@ -1099,6 +1099,17 @@ fn run() -> Result<()> {
                         "MODIFIED {}  (its files are not the ones that were installed)",
                         item.full_name
                     ),
+                    VerifyStatus::Added { what } => println!(
+                        "MODIFIED {}  (its folder holds {what}, which was not installed with it; \
+                         it is not loaded until that directory is deleted)",
+                        item.full_name
+                    ),
+                }
+                if item.fetched_tools {
+                    println!(
+                        "         tools/ holds files the module fetched itself; Limen does not \
+                         check them"
+                    );
                 }
             }
             // A check that a script runs: it fails when something is not

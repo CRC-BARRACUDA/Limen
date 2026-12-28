@@ -54,6 +54,72 @@ pub(crate) fn outside_the_digest(dir: &Path) -> Result<Option<String>> {
     look(dir, dir)
 }
 
+/// What is in the folder of a module installed from the website and was
+/// not installed with it: the first directory (or link) there, at any
+/// depth, by a name the website's archive cannot hold — `node_modules`,
+/// `target`, `.git`, `__pycache__`, or a `tools` that is not the one at the
+/// module's root. As its path from `dir`; `None` when there is none.
+///
+/// No digest covers what is in them, and what is in them is used: Node
+/// takes `node_modules/limen` before Limen's own SDK, Python a compiled
+/// file before the source. A module that holds one is not what was
+/// installed, as much as one with a signed file changed.
+///
+/// `tools/` at the root is the module's own: what it fetched for itself
+/// ([`SKIP_DIRS`]). It is not looked into.
+///
+/// `__pycache__` is removed here, and not reported: an earlier Limen let
+/// Python write it beside the sources, and it is in every home that Limen
+/// left. Python is no longer pointed at it, so nothing is lost. One that
+/// cannot be removed is reported like the rest.
+pub fn not_installed(dir: &Path) -> Option<String> {
+    fn look(base: &Path, dir: &Path) -> Option<String> {
+        let mut found: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
+        found.sort_by_key(|entry| entry.file_name());
+        for entry in found {
+            let path = entry.path();
+            let name = entry.file_name();
+            // As it is on the disk: a link is not followed.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && dir == base && name == "tools" {
+                continue;
+            }
+            if is_skipped(&name) && !kind.is_file() {
+                if name == "__pycache__" {
+                    let removed = match kind.is_dir() {
+                        true => std::fs::remove_dir_all(&path),
+                        false => std::fs::remove_file(&path),
+                    };
+                    if removed.is_ok() {
+                        continue;
+                    }
+                }
+                let rel = path.strip_prefix(base).unwrap_or(&path);
+                return Some(format!("{}/", rel.to_string_lossy().replace('\\', "/")));
+            }
+            if kind.is_dir()
+                && let Some(found) = look(base, &path)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+    look(dir, dir)
+}
+
+/// Whether the module in `dir` has a `tools/` at its root with something
+/// in it: what it fetched for itself, which no digest covers.
+pub fn fetched_tools(dir: &Path) -> bool {
+    let tools = dir.join("tools");
+    tools
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_dir())
+        && std::fs::read_dir(&tools).is_ok_and(|mut found| found.next().is_some())
+}
+
 /// The first thing under `dir` — `dir` itself included — that is neither a
 /// plain file nor a directory, as it is on the disk: a link, a FIFO, a
 /// device, a socket; or a file that has another name somewhere (a hard

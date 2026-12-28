@@ -13,6 +13,89 @@ pub(crate) struct SdkPaths {
     python: PathBuf,
     js: PathBuf,
     lua: PathBuf,
+    /// Where Python keeps compiled files in this run: see [`Bytecode`].
+    bytecode: PathBuf,
+}
+
+/// The directory Python keeps its compiled files in (`PYTHONPYCACHEPREFIX`)
+/// for one run of Limen: new, empty and this user's alone when it is made,
+/// under a name nobody could have known, and removed when Limen is done.
+///
+/// Python runs a compiled file it finds in place of the source beside it.
+/// In `__pycache__` in the module's own folder that was a file nobody
+/// signed and no digest covers; in a directory that lasts from one run to
+/// the next it would be the same file somewhere else. So nothing that was
+/// there before this run is ever read: the directory did not exist.
+pub(crate) struct Bytecode {
+    dir: PathBuf,
+}
+
+impl Bytecode {
+    /// A new one under `<limen home>/.bytecode`. What a run that did not
+    /// end well left there is removed on the way.
+    pub(crate) fn new() -> Result<Bytecode> {
+        let all = limen_home().join(".bytecode");
+        std::fs::create_dir_all(&all).with_context(|| format!("creating {}", all.display()))?;
+        left_behind(&all);
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)
+            .map_err(|e| anyhow::anyhow!("no random name for Python's compiled files: {e}"))?;
+        let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let dir = all.join(format!("{}-{name}", std::process::id()));
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            make.mode(0o700);
+        }
+        // Not `create_dir_all`: one that is already there is not ours.
+        make.create(&dir)
+            .with_context(|| format!("creating {}", dir.display()))?;
+        Ok(Bytecode { dir })
+    }
+
+    pub(crate) fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+}
+
+impl Drop for Bytecode {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Remove the directories of runs that are over and did not remove their
+/// own: the process they are named after is gone, or they are a month old.
+fn left_behind(all: &std::path::Path) {
+    let Ok(found) = std::fs::read_dir(all) else {
+        return;
+    };
+    for entry in found.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let pid = name.split('-').next().and_then(|p| p.parse::<u32>().ok());
+        let gone = match pid {
+            Some(pid) if pid == std::process::id() => false,
+            Some(pid) if cfg!(target_os = "linux") => {
+                !std::path::Path::new(&format!("/proc/{pid}")).exists()
+            }
+            _ => false,
+        };
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > std::time::Duration::from_secs(30 * 24 * 3600));
+        if gone || old {
+            let path = entry.path();
+            // As it is on the disk: a link is removed, not followed.
+            let _ = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            };
+        }
+    }
 }
 
 impl SdkPaths {
@@ -20,10 +103,18 @@ impl SdkPaths {
     /// can find the injected SDK.
     pub(crate) fn env_for(&self, language: Language) -> Vec<(String, String)> {
         match language {
-            Language::Python => vec![(
-                "PYTHONPATH".to_string(),
-                self.python.to_string_lossy().into_owned(),
-            )],
+            Language::Python => vec![
+                (
+                    "PYTHONPATH".to_string(),
+                    self.python.to_string_lossy().into_owned(),
+                ),
+                // Compiled files are kept, and looked for, only in this
+                // run's own directory: never beside the module's sources.
+                (
+                    "PYTHONPYCACHEPREFIX".to_string(),
+                    self.bytecode.to_string_lossy().into_owned(),
+                ),
+            ],
             // Node searches each NODE_PATH entry like a node_modules dir, so
             // `require("limen")` resolves to <js>/limen.js.
             Language::Js => vec![(
@@ -42,7 +133,7 @@ impl SdkPaths {
 }
 
 /// Extract the embedded SDKs under `<limen home>/sdk/` and return their paths.
-pub(crate) fn install_sdks() -> Result<SdkPaths> {
+pub(crate) fn install_sdks(bytecode: &std::path::Path) -> Result<SdkPaths> {
     let base = limen_home().join("sdk");
     let python = base.join("python");
     let js = base.join("js");
@@ -53,7 +144,12 @@ pub(crate) fn install_sdks() -> Result<SdkPaths> {
     put(&python.join("limen_sdk.py"), PY_SDK).context("writing python SDK")?;
     put(&js.join("limen.js"), JS_SDK).context("writing js SDK")?;
     put(&lua.join("limen.lua"), LUA_SDK).context("writing lua SDK")?;
-    Ok(SdkPaths { python, js, lua })
+    Ok(SdkPaths {
+        python,
+        js,
+        lua,
+        bytecode: bytecode.to_path_buf(),
+    })
 }
 
 /// Make `path` hold `text`, without it ever being found half-written.
