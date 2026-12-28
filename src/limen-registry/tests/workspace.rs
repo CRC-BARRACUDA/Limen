@@ -1097,3 +1097,191 @@ fn never_downgrade_is_a_rule_of_one_workspace() {
             .is_file()
     );
 }
+
+/// A dependency is resolved among the versions of the same workspace:
+/// each workspace's version of a module needs what it needs of the
+/// versions that run there, and what another workspace runs is not asked
+/// — except of a version that is the same everywhere, which is theirs too.
+#[test]
+fn a_dependency_is_resolved_among_the_versions_of_the_same_workspace() {
+    let (_held, web) = site();
+    let home = tmp("ws-needs");
+    set_registry_cache_dir(home.clone());
+    website::let_organizations_through(false);
+    web.open_to_anybody();
+    web.members_only("/site/api/v1/workspaces/", "member-token");
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    let publish = |workspace: &str, name: &str, version: &str, dir: &std::path::Path| {
+        let signature = signed_as(&key, "org1", dir);
+        web.publish_in(
+            workspace,
+            &org1,
+            name,
+            version,
+            dir,
+            Some(&signature),
+            "private",
+        );
+    };
+    let lib = |workspace: &str, versions: &[&str]| {
+        for version in versions {
+            publish(
+                workspace,
+                "ws-lib",
+                version,
+                &tree("ws-lib", version, "org1"),
+            );
+        }
+        web.offers_in(workspace, &org1, "ws-lib", versions);
+    };
+    // The team's module, the same in every workspace.
+    let base = |versions: &[&str]| {
+        for version in versions {
+            web.release("ws-base", "", version, &tree("ws-base", version, "team"));
+        }
+        let offered: Vec<(&str, Option<&str>)> = versions.iter().map(|v| (*v, None)).collect();
+        web.offers("ws-base", &offered);
+        web.catalogue(&[("ws-base", "", versions.last().unwrap())]);
+    };
+    base(&["1.0.0"]);
+    // Development's version of the application needs the library from
+    // 0.3 on and the team's module below 2; Branch 1's needs the library
+    // below 0.3, and nothing of the team's.
+    lib(DEV, &["0.3.0"]);
+    lib(BRANCH, &["0.2.5"]);
+    let app = |version: &str, needs: &str| needing("ws-app", version, "org1", needs);
+    publish(
+        DEV,
+        "ws-app",
+        "0.3.0",
+        &app(
+            "0.3.0",
+            "\n[dependencies]\n\"org1/ws-lib\" = \">=0.3\"\nws-base = \">=1.0, <2\"\n",
+        ),
+    );
+    publish(
+        BRANCH,
+        "ws-app",
+        "0.2.34",
+        &app(
+            "0.2.34",
+            "\n[dependencies]\n\"org1/ws-lib\" = \">=0.2, <0.3\"\n",
+        ),
+    );
+    let in_workspace = |id: &str| member_of(&home, "member-token", &org1, &key).of_workspace(id);
+    let (dev, branch) = (in_workspace(DEV), in_workspace(BRANCH));
+    let runs_in = |workspace: &str| -> Vec<String> {
+        let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+        let mut all: Vec<String> = lock
+            .modules
+            .iter()
+            .filter_map(|e| Some(format!("{} {}", e.id(), e.active_version(Some(workspace))?)))
+            .collect();
+        all.sort();
+        all
+    };
+
+    // Each workspace's application comes with the library of that
+    // workspace, in the version it allows.
+    let report = dev.add("org1/ws-app").unwrap();
+    assert_eq!(report.installed.len(), 3, "{:?}", report.notes);
+    assert_eq!(
+        runs_in(DEV),
+        ["org1/ws-app 0.3.0", "org1/ws-lib 0.3.0", "ws-base 1.0.0"]
+    );
+    // Development's library is no library of Branch 1: the one Branch 1
+    // has is installed for it, though the 0.3.0 on the disk is not one
+    // Branch 1's application allows — and though Development's
+    // application does not allow the 0.2.5 that Branch 1 gets.
+    let report = branch.add("org1/ws-app").unwrap();
+    assert_eq!(report.installed.len(), 2, "{:?}", report.notes);
+    assert_eq!(
+        runs_in(BRANCH),
+        ["org1/ws-app 0.2.34", "org1/ws-lib 0.2.5", "ws-base 1.0.0"]
+    );
+    assert_eq!(
+        runs_in(DEV),
+        ["org1/ws-app 0.3.0", "org1/ws-lib 0.3.0", "ws-base 1.0.0"]
+    );
+
+    // A newer library in Development: Branch 1's application, which
+    // would not have it, is not asked. Development's allows it.
+    lib(DEV, &["0.3.0", "0.4.0"]);
+    let report = dev.update(Some("org1/ws-lib")).unwrap();
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "{:?} {:?}",
+        report.notes,
+        report.refused
+    );
+    assert_eq!(
+        runs_in(DEV),
+        ["org1/ws-app 0.3.0", "org1/ws-lib 0.4.0", "ws-base 1.0.0"]
+    );
+    assert_eq!(
+        runs_in(BRANCH),
+        ["org1/ws-app 0.2.34", "org1/ws-lib 0.2.5", "ws-base 1.0.0"]
+    );
+    // The same library version in Branch 1 is refused by Branch 1's
+    // application — that Development's would allow it is no answer.
+    lib(BRANCH, &["0.2.5", "0.4.0"]);
+    let report = branch.update(Some("org1/ws-lib")).unwrap();
+    assert!(report.installed.is_empty(), "{:?}", report.installed.len());
+    let (_, refused) = report.refused.first().expect("refused");
+    assert!(
+        format!("{refused:#}").contains("does not go with org1/ws-app 0.2.34"),
+        "{refused:#}"
+    );
+    assert_eq!(
+        runs_in(BRANCH),
+        ["org1/ws-app 0.2.34", "org1/ws-lib 0.2.5", "ws-base 1.0.0"]
+    );
+
+    // The team's module is the same version everywhere, so it answers to
+    // every workspace's modules: from Branch 1, where nothing needs it,
+    // it is still not taken from Development's application.
+    base(&["1.0.0", "2.0.0"]);
+    let not_updated = |registry: &Registry| -> String {
+        let report = registry.update(Some("ws-base")).unwrap();
+        assert!(report.installed.is_empty() && report.refused.is_empty());
+        report.notes.join("\n")
+    };
+    for registry in [&branch, &dev, &Registry::new(&home).with_keys(team_keys())] {
+        let said = not_updated(registry);
+        assert!(
+            said.contains("ws-base 2.0.0 does not go with org1/ws-app 0.3.0"),
+            "{said}"
+        );
+    }
+    let said = not_updated(&branch);
+    assert!(
+        said.contains("runs in another workspace")
+            && said.contains("the same version in every workspace"),
+        "{said}"
+    );
+    assert_eq!(
+        runs_in(DEV),
+        ["org1/ws-app 0.3.0", "org1/ws-lib 0.4.0", "ws-base 1.0.0"]
+    );
+    // One that every workspace's modules allow is installed, for all.
+    base(&["1.0.0", "1.5.0"]);
+    let report = branch.update(Some("ws-base")).unwrap();
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "{:?} {:?}",
+        report.notes,
+        report.refused
+    );
+    assert_eq!(
+        runs_in(DEV),
+        ["org1/ws-app 0.3.0", "org1/ws-lib 0.4.0", "ws-base 1.5.0"]
+    );
+    assert_eq!(
+        runs_in(BRANCH),
+        ["org1/ws-app 0.2.34", "org1/ws-lib 0.2.5", "ws-base 1.5.0"]
+    );
+}

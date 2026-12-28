@@ -315,7 +315,14 @@ struct Here {
     /// The workspace whose versions are the ones that run, by its id.
     workspace: Option<String>,
     lock: Lockfile,
+    /// What the modules that run here need: each by the version of this
+    /// workspace, of a module that has one.
     needs: Vec<Need>,
+    /// What the versions that run elsewhere and not here need: in another
+    /// workspace (`Some`, its id), or with none. They have no say in what
+    /// is installed for this workspace alone. They have one in a version
+    /// that is the same everywhere, which is theirs too.
+    elsewhere: Vec<(Option<String>, Need)>,
     /// The user's own modules that are on no record — put into `local/` by
     /// hand — by the name in their manifest: the version, and the
     /// directory's name. They run, and before any other of the name.
@@ -1876,10 +1883,51 @@ impl Registry {
             .read()
             .map(|held| (copies_in(&held.0), copies_in(&held.1)))
             .unwrap_or_default();
+        // And of the versions that run elsewhere: every other workspace
+        // that has a version of its own of anything, and no workspace.
+        let here = self.workspace();
+        let mut places: Vec<Option<&str>> = lock
+            .modules
+            .iter()
+            .flat_map(|m| m.active_in.keys())
+            .map(|id| Some(id.as_str()))
+            .chain([None])
+            .filter(|place| *place != here)
+            .collect();
+        places.sort();
+        places.dedup();
+        let mut elsewhere = Vec::new();
+        for place in places {
+            for entry in &lock.modules {
+                let id = entry.id();
+                if lock
+                    .by_id(&id)
+                    .is_none_or(|runs| !std::ptr::eq(runs, entry))
+                {
+                    continue;
+                }
+                let Some(version) = entry.active_version(place) else {
+                    continue;
+                };
+                // The same version as here: its needs are known already.
+                if entry.active_version(here) == Some(version) {
+                    continue;
+                }
+                let dir = version_dir(&self.modules_dir(), entry, version);
+                if let Ok(manifest) = Manifest::from_dir(&dir) {
+                    elsewhere.extend(
+                        needs_of(&manifest, &id)
+                            .into_iter()
+                            .map(|need| (place.map(str::to_string), need)),
+                    );
+                }
+            }
+        }
         Ok(Here {
             workspace: self.workspace.clone(),
             lock,
             needs,
+            elsewhere,
             by_hand,
             given,
             settings,
@@ -2316,6 +2364,39 @@ impl Registry {
                 "{name} {version} does not go with {} {}, which needs {name} {}: not installed. \
                  Update {} first, if a version of it allows {name} {version}",
                 broken.by, broken.by_version, broken.requirement, broken.by
+            )));
+        }
+
+        // A version that is the same everywhere is every workspace's: it
+        // is not taken from a module that runs in another workspace, or
+        // with none, either. (A version of this workspace alone is this
+        // workspace's affair: what another one runs is not asked.)
+        if let Some(fetched) = &from_website
+            && !fetched.private_here()
+            && let Some(everywhere) = here.lock.by_id(&id).and_then(|e| e.active.as_deref())
+            && let Some((place, broken)) = here.elsewhere.iter().find(|(place, need)| {
+                need.on == id
+                    && need.by != id
+                    // That place goes by the version that is the same
+                    // everywhere, not by one of its own.
+                    && here.lock.by_id(&id).is_some_and(|e| {
+                        place.as_deref().is_none_or(|ws| !e.active_in.contains_key(ws))
+                    })
+                    && need.allows(everywhere)
+                    && !need.allows(&version)
+            })
+        {
+            let _ = std::fs::remove_dir_all(&tempdir);
+            return Err(conflict(format!(
+                "{name} {version} does not go with {} {}, which needs {name} {} and runs {}: not \
+                 installed. {name} is the same version in every workspace",
+                broken.by,
+                broken.by_version,
+                broken.requirement,
+                match place {
+                    Some(_) => "in another workspace",
+                    None => "with no workspace",
+                }
             )));
         }
 
