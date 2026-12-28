@@ -1767,6 +1767,144 @@ fn full_names_move_nothing_in_a_home_0_36_0_left() {
     }
 }
 
+/// In a home as 0.36.0 left it, moved by this Limen, a version for each
+/// workspace: an organization's module — called as the team's `devices`
+/// is — installed in two workspaces at two versions, updated in one until
+/// its older versions go, and the folders tidied. Nothing 0.36.0 left is
+/// touched by any of it: no module, no file, no secret, no approval, no
+/// line of the lockfile; and every one of them loads in each workspace.
+#[test]
+fn a_version_for_each_workspace_loses_nothing_in_a_home_0_36_0_left() {
+    use limen_registry::{Agreement, loadable};
+    use limen_sign::testing::Signer;
+    use support::{Bearer, Org, copy, module, signed_as};
+    const DEV: &str = "id-dev";
+    const BRANCH: &str = "id-b1";
+
+    let (_held, web) = site();
+    let old = Old::new("perws-old");
+    done(migrate_as(&old.home, false, None).unwrap());
+    old.moved();
+    let home = old.home.clone();
+    let lock_as_moved = Lockfile::load(&home.join("limen.lock")).unwrap();
+
+    web.open_to_anybody();
+    web.members_only("/site/api/v1/workspaces/", "member-token");
+    web.revoked(&[]);
+    // The website lists none of the modules 0.36.0 installed.
+    web.catalogue(&[]);
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    let publish = |workspace: &str, version: &str| {
+        let dir = tmp(&format!("perws-devices-{version}"));
+        copy(&module("devices", version), &dir);
+        let signature = signed_as(&key, "org1", &dir);
+        web.publish_in(
+            workspace,
+            &org1,
+            "devices",
+            version,
+            &dir,
+            Some(&signature),
+            "private",
+        );
+    };
+    let in_workspace = |id: &str| {
+        Registry::new(&home)
+            .with_keys(support::team_keys())
+            .in_workspace(id, Arc::new(Bearer("member-token")))
+            .agreeing(Agreement {
+                workspace_id: org1.id.clone(),
+                fingerprints: vec![key.fingerprint.to_string()],
+            })
+    };
+    // What a Limen started in `workspace` would load of Limen's own
+    // folder, by the directory under it.
+    let loaded = |workspace: Option<&str>| -> Vec<String> {
+        let modules = home.join("modules");
+        let mut dirs: Vec<String> = loadable(&home, workspace)
+            .dirs
+            .iter()
+            .map(|dir| {
+                dir.strip_prefix(&modules)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    };
+    let of_0_36_0 = loaded(None);
+    assert_eq!(of_0_36_0.len(), old.files.len(), "{of_0_36_0:?}");
+    let with = |theirs: &str| {
+        let mut all = of_0_36_0.clone();
+        all.push(theirs.to_string());
+        all.sort();
+        all
+    };
+    let as_0_36_0_left_it = |when: &str| {
+        old.nothing_lost(when);
+        old.secrets_kept(when);
+        old.approvals_kept(when);
+        let now = Lockfile::load(&home.join("limen.lock")).unwrap();
+        for entry in &lock_as_moved.modules {
+            assert_eq!(
+                now.exact(&entry.owner_dir(), &entry.name),
+                Some(entry),
+                "{when}: the lockfile's entry of {}",
+                entry.full_name()
+            );
+        }
+        assert_eq!(loaded(None), of_0_36_0, "{when}: with no workspace");
+    };
+    as_0_36_0_left_it("moved");
+
+    // Two workspaces, two versions of org1/devices.
+    let (dev, branch) = (in_workspace(DEV), in_workspace(BRANCH));
+    publish(DEV, "0.3.0");
+    publish(BRANCH, "0.2.34");
+    dev.add("org1/devices").unwrap();
+    branch.add("org1/devices").unwrap();
+    assert_eq!(loaded(Some(DEV)), with("org1/devices/0.3.0"));
+    assert_eq!(loaded(Some(BRANCH)), with("org1/devices/0.2.34"));
+    as_0_36_0_left_it("an organization's namesake in two workspaces");
+
+    // Updated in one, twice: its oldest version goes. The folders tidied,
+    // as at a start, from each workspace and from none.
+    for version in ["0.2.40", "0.2.41"] {
+        publish(BRANCH, version);
+        let report = branch.update(Some("org1/devices")).unwrap();
+        assert_eq!(report.installed.len(), 1, "{:?}", report.notes);
+    }
+    assert!(!home.join("modules/org1/devices/0.2.34").exists());
+    for reg in [
+        &dev,
+        &branch,
+        &Registry::new(&home).with_keys(support::team_keys()),
+    ] {
+        reg.tidy().unwrap();
+    }
+    assert_eq!(loaded(Some(DEV)), with("org1/devices/0.3.0"));
+    assert_eq!(loaded(Some(BRANCH)), with("org1/devices/0.2.41"));
+    as_0_36_0_left_it("updated and tidied");
+
+    // The organization's removed from one workspace, then altogether.
+    branch.remove("org1/devices").unwrap();
+    as_0_36_0_left_it("removed from one workspace");
+    dev.remove("org1/devices").unwrap();
+    as_0_36_0_left_it("removed");
+    assert_eq!(loaded(Some(DEV)), of_0_36_0);
+    assert_eq!(
+        Lockfile::load(&home.join("limen.lock"))
+            .unwrap()
+            .modules
+            .len(),
+        lock_as_moved.modules.len()
+    );
+}
+
 /// In a home this Limen — 1.0.0-rc.1 — made: the team's module installed
 /// from the website, on record as the team's in the vault.
 #[test]
