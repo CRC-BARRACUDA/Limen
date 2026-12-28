@@ -546,6 +546,10 @@ pub struct Loadable {
     /// A line for each module that is not loaded because another of its
     /// name is: "local/x runs in place of barracuda/x".
     pub notes: Vec<String>,
+    /// The modules that are installed and not loaded: the version that
+    /// would run here was revoked, and the user has not said to keep it.
+    /// Each by what it goes by, with its version.
+    pub stopped: Vec<(String, String)>,
 }
 
 /// What of `<home>/modules` is loaded.
@@ -561,9 +565,21 @@ pub struct Loadable {
 /// before the team's, the team's before a repository's. An organization's
 /// module goes by its owner and name, and stands beside them all.
 ///
+/// A version that was revoked is installed and not loaded
+/// ([`crate::Revocations`]), whoever's it is, unless the user said to keep
+/// it. That is read from the disk: nothing is asked of the website before
+/// a module starts, and with the website off nothing more is stopped.
+///
 /// A lockfile that cannot be read — a newer Limen's — names no version:
 /// what Limen installed is then not loaded, and it is said why.
 pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
+    // The record of what was revoked. One that cannot be read stops
+    // nothing: the next check of the website writes it again.
+    let revocations = crate::Revocations::load(home).unwrap_or_else(|e| {
+        limen_proto::say!("[engine] what was revoked is not known: {e:#}");
+        Default::default()
+    });
+    let mut stopped: Vec<(String, String, String)> = Vec::new();
     let modules = home.join("modules");
     // By what the module goes by: (rank, what it is called in full, where).
     let mut by_name: BTreeMap<String, Vec<(u8, String, PathBuf)>> = BTreeMap::new();
@@ -603,6 +619,11 @@ pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
                 let Some(version) = entry.active_version(workspace) else {
                     continue;
                 };
+                // Installed, not loaded.
+                if let Some(revoked) = revocations.stops(&entry.id(), version) {
+                    stopped.push((entry.id(), version.to_string(), revoked.why()));
+                    continue;
+                }
                 let dir = version_dir(&modules, entry, version);
                 if is_module(&dir) {
                     add(entry.rank(), entry.full_name(), dir, entry.organization());
@@ -645,6 +666,12 @@ pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
         .dirs
         .sort_by(|a, b| (of_organization(a), a).cmp(&(of_organization(b), b)));
     loadable.owned = owned;
+    for (module, version, why) in stopped {
+        loadable.notes.push(format!(
+            "{module} {version} is installed and not loaded: {why}"
+        ));
+        loadable.stopped.push((module, version));
+    }
     loadable
 }
 

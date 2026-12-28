@@ -661,6 +661,23 @@ impl Registry {
         entry.runs_in(self.workspace()).cloned()
     }
 
+    /// What is known of a revocation of the version of `entry` that runs
+    /// here, kept by the user or not; `None` when it was not revoked, and
+    /// when nothing of the module runs here. Read from the disk.
+    pub fn revoked(&self, entry: &LockEntry) -> Option<crate::Revoked> {
+        let version = entry.active_version(self.workspace())?;
+        crate::Revocations::load(&self.home)
+            .ok()?
+            .of(&entry.id(), version)
+            .cloned()
+    }
+
+    /// The same, when it keeps the module from being loaded here: it is
+    /// installed, not loaded.
+    pub fn stopped(&self, entry: &LockEntry) -> Option<crate::Revoked> {
+        self.revoked(entry).filter(|revoked| revoked.stops())
+    }
+
     /// The workspace this registry works in, to ask the website as one of
     /// its members.
     fn member(&self) -> Option<crate::website::Member<'_>> {

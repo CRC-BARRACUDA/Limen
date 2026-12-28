@@ -35,6 +35,7 @@ mod native;
 mod organizations;
 mod registry;
 mod release;
+mod revoked;
 mod signing;
 mod source;
 mod trust;
@@ -59,6 +60,7 @@ pub use registry::{
     InstallReport, Registry, VerifyItem, VerifyStatus, set_other_copies, set_update_modules_dir,
 };
 pub use release::{TEAM_ORG, available_updates, is_team_repo, known_updates};
+pub use revoked::{Choice, KEY_COMPROMISED, REVOKED, Revocations, Revoked};
 pub use signing::{
     Agreement, AskedKey, DependencyConflict, NameTaken, NotTheOwners, OWN_MODULE_HINT,
     OrganizationQuestion, SIGNATURE_ASSETS, UnsignedModule, UnsignedModules, statement,
