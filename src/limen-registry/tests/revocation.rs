@@ -516,3 +516,302 @@ fn the_check_reads_the_lists_of_every_workspace_and_owner() {
     );
     assert!(checked.asked.contains(&"public".to_string()));
 }
+
+impl Stand {
+    /// The version of org1's `part` that `workspace` runs.
+    fn runs(&self, part: &str, workspace: Option<&str>) -> Option<String> {
+        let lock = Lockfile::load(&self.home.join("limen.lock")).unwrap();
+        let entry = lock.by_id(&self.id(part))?;
+        entry.active_version(workspace).map(str::to_string)
+    }
+
+    /// The revoked version `version` of the module `id`, as `registry`
+    /// is told of it.
+    fn shown(&self, registry: &Registry, id: &str, version: &str, ask: bool) -> RevokedShown {
+        registry
+            .revoked_shown(ask)
+            .unwrap()
+            .into_iter()
+            .find(|shown| shown.revoked.module == id && shown.revoked.version == version)
+            .expect("on record")
+    }
+
+    /// How many downloads were asked for so far.
+    fn downloads(&self, web: &Fake) -> usize {
+        web.requests("/source").len()
+    }
+
+    fn on_disk(&self, at: &str) -> bool {
+        self.home
+            .join("modules")
+            .join(at.replace("{tag}", self.tag))
+            .join("limen.toml")
+            .is_file()
+    }
+}
+
+/// Rolling back is chosen for each workspace separately: the newest
+/// earlier version, not revoked itself, that this workspace may have. A
+/// version on the disk that came through another workspace is not used
+/// where it was never available. With nothing suitable on the disk the
+/// earlier version is downloaded for the current workspace alone; the
+/// others stay stopped until Limen works there.
+#[test]
+fn rolling_back_is_for_each_workspace_what_it_may_have() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "rb");
+    let (own, id) = (stand.name("own"), stand.id("own"));
+    let org1 = stand.org1.owner();
+    let (dev, branch) = (stand.dev(), stand.branch());
+
+    // Development's 0.3.0 is revoked. Branch 1 runs 0.2.34, which is on
+    // this disk — and is Branch 1's, not Development's.
+    web.revoked_in(
+        DEV,
+        &[revocation(&org1, &own, "0.3.0", "revoked", "it leaks")],
+    );
+    assert_eq!(dev.check_revocations(Wait::No).unwrap().new.len(), 1);
+    assert_eq!(
+        stand.loaded(Some(DEV)),
+        ["barracuda/plain/1.0.0", "org2/other/2.0.0"]
+    );
+    assert_eq!(
+        stand.loaded(Some(BRANCH)),
+        ["barracuda/plain/1.0.0", "org1/own/0.2.34"]
+    );
+    let shown = stand.shown(&dev, &id, "0.3.0", false);
+    assert_eq!(shown.runs_in, [Some(DEV.to_string())]);
+    assert!(shown.here && shown.revoked.unanswered());
+    assert_eq!(
+        shown.roll_back, None,
+        "Branch 1's version is not one of Development's"
+    );
+    // Told in Branch 1: it does not run it, and has nothing to roll back.
+    let there = stand.shown(&branch, &id, "0.3.0", true);
+    assert!(!there.here && there.roll_back.is_none());
+    assert_eq!(there.runs_in, [Some(DEV.to_string())]);
+    // The website offers Development an earlier one: that is what
+    // rolling back would bring, once asked.
+    stand.publish(web, DEV, "own", "0.2.0");
+    web.offers_in(DEV, &stand.org1, &own, &["0.2.0", "0.3.0"]);
+    let shown = stand.shown(&dev, &id, "0.3.0", true);
+    assert_eq!(
+        shown.roll_back,
+        Some(RollBackTo {
+            version: "0.2.0".into(),
+            on_disk: false
+        })
+    );
+
+    // Rolled back: downloaded for Development. Branch 1 is not touched.
+    let had = stand.downloads(web);
+    let answered = dev.answer_revoked(&id, "0.3.0", Answer::RollBack).unwrap();
+    assert_eq!(
+        answered.rolled_back,
+        [(Some(DEV.to_string()), "0.2.0".to_string())]
+    );
+    assert!(answered.left.is_empty() && !answered.removed && answered.removed_from.is_empty());
+    assert_eq!(stand.downloads(web), had + 1);
+    assert_eq!(stand.runs("own", Some(DEV)).as_deref(), Some("0.2.0"));
+    assert_eq!(stand.runs("own", Some(BRANCH)).as_deref(), Some("0.2.34"));
+    assert_eq!(
+        stand.loaded(Some(DEV)),
+        [
+            "barracuda/plain/1.0.0",
+            "org1/own/0.2.0",
+            "org2/other/2.0.0"
+        ]
+    );
+    assert_eq!(
+        stand.loaded(Some(BRANCH)),
+        ["barracuda/plain/1.0.0", "org1/own/0.2.34"]
+    );
+    // The revoked version is not installed anew, asked for as it is.
+    let refused = dev.add(&format!("{id}@0.3.0")).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("it was revoked"),
+        "{refused:#}"
+    );
+    assert_eq!(stand.runs("own", Some(DEV)).as_deref(), Some("0.2.0"));
+
+    // Branch 1's 0.2.34 is revoked, and answered from Development, which
+    // does not run it. What is on the disk — 0.2.0 — came through
+    // Development and is not Branch 1's: Branch 1 stays stopped, and
+    // nothing is downloaded for a workspace Limen does not work in.
+    web.revoked_in(BRANCH, &[revocation(&org1, &own, "0.2.34", "revoked", "")]);
+    assert_eq!(dev.check_revocations(Wait::No).unwrap().new.len(), 1);
+    stand.publish(web, BRANCH, "own", "0.2.30");
+    web.offers_in(BRANCH, &stand.org1, &own, &["0.2.30", "0.2.34"]);
+    let had = stand.downloads(web);
+    let answered = dev.answer_revoked(&id, "0.2.34", Answer::RollBack).unwrap();
+    assert!(answered.rolled_back.is_empty());
+    assert_eq!(answered.left, [Some(BRANCH.to_string())]);
+    assert_eq!(stand.downloads(web), had);
+    assert_eq!(stand.runs("own", Some(BRANCH)).as_deref(), Some("0.2.34"));
+    assert_eq!(stand.loaded(Some(BRANCH)), ["barracuda/plain/1.0.0"]);
+    // In Branch 1 it is the rest of that answer: not a question again,
+    // and rolling back is there to finish.
+    let there = stand.shown(&branch, &id, "0.2.34", true);
+    assert!(there.here && !there.revoked.unanswered());
+    assert_eq!(there.revoked.choice, Some(Choice::RollBack));
+    assert_eq!(
+        there.roll_back,
+        Some(RollBackTo {
+            version: "0.2.30".into(),
+            on_disk: false
+        })
+    );
+    let answered = branch
+        .answer_revoked(&id, "0.2.34", Answer::RollBack)
+        .unwrap();
+    assert_eq!(
+        answered.rolled_back,
+        [(Some(BRANCH.to_string()), "0.2.30".to_string())]
+    );
+    assert!(answered.left.is_empty());
+    assert_eq!(
+        stand.loaded(Some(BRANCH)),
+        ["barracuda/plain/1.0.0", "org1/own/0.2.30"]
+    );
+    assert_eq!(stand.runs("own", Some(DEV)).as_deref(), Some("0.2.0"));
+
+    // A version kept on the disk that the workspace may have: rolling
+    // back takes it, and downloads nothing.
+    stand.publish(web, DEV, "own", "0.4.0");
+    assert_eq!(dev.update(Some(&id)).unwrap().installed.len(), 1);
+    assert_eq!(stand.runs("own", Some(DEV)).as_deref(), Some("0.4.0"));
+    web.revoked_in(
+        DEV,
+        &[
+            revocation(&org1, &own, "0.3.0", "revoked", "it leaks"),
+            revocation(&org1, &own, "0.4.0", "revoked", "this one too"),
+        ],
+    );
+    assert_eq!(dev.check_revocations(Wait::No).unwrap().new.len(), 1);
+    let shown = stand.shown(&dev, &id, "0.4.0", false);
+    assert_eq!(
+        shown.roll_back,
+        Some(RollBackTo {
+            version: "0.2.0".into(),
+            on_disk: true
+        })
+    );
+    let had = stand.downloads(web);
+    let answered = dev.answer_revoked(&id, "0.4.0", Answer::RollBack).unwrap();
+    assert_eq!(
+        answered.rolled_back,
+        [(Some(DEV.to_string()), "0.2.0".to_string())]
+    );
+    assert_eq!(stand.downloads(web), had);
+    assert_eq!(
+        stand.loaded(Some(DEV)),
+        [
+            "barracuda/plain/1.0.0",
+            "org1/own/0.2.0",
+            "org2/other/2.0.0"
+        ]
+    );
+    assert_eq!(
+        stand.loaded(Some(BRANCH)),
+        ["barracuda/plain/1.0.0", "org1/own/0.2.30"]
+    );
+}
+
+/// Removing removes the module from the workspaces that run the revoked
+/// version, and from no other: a workspace on another version keeps the
+/// module. It goes whole only when no workspace runs any version of it.
+/// Keeping and waiting are remembered for the version.
+#[test]
+fn removing_leaves_the_workspaces_that_run_another_version() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "rm");
+    let (own, id) = (stand.name("own"), stand.id("own"));
+    let other = format!("org2/{}", stand.name("other"));
+    let org1 = stand.org1.owner();
+    let (dev, branch) = (stand.dev(), stand.branch());
+    web.revoked_in(
+        DEV,
+        &[revocation(&org1, &own, "0.3.0", "revoked", "it leaks")],
+    );
+    web.keys_of(&stand.org2, &[(&stand.key2, "compromised")]);
+    assert_eq!(dev.check_revocations(Wait::No).unwrap().new.len(), 2);
+    assert_eq!(stand.loaded(Some(DEV)), ["barracuda/plain/1.0.0"]);
+
+    // Waiting: installed, not loaded, and no longer a question. Keeping:
+    // it runs, and is still marked. One answer for the version.
+    dev.answer_revoked(&other, "2.0.0", Answer::Wait).unwrap();
+    let shown = stand.shown(&dev, &other, "2.0.0", false);
+    assert_eq!(shown.revoked.choice, Some(Choice::Wait));
+    assert!(!shown.revoked.unanswered() && shown.revoked.stops());
+    assert_eq!(stand.loaded(Some(DEV)), ["barracuda/plain/1.0.0"]);
+    dev.answer_revoked(&other, "2.0.0", Answer::Keep).unwrap();
+    let shown = stand.shown(&dev, &other, "2.0.0", false);
+    assert_eq!(shown.revoked.choice, Some(Choice::Keep));
+    assert_eq!(shown.revoked.reason, KEY_COMPROMISED);
+    assert_eq!(
+        stand.loaded(Some(DEV)),
+        ["barracuda/plain/1.0.0", "org2/other/2.0.0"]
+    );
+    // Still known at the next check: kept, and not asked about again.
+    assert!(dev.check_revocations(Wait::No).unwrap().new.is_empty());
+    assert_eq!(
+        stand.shown(&dev, &other, "2.0.0", false).revoked.choice,
+        Some(Choice::Keep)
+    );
+    // Not a version that was revoked: nothing to answer.
+    assert!(dev.answer_revoked(&id, "0.2.34", Answer::Keep).is_err());
+    assert!(
+        dev.answer_revoked("org9/none", "1.0.0", Answer::Remove)
+            .is_err()
+    );
+
+    // Removed from Development, which runs the revoked 0.3.0. Branch 1
+    // runs 0.2.34 and keeps the module.
+    let answered = dev.answer_revoked(&id, "0.3.0", Answer::Remove).unwrap();
+    assert_eq!(answered.removed_from, [Some(DEV.to_string())]);
+    assert!(!answered.removed);
+    assert_eq!(stand.runs("own", Some(DEV)), None);
+    assert_eq!(stand.runs("own", Some(BRANCH)).as_deref(), Some("0.2.34"));
+    assert_eq!(
+        stand.loaded(Some(BRANCH)),
+        ["barracuda/plain/1.0.0", "org1/own/0.2.34"]
+    );
+    assert_eq!(
+        stand.loaded(Some(DEV)),
+        ["barracuda/plain/1.0.0", "org2/other/2.0.0"]
+    );
+    assert!(!stand.on_disk("org1/{tag}-own/0.3.0") && stand.on_disk("org1/{tag}-own/0.2.34"));
+    let lock = Lockfile::load(&stand.home.join("limen.lock")).unwrap();
+    let versions: Vec<&str> = lock
+        .by_id(&id)
+        .unwrap()
+        .installed
+        .iter()
+        .map(|i| i.version.as_str())
+        .collect();
+    assert_eq!(versions, ["0.2.34"]);
+    // Nothing is left to say of the version that is gone.
+    assert!(stand.record().of(&id, "0.3.0").is_none());
+    assert!(
+        branch
+            .verify()
+            .unwrap()
+            .iter()
+            .all(|item| item.status == VerifyStatus::Ok)
+    );
+
+    // Branch 1's is revoked too, and removed: no workspace runs any
+    // version of the module, and it goes whole.
+    web.revoked_in(BRANCH, &[revocation(&org1, &own, "0.2.34", "revoked", "")]);
+    assert_eq!(branch.check_revocations(Wait::No).unwrap().new.len(), 1);
+    let answered = branch
+        .answer_revoked(&id, "0.2.34", Answer::Remove)
+        .unwrap();
+    assert!(answered.removed);
+    assert_eq!(answered.removed_from, [Some(BRANCH.to_string())]);
+    let lock = Lockfile::load(&stand.home.join("limen.lock")).unwrap();
+    assert!(lock.by_id(&id).is_none());
+    assert!(!stand.home.join("modules/org1").join(&own).exists());
+    assert!(stand.record().of(&id, "0.2.34").is_none());
+    assert_eq!(stand.loaded(Some(BRANCH)), ["barracuda/plain/1.0.0"]);
+}

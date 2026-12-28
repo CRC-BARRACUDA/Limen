@@ -16,6 +16,7 @@ fn installed(version: &str) -> Installed {
         fingerprint: "8D151FD231907502BBFA528E140ABA21244518B8".into(),
         commit: "abc1234".into(),
         branch: format!("v{version}"),
+        only_in: Vec::new(),
     }
 }
 

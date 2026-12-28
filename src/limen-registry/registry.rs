@@ -311,7 +311,7 @@ impl Need {
 
 /// What is installed, as an install finds it: what runs under each name,
 /// and what those modules need of each other.
-struct Here {
+pub(crate) struct Here {
     /// The workspace whose versions are the ones that run, by its id.
     workspace: Option<String>,
     lock: Lockfile,
@@ -403,6 +403,15 @@ fn copies_in(roots: &[PathBuf]) -> BTreeMap<String, (String, String)> {
 }
 
 impl Here {
+    /// The modules that run here and need the one that goes by `id`.
+    pub(crate) fn needed_by(&self, id: &str) -> Vec<String> {
+        self.needs
+            .iter()
+            .filter(|need| need.on == id && need.by != id)
+            .map(|need| need.by.clone())
+            .collect()
+    }
+
     /// The version here of the module that goes by `id`, if there is one:
     /// what runs under a name, or an organization's as it is on record.
     fn has(&self, id: &str) -> Option<String> {
@@ -766,7 +775,11 @@ impl Registry {
     /// them: in the current workspace, what its members are; with none,
     /// what anybody is — where this Limen installs such a module at all.
     /// `None`: they are not shown it.
-    fn shown_of(&self, owner: &str, name: &str) -> Result<Option<crate::website::Module>> {
+    pub(crate) fn shown_of(
+        &self,
+        owner: &str,
+        name: &str,
+    ) -> Result<Option<crate::website::Module>> {
         use crate::website::{self, MemberError, Wait, WebError};
         let asked = match self.member() {
             Some(member) => website::module_in(&member, owner, name),
@@ -1877,7 +1890,7 @@ impl Registry {
     /// What is installed now, for an install to go by. Read without the
     /// lock: it is what to fetch that is decided by it, and the lockfile is
     /// read again, with the lock held, before anything is put in place.
-    fn here(&self) -> Result<Here> {
+    pub(crate) fn here(&self) -> Result<Here> {
         let lock = Lockfile::load(&self.lock_path())?;
         let mut needs = Vec::new();
         let mut seen: Vec<String> = Vec::new();
@@ -2215,6 +2228,7 @@ impl Registry {
                     fingerprint,
                     commit: r.commit.clone(),
                     branch: String::new(),
+                    only_in: Vec::new(),
                 }],
             };
             // The version it took the place of is kept, for going back to;
@@ -2374,6 +2388,14 @@ impl Registry {
             let _ = std::fs::remove_dir_all(&tempdir);
             anyhow::anyhow!("{id} {version} was not installed: {why}")
         };
+        // A version known to be revoked is never installed anew.
+        if from_website.is_some()
+            && let Ok(record) = crate::Revocations::load(&self.home)
+            && let Some(revoked) = record.of(&id, &version)
+            && !revoked.undone
+        {
+            return Err(refused(revoked.why()));
+        }
         let dependencies = manifest.dependencies_read().map_err(&refused)?;
         // And the modules here that need this one: a version that takes
         // from one of them what it has is not installed.

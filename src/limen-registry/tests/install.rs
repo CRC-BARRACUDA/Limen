@@ -69,6 +69,7 @@ fn installed_from_repository(
             fingerprint: String::new(),
             commit: "abc1234".into(),
             branch: format!("v{version}"),
+            only_in: Vec::new(),
         }],
     };
     let mut lock = Lockfile::load(&reg.lock_path()).unwrap();
@@ -1392,6 +1393,7 @@ fn an_update_takes_away_what_an_older_limen_left_in_its_place() {
             fingerprint: String::new(),
             commit: String::new(),
             branch: String::new(),
+            only_in: Vec::new(),
         }],
     });
     lock.save(&reg.lock_path()).unwrap();
@@ -2596,6 +2598,7 @@ fn put_organizations(reg: &Registry, slug: &str, name: &str, version: &str) -> s
             fingerprint: String::new(),
             commit: String::new(),
             branch: String::new(),
+            only_in: Vec::new(),
         }],
     });
     lock.save(&reg.lock_path()).unwrap();

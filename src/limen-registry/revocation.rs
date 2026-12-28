@@ -18,8 +18,9 @@ use anyhow::Result;
 
 use crate::Registry;
 use crate::lockfile::{Installed, LockEntry, LockOwner, Lockfile};
+use crate::migrate::version_dir;
 use crate::organizations::fingerprint;
-use crate::revoked::{KEY_COMPROMISED, REVOKED, Revocations, Revoked};
+use crate::revoked::{Choice, KEY_COMPROMISED, REVOKED, Revocations, Revoked};
 use crate::website::{self, KeyList, Owner, Revocation, Wait};
 
 /// The list anybody is shown, as [`Revoked::from`] names it.
@@ -224,5 +225,314 @@ impl Registry {
         checked.asked = lists.asked;
         checked.not_read = lists.not_read;
         Ok(checked)
+    }
+}
+
+/// A place a version runs in: a workspace that has a version of its own
+/// of the module, by its id — or `None`, the version that is the same
+/// everywhere, which is what runs with no workspace and in every
+/// workspace that has none of its own.
+pub type Place = Option<String>;
+
+/// What the user is asked to choose between for a revoked version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// It goes on running, marked as revoked.
+    Keep,
+    /// It stays installed and is not loaded, until a newer version that
+    /// is not revoked is installed.
+    Wait,
+    /// The module is removed from the places that run this version.
+    Remove,
+    /// Each place that runs it goes back to the newest earlier version it
+    /// may have that is not revoked.
+    RollBack,
+}
+
+/// The version rolling back would bring to a place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollBackTo {
+    pub version: String,
+    /// It is kept on the disk; else it is downloaded.
+    pub on_disk: bool,
+}
+
+/// A revoked version that is installed, as the user is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevokedShown {
+    pub revoked: Revoked,
+    /// Every place that runs it.
+    pub runs_in: Vec<Place>,
+    /// Whether the place this registry goes by is one of them.
+    pub here: bool,
+    /// What rolling back would bring here; `None` when here does not run
+    /// it, and when there is nothing to roll back to.
+    pub roll_back: Option<RollBackTo>,
+    /// The modules that run here and need this one, by what they go by.
+    pub needed_by: Vec<String>,
+}
+
+/// What an answer did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answered {
+    /// The places rolled back, each with the version it runs now.
+    pub rolled_back: Vec<(Place, String)>,
+    /// The places that still have the revoked version, not loaded: there
+    /// was nothing for them to roll back to.
+    pub left: Vec<Place>,
+    /// The places the module was removed from.
+    pub removed_from: Vec<Place>,
+    /// Nothing of the module runs anywhere any more: it was removed
+    /// whole, as any module is removed.
+    pub removed: bool,
+}
+
+/// The places of `entry` that run `version`.
+fn places_running(entry: &LockEntry, version: &str) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    if entry.active.as_deref() == Some(version) {
+        places.push(None);
+    }
+    places.extend(
+        entry
+            .active_in
+            .iter()
+            .filter(|(_, v)| v.as_str() == version)
+            .map(|(id, _)| Some(id.clone())),
+    );
+    places
+}
+
+/// The place of `entry` that the workspace `workspace` goes by.
+fn place_of(entry: &LockEntry, workspace: Option<&str>) -> Place {
+    workspace
+        .filter(|id| entry.active_in.contains_key(*id))
+        .map(str::to_string)
+}
+
+impl Registry {
+    /// The newest version of `entry` earlier than `version` that is kept
+    /// on the disk, is not revoked itself, and is one the place may have:
+    /// a private version is of the workspaces it came through, and of no
+    /// other, whatever is on this disk.
+    fn earlier_on_disk(
+        &self,
+        entry: &LockEntry,
+        version: &str,
+        place: &Place,
+        record: &Revocations,
+    ) -> Option<String> {
+        let id = entry.id();
+        let mut earlier: Vec<&Installed> = entry
+            .installed
+            .iter()
+            .filter(|i| limen_proto::is_newer(version, &i.version))
+            .filter(|i| i.may_run_in(place.as_deref()))
+            .filter(|i| record.of(&id, &i.version).is_none())
+            .filter(|i| {
+                version_dir(&self.modules_dir(), entry, &i.version)
+                    .join("limen.toml")
+                    .is_file()
+            })
+            .collect();
+        earlier.sort_by(|a, b| match limen_proto::is_newer(&a.version, &b.version) {
+            true => std::cmp::Ordering::Less,
+            false => std::cmp::Ordering::Greater,
+        });
+        earlier.first().map(|i| i.version.clone())
+    }
+
+    /// The newest version of `entry` earlier than `version` that the
+    /// website offers here — to the members of this workspace, or to
+    /// anybody — for this Limen, and that is not known to be revoked.
+    /// `None` when there is none, and when the website does not say.
+    fn earlier_offered(&self, entry: &LockEntry, version: &str, wait: Wait) -> Option<String> {
+        let offered = match entry.organization() {
+            Some(slug) => self.shown_of(&slug, &entry.name).ok()??,
+            None => website::module(website::TEAM_SLUG, &entry.name, wait).ok()?,
+        };
+        let record = Revocations::load(self.home()).ok()?;
+        let id = entry.id();
+        let mut earlier: Vec<&str> = offered
+            .versions
+            .iter()
+            .filter(|v| limen_proto::is_newer(version, &v.version))
+            .filter(|v| limen_proto::needs_another_limen(v.limen.as_deref()).is_none())
+            .filter(|v| record.of(&id, &v.version).is_none())
+            .map(|v| v.version.as_str())
+            .collect();
+        earlier.sort_by(|a, b| match limen_proto::is_newer(a, b) {
+            true => std::cmp::Ordering::Less,
+            false => std::cmp::Ordering::Greater,
+        });
+        earlier.first().map(|v| v.to_string())
+    }
+
+    /// The revoked versions that are installed, as the user is told of
+    /// them: where each runs, and what there is to roll back to here.
+    /// `ask`: when nothing earlier is on the disk, ask the website what
+    /// it offers; else only what is on the disk is known.
+    pub fn revoked_shown(&self, ask: bool) -> Result<Vec<RevokedShown>> {
+        let lock = Lockfile::load(&self.lock_path())?;
+        let record = Revocations::load(self.home())?;
+        let here = self.here().ok();
+        let mut shown = Vec::new();
+        for revoked in &record.revoked {
+            let Some(entry) = lock.modules.iter().find(|m| {
+                m.id() == revoked.module && m.installed.iter().any(|i| i.version == revoked.version)
+            }) else {
+                continue;
+            };
+            let runs_in = places_running(entry, &revoked.version);
+            let place = place_of(entry, self.workspace());
+            let is_here = runs_in.contains(&place);
+            let roll_back = match is_here {
+                false => None,
+                true => self
+                    .earlier_on_disk(entry, &revoked.version, &place, &record)
+                    .map(|version| RollBackTo {
+                        version,
+                        on_disk: true,
+                    })
+                    .or_else(|| {
+                        let version =
+                            ask.then(|| self.earlier_offered(entry, &revoked.version, Wait::No))??;
+                        Some(RollBackTo {
+                            version,
+                            on_disk: false,
+                        })
+                    }),
+            };
+            let mut needed_by: Vec<String> = here
+                .iter()
+                .flat_map(|here| here.needed_by(&revoked.module))
+                .collect();
+            needed_by.sort();
+            needed_by.dedup();
+            shown.push(RevokedShown {
+                revoked: revoked.clone(),
+                runs_in,
+                here: is_here,
+                roll_back,
+                needed_by,
+            });
+        }
+        Ok(shown)
+    }
+
+    /// The user's answer about the revoked version `version` of the
+    /// module that goes by `module`. One answer, for every place that
+    /// runs it:
+    ///
+    /// - [`Answer::Keep`], [`Answer::Wait`]: remembered for that version.
+    /// - [`Answer::Remove`]: the module is removed from the places that
+    ///   run it. A place that runs another version keeps the module, and
+    ///   with it its approval and its data; when nothing of it runs
+    ///   anywhere it is removed whole.
+    /// - [`Answer::RollBack`]: each place goes back to the newest earlier
+    ///   version it may have that is not revoked — kept on the disk, or,
+    ///   for the place this registry goes by, downloaded. A place with
+    ///   nothing to go back to keeps the version, not loaded, and is
+    ///   rolled back by answering again when Limen works there.
+    pub fn answer_revoked(&self, module: &str, version: &str, answer: Answer) -> Result<Answered> {
+        let (held, mut lock) = self.lock_to_change()?;
+        let mut record = Revocations::load(self.home())?;
+        if record.of(module, version).is_none() {
+            anyhow::bail!("{module} {version} is not a version that was revoked");
+        }
+        let Some(at) = lock
+            .modules
+            .iter()
+            .position(|m| m.id() == module && m.installed.iter().any(|i| i.version == version))
+        else {
+            anyhow::bail!("{module} {version} is not installed");
+        };
+        let mut answered = Answered::default();
+        let places = places_running(&lock.modules[at], version);
+        match answer {
+            Answer::Keep | Answer::Wait => {
+                if let Some(known) = record.of_mut(module, version) {
+                    known.choice = Some(match answer {
+                        Answer::Keep => Choice::Keep,
+                        _ => Choice::Wait,
+                    });
+                    known.undone = false;
+                }
+                record.save(self.home())?;
+            }
+            Answer::Remove => {
+                let entry = &mut lock.modules[at];
+                if entry.active.as_deref() == Some(version) {
+                    entry.active = None;
+                }
+                entry.active_in.retain(|_, v| v != version);
+                answered.removed_from = places;
+                let full_name = entry.full_name();
+                if entry.in_use().is_empty() {
+                    // Nothing of it runs anywhere: an ordinary removal.
+                    drop(held);
+                    self.remove(&full_name)?;
+                    answered.removed = true;
+                } else {
+                    // Another place runs another version: the module
+                    // stays, less the version nobody runs any more.
+                    let gone = version_dir(&self.modules_dir(), entry, version);
+                    entry.installed.retain(|i| i.version != version);
+                    lock.save(&self.lock_path())?;
+                    let _ = std::fs::remove_dir_all(gone);
+                }
+                record.forget(module, version);
+                record.save(self.home())?;
+            }
+            Answer::RollBack => {
+                let here = place_of(&lock.modules[at], self.workspace());
+                for place in places {
+                    let entry = &mut lock.modules[at];
+                    match self.earlier_on_disk(entry, version, &place, &record) {
+                        Some(to) => {
+                            match &place {
+                                None => entry.active = Some(to.clone()),
+                                // The version that is the same everywhere
+                                // is this workspace's again.
+                                Some(id) if entry.active.as_deref() == Some(to.as_str()) => {
+                                    entry.active_in.remove(id);
+                                }
+                                Some(id) => {
+                                    entry.active_in.insert(id.clone(), to.clone());
+                                }
+                            }
+                            answered.rolled_back.push((place, to));
+                        }
+                        None => answered.left.push(place),
+                    }
+                }
+                lock.save(&self.lock_path())?;
+                if let Some(known) = record.of_mut(module, version) {
+                    known.choice = Some(Choice::RollBack);
+                    known.undone = false;
+                }
+                record.save(self.home())?;
+                drop(held);
+                // Nothing on the disk for the place Limen works in: the
+                // earlier version is downloaded, for this place alone.
+                if answered.left.contains(&here) {
+                    let entry = lock.modules[at].clone();
+                    if let Some(to) = self.earlier_offered(&entry, version, Wait::Yes) {
+                        self.add(&format!("{module}@{to}"))?;
+                        answered.rolled_back.push((here, to));
+                        // As the lockfile has it now: a version that is
+                        // the same everywhere is every place's.
+                        let lock = Lockfile::load(&self.lock_path())?;
+                        answered.left = lock
+                            .modules
+                            .iter()
+                            .find(|m| m.id() == module)
+                            .map(|m| places_running(m, version))
+                            .unwrap_or_default();
+                    }
+                }
+            }
+        }
+        Ok(answered)
     }
 }

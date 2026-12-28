@@ -94,6 +94,22 @@ pub struct Installed {
     /// The tag or branch it was taken from; empty for a local path.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch: String,
+    /// A private version: the workspaces whose members were given it, by
+    /// id — the ones it was installed through here. It is not a version
+    /// of any other workspace, though its files are on this disk. Empty
+    /// for a version anybody may have: the team's, a public one, the
+    /// user's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_in: Vec<String>,
+}
+
+impl Installed {
+    /// Whether this version is one the place `workspace` may have (`None`:
+    /// no workspace): any place for a version anybody may have, and for a
+    /// private one the workspaces it came through.
+    pub fn may_run_in(&self, workspace: Option<&str>) -> bool {
+        self.only_in.is_empty() || workspace.is_some_and(|id| self.only_in.iter().any(|w| w == id))
+    }
 }
 
 /// One installed module.
@@ -178,6 +194,28 @@ impl LockEntry {
         here_only: bool,
     ) -> LockEntry {
         let new = self.version().to_string();
+        // Whose the new version is: a private one is of the workspaces it
+        // came through, this one now among them; any other is anybody's.
+        let through: Vec<String> = match (here_only, workspace) {
+            (true, Some(id)) => {
+                let was = held.and_then(|held| held.installed.iter().find(|i| i.version == new));
+                match was {
+                    // On record as anybody's: it stays that.
+                    Some(was) if was.only_in.is_empty() => Vec::new(),
+                    Some(was) if was.only_in.iter().any(|w| w == id) => was.only_in.clone(),
+                    Some(was) => {
+                        let mut through = was.only_in.clone();
+                        through.push(id.to_string());
+                        through
+                    }
+                    None => vec![id.to_string()],
+                }
+            }
+            _ => Vec::new(),
+        };
+        for installed in &mut self.installed {
+            installed.only_in = through.clone();
+        }
         let replaced = held
             .and_then(|held| held.active_version(workspace))
             .filter(|was| *was != new)
@@ -416,6 +454,7 @@ impl From<EntryBefore> for LockEntry {
                 fingerprint: String::new(),
                 commit: old.commit,
                 branch: old.branch,
+                only_in: Vec::new(),
             }],
         }
     }

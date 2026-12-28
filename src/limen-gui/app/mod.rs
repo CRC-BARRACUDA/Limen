@@ -34,6 +34,7 @@ mod brand;
 mod dialogs;
 mod optional;
 mod organization;
+mod revocation;
 mod workspace;
 // Nothing to re-export: it holds the `eframe::App` impl and no names of its
 // own.
@@ -48,6 +49,7 @@ pub(crate) use dialogs::*;
 pub use optional::*;
 pub use organization::*;
 pub(crate) use pages::*;
+pub use revocation::*;
 pub use search::*;
 pub use tabs::*;
 pub use workspace::*;
@@ -112,6 +114,19 @@ pub struct LimenApp {
     pub(crate) available_updates: HashMap<String, String>,
     /// Modules that failed to start: name → error (shown in the module's tab).
     pub(crate) failed: HashMap<String, String>,
+    /// The modules that are installed and not loaded, by what each goes
+    /// by: the version that would run here was revoked.
+    pub(crate) stopped: HashMap<String, limen_registry::Revoked>,
+    /// The revoked versions that are installed, as the worker last told
+    /// them; the question that is up, kept while it closes; the offer to
+    /// finish a roll back here, with its words; and what the user put
+    /// off, until it is told again.
+    pub(crate) revoked: Vec<limen_registry::RevokedShown>,
+    pub(crate) revocation: Option<(limen_registry::RevokedShown, RevocationAsking)>,
+    pub(crate) revocation_open: bool,
+    pub(crate) pending_roll_back: Option<limen_registry::RevokedShown>,
+    pub(crate) roll_back_asked: (String, String, String),
+    pub(crate) revocation_later: HashSet<(String, String)>,
     /// Names of modules the user has granted their declared permissions
     /// (trusted at their current content digest).
     pub(crate) trusted: HashSet<String>,
@@ -437,6 +452,13 @@ impl LimenApp {
             migration_retry: false,
             available_updates: HashMap::new(),
             failed: HashMap::new(),
+            stopped: HashMap::new(),
+            revoked: Vec::new(),
+            revocation: None,
+            revocation_open: false,
+            pending_roll_back: None,
+            roll_back_asked: Default::default(),
+            revocation_later: HashSet::new(),
             trusted: HashSet::new(),
             favorites: limen_core::Config::load()
                 .map(|c| c.favorites.into_iter().collect())
@@ -1309,6 +1331,7 @@ impl LimenApp {
                     self.git_meta = snap.git_meta;
                     self.standing = snap.standing;
                     self.failed = snap.failed;
+                    self.stopped = snap.stopped;
                     self.contested = snap.contested;
                     // Trust was digested on the worker thread — just take the result.
                     self.trusted = snap.trusted.into_iter().collect();
@@ -1413,6 +1436,7 @@ impl LimenApp {
                             .unwrap_or_else(|| "no workspace".to_string())
                     ));
                 }
+                Event::Revoked(shown) => self.revoked_now(shown),
                 Event::ModuleUpdates(map) => {
                     self.available_updates = map;
                 }
@@ -1732,8 +1756,8 @@ impl LimenApp {
     pub(crate) fn inactive_modules(&self) -> HashMap<String, Inactive> {
         let mut out: HashMap<String, Inactive> = self
             .failed
-            .iter()
-            .map(|(n, e)| (n.clone(), Inactive::FailedStart(e.clone())))
+            .keys()
+            .filter_map(|n| Some((n.clone(), self.inactive_of(n)?)))
             .collect();
         for (name, page) in &self.module_pages {
             if let Some(reason) = &page.inactive {
@@ -1747,6 +1771,16 @@ impl LimenApp {
             out.insert(name, reason.clone());
         }
         out
+    }
+
+    /// Why the module `name` cannot be used, as the worker last said: it
+    /// did not start — or it is installed and not loaded, its version
+    /// here having been revoked.
+    pub(crate) fn inactive_of(&self, name: &str) -> Option<Inactive> {
+        match self.stopped.get(name) {
+            Some(revoked) => Some(Inactive::Revoked(revoked.why())),
+            None => inactive_for(&self.failed, name),
+        }
     }
 
     pub(crate) fn select_module(&mut self, name: String) {
@@ -1764,7 +1798,7 @@ impl LimenApp {
         }
         // A module that failed to start has no live connection — say so and
         // offer the reason, instead of trying to call it (or blocking the app).
-        if let Some(reason) = inactive_for(&self.failed, &name) {
+        if let Some(reason) = self.inactive_of(&name) {
             self.inactive = Some(reason);
             return;
         }

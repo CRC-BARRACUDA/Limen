@@ -574,6 +574,7 @@ fn an_installed_module_with_the_old_form_is_left_alone() {
             fingerprint: String::new(),
             commit: "abc1234".into(),
             branch: "v0.4.0".into(),
+            only_in: Vec::new(),
         }],
     });
     lock.save(&reg.lock_path()).unwrap();

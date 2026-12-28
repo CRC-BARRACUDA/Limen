@@ -24,6 +24,7 @@ pub(crate) fn modules_page(
     git_installed: &HashSet<String>,
     git_meta: &HashMap<String, (String, String, String)>,
     standing: &HashMap<String, (limen_registry::Standing, String)>,
+    revoked: &HashMap<String, String>,
     available_updates: &HashMap<String, String>,
     remote: &[RemoteModule],
     remote_loading: bool,
@@ -202,6 +203,7 @@ pub(crate) fn modules_page(
                     git_installed.contains(&m.name),
                     git_meta.get(&m.name),
                     standing.get(&m.name),
+                    revoked.get(&m.name),
                     // Asked again against the version installed now. The list
                     // is filled by background checks that may land out of
                     // order: one begun before an update can answer after it,
@@ -289,6 +291,9 @@ pub(crate) fn module_card(
     // What Limen says of it, and where it was installed from. None: it is
     // not in the lockfile — put in the modules directory by hand.
     standing: Option<&(limen_registry::Standing, String)>,
+    // The version that runs here was revoked: why. It runs if the user
+    // said to keep it, and then this is the only sign of it on the card.
+    revoked: Option<&String>,
     latest: Option<&str>,
     installing: &Option<String>,
     installing_runtime: &Option<String>,
@@ -321,7 +326,7 @@ pub(crate) fn module_card(
                 // Resolve each label once so the width measurement and the
                 // buttons use exactly the same (localized) text.
                 let open_lbl = i18n::t("modules.open");
-                let panic_lbl = i18n::t("module.show_panic");
+                let panic_lbl = i18n::t(inactive.map_or("module.show_panic", Inactive::show_key));
                 let remove_lbl = i18n::t("modules.remove");
                 let github_lbl = i18n::t("modules.github");
                 let update_lbl = (from_git && latest.is_some()).then(|| match latest {
@@ -373,8 +378,15 @@ pub(crate) fn module_card(
                             for cap in &m.capabilities {
                                 badge(ui, cap);
                             }
-                            if inactive.is_some() {
-                                warn_badge(ui, &i18n::t("module.inactive"));
+                            match (inactive, revoked) {
+                                (Some(reason), _) => warn_badge(ui, &i18n::t(reason.badge_key())),
+                                // Kept by the user, and still what it is.
+                                (None, Some(why)) => {
+                                    ui.scope(|ui| warn_badge(ui, &i18n::t("module.revoked")))
+                                        .response
+                                        .on_hover_text(why);
+                                }
+                                (None, None) => {}
                             }
                             // The star sits with the name rather than among the
                             // action buttons: it says something about the module,
@@ -880,6 +892,7 @@ mod entrance {
                         &HashMap::new(),
                         &HashMap::new(),
                         &HashMap::new(),
+                        &HashMap::new(),
                         &[],
                         false,
                         &None,
@@ -1023,6 +1036,7 @@ mod no_answer {
                     &[],
                     &HashMap::new(),
                     &HashSet::new(),
+                    &HashMap::new(),
                     &HashMap::new(),
                     &HashMap::new(),
                     &HashMap::new(),

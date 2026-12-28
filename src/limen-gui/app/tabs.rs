@@ -183,6 +183,10 @@ pub enum Inactive {
     /// It never started: a manifest it could not read, a library that would not
     /// load, a runtime that is not installed. There was never a connection.
     FailedStart(String),
+    /// It is installed and not loaded: the version that would run here was
+    /// revoked, and the user has not said to keep it. Nothing is wrong on
+    /// this machine, and nothing of it was removed.
+    Revoked(String),
 }
 
 /// Why this module's tab has nothing to show, given what the host reported.
@@ -212,13 +216,38 @@ impl Inactive {
         match self {
             Inactive::Panicked(_) => "module.panic_help",
             Inactive::FailedStart(_) => "module.failed_start",
+            Inactive::Revoked(_) => "module.revoked_help",
+        }
+    }
+
+    /// The word on the card and on the tab.
+    pub fn badge_key(&self) -> &'static str {
+        match self {
+            Inactive::Revoked(_) => "module.revoked",
+            _ => "module.inactive",
+        }
+    }
+
+    /// The button that shows the detail.
+    pub fn show_key(&self) -> &'static str {
+        match self {
+            Inactive::Revoked(_) => "module.revoked_show",
+            _ => "module.show_panic",
+        }
+    }
+
+    /// The title of the pop-up with the detail.
+    pub fn title_key(&self) -> &'static str {
+        match self {
+            Inactive::Revoked(_) => "module.revoked",
+            _ => "module.panic_title",
         }
     }
 
     /// What the module (or the loader) actually said.
     pub fn detail(&self) -> &str {
         match self {
-            Inactive::Panicked(d) | Inactive::FailedStart(d) => d,
+            Inactive::Panicked(d) | Inactive::FailedStart(d) | Inactive::Revoked(d) => d,
         }
     }
 }

@@ -92,6 +92,7 @@ fn of_an_installed_module_only_the_version_that_runs_is_loaded() {
                 fingerprint: String::new(),
                 commit: String::new(),
                 branch: String::new(),
+                only_in: Vec::new(),
             })
             .collect(),
     };

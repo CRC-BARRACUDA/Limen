@@ -1,0 +1,322 @@
+//! The question about a revoked version, and what the window says of one.
+//!
+//! A version that was published can be taken back — by the platform, with
+//! its reason, or because the key that signed it was compromised. Limen
+//! turns it off the moment it learns of it, before anybody answers, and
+//! then asks: keep it, remove it, roll back, or leave it off until a newer
+//! version comes. Nothing is removed without that answer, and closing the
+//! question is not one: the module stays off, and the question comes back.
+//!
+//! There is one question for a revoked version, wherever it runs, and it
+//! names every workspace that runs it. Where rolling back had nothing to
+//! go back to, it is offered again when Limen works there: the rest of
+//! the same answer, not the question a second time.
+
+use super::*;
+use limen_registry::{Answer, Choice, KEY_COMPROMISED, Place, RevokedShown};
+
+/// What a revoked version needs of the user where Limen works now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevocationNeeds {
+    /// The question: it was not answered yet.
+    Answer,
+    /// Rolling back was the answer, and is still to be done here.
+    RollBackHere,
+}
+
+/// Which of the two, if either.
+pub fn revocation_needs(shown: &RevokedShown) -> Option<RevocationNeeds> {
+    if shown.revoked.unanswered() {
+        return Some(RevocationNeeds::Answer);
+    }
+    (shown.revoked.choice == Some(Choice::RollBack) && shown.here && shown.roll_back.is_some())
+        .then_some(RevocationNeeds::RollBackHere)
+}
+
+/// The words of the question, in the user's language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevocationAsking {
+    pub title: String,
+    /// Who took it back, and what.
+    pub lead: String,
+    /// The platform's reason, when it gave one.
+    pub reason: Option<String>,
+    /// That it is off already, and nothing was removed.
+    pub stopped: String,
+    /// Every workspace that runs it.
+    pub runs_in: String,
+    /// The modules that need it.
+    pub needed_by: Option<String>,
+    pub keep: String,
+    pub remove: String,
+    pub wait: String,
+    /// The roll back button; `None` when there is nothing to go back to.
+    pub roll_back: Option<String>,
+    /// That an older version may not read what the newer one saved.
+    pub caveat: Option<String>,
+}
+
+/// The places as the question names them: each workspace by its name
+/// (`names`: from its id), and the version that is the same everywhere as
+/// what it is.
+pub fn places_named(places: &[Place], names: &dyn Fn(&str) -> String) -> String {
+    let shared_only = places.iter().all(|place| place.is_none());
+    let named: Vec<String> = places
+        .iter()
+        .map(|place| match place {
+            Some(id) => names(id),
+            None if shared_only => i18n::t("revocation.place_everywhere"),
+            None => i18n::t("revocation.place_shared"),
+        })
+        .collect();
+    named.join(", ")
+}
+
+pub fn revocation_asking(shown: &RevokedShown, names: &dyn Fn(&str) -> String) -> RevocationAsking {
+    let revoked = &shown.revoked;
+    let fill = |key: &str| {
+        i18n::t(key)
+            .replace("{module}", &revoked.module)
+            .replace("{version}", &revoked.version)
+    };
+    let by_key = revoked.reason == KEY_COMPROMISED;
+    RevocationAsking {
+        title: fill("revocation.title"),
+        lead: fill(match by_key {
+            true => "revocation.lead_key",
+            false => "revocation.lead_platform",
+        }),
+        reason: match revoked.note.trim() {
+            "" => None,
+            note => Some(i18n::t("revocation.reason").replace("{note}", note)),
+        },
+        stopped: i18n::t("revocation.stopped"),
+        runs_in: i18n::t("revocation.runs_in")
+            .replace("{places}", &places_named(&shown.runs_in, names)),
+        needed_by: (!shown.needed_by.is_empty()).then(|| {
+            i18n::t("revocation.needed_by").replace("{modules}", &shown.needed_by.join(", "))
+        }),
+        keep: i18n::t("revocation.keep"),
+        remove: i18n::t("revocation.remove"),
+        wait: i18n::t("revocation.wait"),
+        roll_back: shown
+            .roll_back
+            .as_ref()
+            .map(|to| i18n::t("revocation.roll_back").replace("{to}", &to.version)),
+        caveat: shown
+            .roll_back
+            .as_ref()
+            .map(|_| i18n::t("revocation.caveat")),
+    }
+}
+
+/// Draw the question. `Some(Some(answer))`: the user chose; `Some(None)`:
+/// they closed it without choosing — the module stays off, and they are
+/// asked again later; `None` while it is open. Leaving it off is the
+/// filled button, and the one Enter presses.
+#[doc(hidden)]
+pub fn revocation_dialog(
+    ctx: &egui::Context,
+    open: bool,
+    asking: Option<&RevocationAsking>,
+    bounds: Option<egui::Rect>,
+) -> Option<Option<Answer>> {
+    let mut answer = None;
+    let opts = ui::OverlayOpts {
+        width: 560.0,
+        max_height: 520.0,
+        title: asking.map(|a| a.title.clone()),
+        close: true,
+        bounds,
+        ..Default::default()
+    };
+    let out = ui::overlay(ctx, egui::Id::new("limen_revocation"), open, &opts, |ui| {
+        let Some(asking) = asking else {
+            return;
+        };
+        ui.label(egui::RichText::new(&asking.lead).strong());
+        if let Some(reason) = &asking.reason {
+            ui.add_space(10.0);
+            egui::Frame::none()
+                .fill(ui::color::BG_WIDGET)
+                .stroke(egui::Stroke::new(1.0_f32, ui::color::BORDER))
+                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(reason);
+                });
+        }
+        ui.add_space(10.0);
+        ui.label(&asking.stopped);
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(&asking.runs_in).color(ui::color::TEXT_MUTED));
+        if let Some(needed_by) = &asking.needed_by {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(needed_by).color(ui::color::WARNING));
+        }
+        if let Some(caveat) = &asking.caveat {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(caveat).color(ui::color::TEXT_MUTED));
+        }
+        ui.add_space(14.0);
+        let wide = egui::vec2(ui.available_width(), 0.0);
+        // Leaving it off first, filled: what it is already.
+        if ui::primary_button(ui, &asking.wait, wide).clicked() {
+            answer = Some(Answer::Wait);
+        }
+        ui.add_space(4.0);
+        if let Some(roll_back) = &asking.roll_back
+            && ui::outline_button(ui, roll_back, wide).clicked()
+        {
+            answer = Some(Answer::RollBack);
+        }
+        ui.add_space(4.0);
+        if ui::outline_button(ui, &asking.remove, wide).clicked() {
+            answer = Some(Answer::Remove);
+        }
+        ui.add_space(4.0);
+        if ui::outline_button(ui, &asking.keep, wide).clicked() {
+            answer = Some(Answer::Keep);
+        }
+        if answer.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            answer = Some(Answer::Wait);
+        }
+    });
+    // Only a live window can be answered; a closing one is an animation.
+    if !open {
+        return None;
+    }
+    match answer {
+        Some(answer) => Some(Some(answer)),
+        None if out.back || out.close => Some(None),
+        None => None,
+    }
+}
+
+impl LimenApp {
+    /// A workspace as the user knows it: by the name the website last
+    /// gave, else as the settings have the current one, else by its id.
+    fn workspace_name(&self, id: &str) -> String {
+        if let Some(listed) = self.workspaces.iter().find(|w| w.id == id) {
+            return listed.name.clone();
+        }
+        match &self.workspace {
+            Some(current) if current.id == id => current.name.clone(),
+            _ => id.to_string(),
+        }
+    }
+
+    /// The worker told what is revoked: kept, to be asked about.
+    pub(crate) fn revoked_now(&mut self, shown: Vec<RevokedShown>) {
+        // What was put off is asked again when it is told anew.
+        self.revocation_later.clear();
+        self.revoked = shown;
+    }
+
+    /// The modules that run here a version that was revoked, kept or not,
+    /// by what each goes by: with why, for the card.
+    pub(crate) fn revoked_marks(&self) -> HashMap<String, String> {
+        self.revoked
+            .iter()
+            .filter(|shown| shown.here)
+            .map(|shown| (shown.revoked.module.clone(), shown.revoked.why()))
+            .collect()
+    }
+
+    fn answer_revoked(&mut self, shown: &RevokedShown, answer: Answer) {
+        let revoked = &shown.revoked;
+        self.revocation_later
+            .insert((revoked.module.clone(), revoked.version.clone()));
+        self.push_log(format!(
+            "[modules] {} {}, revoked: {answer:?}",
+            revoked.module, revoked.version
+        ));
+        self.worker.send(Command::AnswerRevoked {
+            module: revoked.module.clone(),
+            version: revoked.version.clone(),
+            answer,
+        });
+    }
+
+    /// Draw the question about a revoked version, one at a time, and the
+    /// offer to finish a roll back where Limen works now. Called every
+    /// frame, so that they can fade out.
+    pub(crate) fn revocation_frame(&mut self, ctx: &egui::Context) {
+        let put_off = |this: &Self, shown: &RevokedShown| {
+            this.revocation_later
+                .contains(&(shown.revoked.module.clone(), shown.revoked.version.clone()))
+        };
+        // The next thing to say, when nothing is being said.
+        if !self.revocation_open && self.pending_roll_back.is_none() {
+            let next = self
+                .revoked
+                .iter()
+                .filter(|shown| !put_off(self, shown))
+                .find_map(|shown| Some((revocation_needs(shown)?, shown.clone())));
+            match next {
+                Some((RevocationNeeds::Answer, shown)) => {
+                    let names = |id: &str| self.workspace_name(id);
+                    let asking = revocation_asking(&shown, &names);
+                    self.revocation = Some((shown, asking));
+                    self.revocation_open = true;
+                }
+                Some((RevocationNeeds::RollBackHere, shown)) => {
+                    let to = shown.roll_back.as_ref().map(|to| to.version.clone());
+                    let fill = |key: &str| {
+                        i18n::t(key)
+                            .replace("{module}", &shown.revoked.module)
+                            .replace("{version}", &shown.revoked.version)
+                            .replace("{to}", to.as_deref().unwrap_or_default())
+                    };
+                    self.roll_back_asked = (
+                        fill("revocation.offer_title"),
+                        format!(
+                            "{} {}",
+                            fill("revocation.offer_text"),
+                            i18n::t("revocation.caveat")
+                        ),
+                        fill("revocation.roll_back"),
+                    );
+                    self.pending_roll_back = Some(shown);
+                }
+                None => {}
+            }
+        }
+        let asking = self.revocation.as_ref().map(|(_, asking)| asking);
+        let answer = revocation_dialog(ctx, self.revocation_open, asking, self.content_rect);
+        if let Some(answer) = answer {
+            self.revocation_open = false;
+            if let Some((shown, _)) = self.revocation.clone() {
+                match answer {
+                    Some(answer) => self.answer_revoked(&shown, answer),
+                    // Closed: it stays off, and is asked about again.
+                    None => {
+                        self.revocation_later
+                            .insert((shown.revoked.module.clone(), shown.revoked.version.clone()));
+                    }
+                }
+            }
+        }
+        let answer = ui::confirm_dialog(
+            ctx,
+            "roll_back_here",
+            self.pending_roll_back.is_some(),
+            &self.roll_back_asked.0,
+            Some(&self.roll_back_asked.1),
+            &self.roll_back_asked.2,
+            &i18n::t("confirm.cancel"),
+            self.content_rect,
+        );
+        if let Some(yes) = answer
+            && let Some(shown) = self.pending_roll_back.take()
+        {
+            match yes {
+                true => self.answer_revoked(&shown, Answer::RollBack),
+                false => {
+                    self.revocation_later
+                        .insert((shown.revoked.module.clone(), shown.revoked.version.clone()));
+                }
+            }
+        }
+    }
+}

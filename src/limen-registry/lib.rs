@@ -61,7 +61,7 @@ pub use registry::{
     InstallReport, Registry, VerifyItem, VerifyStatus, set_other_copies, set_update_modules_dir,
 };
 pub use release::{TEAM_ORG, available_updates, is_team_repo, known_updates};
-pub use revocation::Checked;
+pub use revocation::{Answer, Answered, Checked, Place, RevokedShown, RollBackTo};
 pub use revoked::{Choice, KEY_COMPROMISED, REVOKED, Revocations, Revoked};
 pub use signing::{
     Agreement, AskedKey, DependencyConflict, NameTaken, NotTheOwners, OWN_MODULE_HINT,

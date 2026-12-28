@@ -35,8 +35,13 @@ fn current(id: &str, slug: &str, name: &str) -> CurrentWorkspace {
     }
 }
 
+/// The language is the whole process's: the tests that say something in
+/// one hold this while they do.
+static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_switcher_lists_the_workspaces_with_no_workspace_first() {
+    let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
     i18n::set_locale(i18n::Lang::En);
     let list = [
         workspace("id-dev", "dev", "Development"),
@@ -431,6 +436,113 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
     );
     assert_eq!(fetched(), had, "switching downloads nothing");
 
+    // A version revoked while its module runs: at the check the module is
+    // stopped — it is among the modules still, as one that is installed
+    // and not loaded — and then the user is told, with what there is to
+    // roll back to. The earlier version is on the disk, and is this
+    // workspace's.
+    web.revoked(&[]);
+    web.revoked_in(
+        "id-dev",
+        &[support::revocation(
+            &org1.owner(),
+            "secret-probe",
+            "0.4.0",
+            "revoked",
+            "it leaks",
+        )],
+    );
+    worker.send(Command::CheckModules);
+    let snap = wait(&worker, |e| match e {
+        Event::Modules(snap) if !snap.stopped.is_empty() => Some(snap),
+        _ => None,
+    });
+    assert_eq!(
+        snap.stopped.keys().collect::<Vec<_>>(),
+        ["org1/secret-probe"]
+    );
+    assert!(snap.specs.iter().any(|m| m.name == "org1/secret-probe"));
+    assert!(
+        snap.failed["org1/secret-probe"]
+            .contains("installed, not loaded: it was revoked: it leaks"),
+        "{:?}",
+        snap.failed
+    );
+    assert!(
+        snap.git_installed
+            .contains(&"org1/secret-probe".to_string())
+    );
+    assert!(
+        !snap.loaded.iter().any(|c| c.contains("secret-probe")),
+        "{:?}",
+        snap.loaded
+    );
+    let told = wait(&worker, |e| match e {
+        Event::Revoked(shown) => Some(shown),
+        _ => None,
+    });
+    assert_eq!(told.len(), 1);
+    let shown = &told[0];
+    assert_eq!(
+        (
+            shown.revoked.module.as_str(),
+            shown.revoked.version.as_str()
+        ),
+        ("org1/secret-probe", "0.4.0")
+    );
+    assert!(shown.here && shown.revoked.unanswered());
+    assert_eq!(shown.runs_in, [Some("id-dev".to_string())]);
+    assert_eq!(
+        shown.roll_back,
+        Some(limen_registry::RollBackTo {
+            version: "0.3.0".into(),
+            on_disk: true
+        })
+    );
+    assert_eq!(
+        limen_gui::app::revocation_needs(shown),
+        Some(limen_gui::app::RevocationNeeds::Answer)
+    );
+    // Nothing was removed, and nothing changed but that it does not run.
+    assert_eq!(has().as_deref(), Some("0.4.0"));
+    assert!(
+        home.join("modules/org1/secret-probe/0.4.0/limen.toml")
+            .is_file()
+    );
+    // Rolled back: the earlier version runs, from the disk.
+    let had = fetched();
+    worker.send(Command::AnswerRevoked {
+        module: "org1/secret-probe".into(),
+        version: "0.4.0".into(),
+        answer: limen_registry::Answer::RollBack,
+    });
+    assert_eq!(
+        ended(&worker, "rolled back"),
+        "org1/secret-probe was rolled back to 0.3.0"
+    );
+    let snap = wait(&worker, |e| match e {
+        Event::Modules(snap) => Some(snap),
+        _ => None,
+    });
+    assert!(snap.stopped.is_empty() && !snap.failed.contains_key("org1/secret-probe"));
+    assert_eq!(
+        snap.specs
+            .iter()
+            .find(|m| m.name == "org1/secret-probe")
+            .map(|m| m.version.as_str()),
+        Some("0.3.0")
+    );
+    assert_eq!(has().as_deref(), Some("0.3.0"));
+    assert_eq!(fetched(), had, "rolled back to what was kept");
+    let told = wait(&worker, |e| match e {
+        Event::Revoked(shown) => Some(shown),
+        _ => None,
+    });
+    assert!(
+        told.iter()
+            .all(|shown| limen_gui::app::revocation_needs(shown).is_none())
+    );
+
     // Somebody else signed in: the token in memory was the last user's,
     // and is not used for them.
     worker.send(Command::SignInChanged);
@@ -468,6 +580,7 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
 fn a_switch_is_asked_about_when_it_stops_a_working_module() {
     use limen_gui::app::{stopped_by_switch, switch_question};
     use limen_registry::{Installed, LockEntry, LockOwner, Lockfile};
+    let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
     i18n::set_locale(i18n::Lang::En);
     let installed = |version: &str| Installed {
         version: version.into(),
@@ -476,6 +589,7 @@ fn a_switch_is_asked_about_when_it_stops_a_working_module() {
         fingerprint: String::new(),
         commit: String::new(),
         branch: String::new(),
+        only_in: Vec::new(),
     };
     let entry = |name: &str, owner: LockOwner, everywhere: Option<&str>, own: &[(&str, &str)]| {
         let mut versions: Vec<&str> = own.iter().map(|(_, v)| *v).collect();

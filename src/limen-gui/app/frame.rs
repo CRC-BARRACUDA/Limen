@@ -753,6 +753,7 @@ impl eframe::App for LimenApp {
         let mut show_panic = false;
         let mut check_panic: Option<String> = None;
         let inactive_modules = self.inactive_modules();
+        let revoked_marks = self.revoked_marks();
         let mut add_module: Option<String> = None;
         let mut update_module: Option<String> = None;
         // The star clicked this frame; applied after the borrow of `self` the
@@ -921,6 +922,7 @@ impl eframe::App for LimenApp {
                             git_installed,
                             git_meta,
                             standing,
+                            &revoked_marks,
                             available_updates,
                             remote,
                             *remote_loading,
@@ -1256,6 +1258,8 @@ impl eframe::App for LimenApp {
             self.ask_withdrawal(id);
         }
         self.withdrawal_frame(ctx);
+        // A revoked version: off already, and asked about.
+        self.revocation_frame(ctx);
         // An organization's module: asked about, and installed on a yes.
         if let Some((name, agreed)) = self.agreed_organization(ctx) {
             self.busy = true;

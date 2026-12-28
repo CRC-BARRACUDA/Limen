@@ -189,7 +189,7 @@ pub(crate) fn panic_dialog(
 ) -> (ui::Overlay, bool) {
     let mut chosen = false;
     let (title, help, text) = match reason {
-        Some(r) => (i18n::t("module.panic_title"), i18n::t(r.help_key()), r.detail()),
+        Some(r) => (i18n::t(r.title_key()), i18n::t(r.help_key()), r.detail()),
         None => (String::new(), String::new(), ""),
     };
     let opts = ui::OverlayOpts {

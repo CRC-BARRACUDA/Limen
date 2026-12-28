@@ -152,6 +152,18 @@ pub enum Command {
     /// Internal: threaded interpreter downloads finished — report, then reload.
     /// `soft`: start what is waiting on them and leave the rest running.
     FinishRuntimes { status: String, soft: bool },
+    /// Internal: versions installed here are on record as revoked — the
+    /// check found them, or an answer changed what runs. A module that
+    /// runs one of them is stopped now, and the window is told what is
+    /// revoked and what there is to do about it.
+    Revoked,
+    /// The user's answer about a revoked version: one answer, for every
+    /// workspace that runs it.
+    AnswerRevoked {
+        module: String,
+        version: String,
+        answer: limen_registry::Answer,
+    },
     /// Uninstall a registry-installed module.
     RemoveModule(String),
     /// Download and apply an available app update, then restart.
@@ -262,6 +274,11 @@ pub enum Event {
     /// The update was not applied: it is not signed by the team (or by a key
     /// that is not the team's — which). Refused: the user is told, not asked.
     UpdateUnsigned { unknown_key: Option<String> },
+    /// The revoked versions that are installed, as the user is told of
+    /// them — all of them, each time: the ones still to be answered
+    /// about, the ones kept, and the ones waiting to be rolled back where
+    /// Limen works now. Empty: nothing installed is revoked.
+    Revoked(Vec<limen_registry::RevokedShown>),
     /// The worker goes by this workspace's versions now — `None`: by no
     /// workspace's — and the modules that follow are the ones it runs.
     InWorkspace(Option<limen_core::workspace::CurrentWorkspace>),
@@ -718,7 +735,7 @@ fn spawn_update_check(
 /// record: from then on they are installed and not loaded. The website
 /// off, signed out, a list that is not one: nothing is read, and nothing
 /// changes.
-fn spawn_revocation_check(here: &InWorkspace, evt_tx: Sender<Event>) {
+fn spawn_revocation_check(here: &InWorkspace, evt_tx: Sender<Event>, cmd_tx: Sender<Command>) {
     let registry = here.registry();
     thread::spawn(move || {
         let checked = registry.check_revocations(limen_registry::Wait::No);
@@ -732,6 +749,11 @@ fn spawn_revocation_check(here: &InWorkspace, evt_tx: Sender<Event>) {
                         revoked.why()
                     )));
                 }
+                // Stopped at once, a running one too — the engine is the
+                // worker's — and then the user is asked.
+                if !checked.new.is_empty() {
+                    let _ = cmd_tx.send(Command::Revoked);
+                }
             }
             Err(e) => {
                 let _ = evt_tx.send(Event::Log(format!(
@@ -740,6 +762,62 @@ fn spawn_revocation_check(here: &InWorkspace, evt_tx: Sender<Event>) {
             }
         }
     });
+}
+
+/// In the background, tell the window of the revoked versions that are
+/// installed: what each is, where it runs, and what rolling back would
+/// bring here — asked of the website when nothing earlier is on the disk.
+fn tell_revoked(here: &InWorkspace, evt_tx: Sender<Event>) {
+    let registry = here.registry();
+    thread::spawn(move || match registry.revoked_shown(true) {
+        Ok(shown) => {
+            let _ = evt_tx.send(Event::Revoked(shown));
+        }
+        Err(e) => {
+            let _ = evt_tx.send(Event::Log(format!(
+                "[modules] what was revoked is not known: {e:#}"
+            )));
+        }
+    });
+}
+
+/// Whether a module that runs now is one that is to be stopped: its
+/// version here is on record as revoked, and was not kept.
+fn runs_a_stopped_one(engine: &Engine, here: &InWorkspace) -> bool {
+    let stopped = here.loadable().stopped;
+    engine
+        .modules()
+        .iter()
+        .any(|m| stopped.iter().any(|(id, _)| *id == m.name))
+}
+
+/// What to say of an answer about a revoked version that went through.
+fn answered_status(
+    module: &str,
+    version: &str,
+    answer: limen_registry::Answer,
+    answered: &limen_registry::Answered,
+) -> String {
+    use limen_registry::Answer;
+    match answer {
+        Answer::Keep => format!("{module} {version} is kept, though it was revoked"),
+        Answer::Wait => format!("{module} {version} stays installed and is not loaded"),
+        Answer::Remove if answered.removed => format!("removed {module}"),
+        Answer::Remove => format!(
+            "removed {module} {version}; another workspace runs another version of {module}"
+        ),
+        Answer::RollBack => match (answered.rolled_back.first(), answered.left.is_empty()) {
+            (Some((_, to)), true) => format!("{module} was rolled back to {to}"),
+            (Some((_, to)), false) => format!(
+                "{module} was rolled back to {to}; where there was nothing to roll back to it \
+                 stays turned off"
+            ),
+            (None, _) => format!(
+                "{module} {version} was not rolled back: there is no earlier version to go \
+                 back to. It stays turned off"
+            ),
+        },
+    }
 }
 
 /// In the background, install a portable interpreter for every runtime a loaded
@@ -959,7 +1037,12 @@ fn run(
     // And whether a version installed here was revoked while Limen was
     // closed. Not before the modules start: none waits for the website.
     if bundle_at_start {
-        spawn_revocation_check(&here, evt_tx.clone());
+        spawn_revocation_check(&here, evt_tx.clone(), cmd_tx.clone());
+    }
+    // What is on record already — left unanswered, or still to be rolled
+    // back here — is said again at each start.
+    if limen_registry::Revocations::load(&paths::home()).is_ok_and(|r| !r.revoked.is_empty()) {
+        tell_revoked(&here, evt_tx.clone());
     }
     let _ = evt_tx.send(Event::Ready(snap));
     // Bundle a portable interpreter for any already-installed scripted module
@@ -1029,6 +1112,13 @@ fn run(
                 // one's.
                 let snap = snapshot(&engine, &here);
                 spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
+                // And what is revoked as this workspace has it: a version
+                // that is still to be rolled back here is offered here.
+                if limen_registry::Revocations::load(&paths::home())
+                    .is_ok_and(|r| !r.revoked.is_empty())
+                {
+                    tell_revoked(&here, evt_tx.clone());
+                }
             }
             Command::ListWorkspaces => {
                 let evt = evt_tx.clone();
@@ -1298,7 +1388,36 @@ fn run(
                 spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
                 // And, in the same round, whether a version installed
                 // here was revoked.
-                spawn_revocation_check(&here, evt_tx.clone());
+                spawn_revocation_check(&here, evt_tx.clone(), cmd_tx.clone());
+            }
+            Command::Revoked => {
+                // A module that runs a revoked version is stopped now:
+                // between two calls is the safe point the worker has.
+                if runs_a_stopped_one(&engine, &here) && !reload(&mut engine, &dirs, &here, &evt_tx)
+                {
+                    return;
+                }
+                tell_revoked(&here, evt_tx.clone());
+            }
+            Command::AnswerRevoked {
+                module,
+                version,
+                answer,
+            } => {
+                // Off the worker's thread, as an install is: rolling back
+                // may download. What runs is started again by `FinishAdd`.
+                let cmd_tx = cmd_tx.clone();
+                let registry = here.registry();
+                thread::spawn(move || {
+                    let (status, ok) = match registry.answer_revoked(&module, &version, answer) {
+                        Ok(answered) => {
+                            (answered_status(&module, &version, answer, &answered), true)
+                        }
+                        Err(e) => (format!("{module} {version}: {e:#}"), false),
+                    };
+                    let _ = cmd_tx.send(Command::FinishAdd { status, ok });
+                    let _ = cmd_tx.send(Command::Revoked);
+                });
             }
             Command::CheckUpdate => {
                 let evt_tx = evt_tx.clone();

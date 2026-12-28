@@ -72,20 +72,20 @@ pub(crate) fn module_view(
     // every one of them would reach a module that either never started or is
     // running on state a panic left half-written — so the screen goes, and the
     // one thing left to do is read why.
-    if inactive.is_some() {
+    if let Some(reason) = inactive {
         ui.horizontal(|ui| {
             ui.heading(name);
             ui.add_space(10.0);
             ui.label(
-                egui::RichText::new(i18n::t("module.inactive"))
+                egui::RichText::new(i18n::t(reason.badge_key()))
                     .color(ui::color::ERROR)
                     .strong(),
             );
         });
         ui.separator();
         ui.add_space(8.0);
-        if ui::outline_button(ui, &i18n::t("module.show_panic"), egui::vec2(220.0, 30.0)).clicked()
-        {
+        let show = i18n::t(reason.show_key());
+        if ui::outline_button(ui, &show, egui::vec2(220.0, 30.0)).clicked() {
             *show_panic = true;
         }
         return;

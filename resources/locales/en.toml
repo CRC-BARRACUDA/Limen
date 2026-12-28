@@ -183,6 +183,9 @@ panic_title = "Panic error"
 prefer = "Run this module in its place"
 prefer_help = "Another installed module provides the same capability, and only one of them can run. Choose this one and Limen starts the modules again; the choice is kept, and is changed the same way from the other module."
 panic_help = "This module stopped part-way through a call. Limen kept running, but the module is out of service until it is restarted."
+revoked = "Revoked"
+revoked_show = "Why it is off"
+revoked_help = "This version was revoked, and Limen does not load it. It is still installed: nothing was removed."
 
 [dev]
 tab_dev_mode = "Dev mode"
@@ -231,6 +234,26 @@ not_listed = "{name}: the website did not list its modules. The list is the one 
 switch_title = "Switch to {name}?"
 switch_text = "{modules}: still working. Each module runs the version {name} has of it, so it is started again and what it is doing now stops."
 switch_yes = "Switch"
+
+# A version that was published and taken back. It is turned off before the
+# user answers; closing the question is not an answer.
+[revocation]
+title = "{module} {version} was revoked"
+lead_platform = "The Barracuda team has revoked {module} {version}."
+lead_key = "The publisher's key was compromised. {module} {version} was signed with it, and may not be what its publisher made."
+reason = "Reason: {note}"
+stopped = "Limen has turned it off. Nothing was removed."
+runs_in = "It runs in: {places}."
+place_everywhere = "every workspace, and with none"
+place_shared = "no workspace, and every workspace with no version of its own"
+needed_by = "These modules need it and will not work while it is off: {modules}."
+caveat = "An older version may not read what the newer one saved."
+wait = "Leave it off until a newer version"
+roll_back = "Roll back to {to}"
+remove = "Remove it"
+keep = "Keep using it"
+offer_title = "Roll back {module} here?"
+offer_text = "{module} {version} was revoked, and you chose to roll it back. In this workspace that is still to be done: to {to}."
 
 # The question before an organization's module is installed. It is not the
 # routine "install?": the fingerprints are what the user is asked to look at,

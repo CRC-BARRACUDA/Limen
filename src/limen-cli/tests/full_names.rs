@@ -80,6 +80,7 @@ fn install(
             fingerprint: String::new(),
             commit: String::new(),
             branch: String::new(),
+            only_in: Vec::new(),
         }],
     });
     lock.save(&path).unwrap();

@@ -1524,6 +1524,7 @@ fn put_organizations(home: &Path, slug: &str, name: &str, version: &str) -> Path
             fingerprint: String::new(),
             commit: String::new(),
             branch: String::new(),
+            only_in: Vec::new(),
         }],
     });
     lock.save(&home.join("limen.lock")).unwrap();
