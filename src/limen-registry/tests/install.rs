@@ -1787,15 +1787,18 @@ fn a_native_modules_library_never_comes_in_the_archive() {
 fn publish_slowly(web: &Fake, ms: u64) {
     let slug = "CRC-BARRACUDA/limen-web-signed";
     web.catalogue(&[("signed-demo", slug, "1.2.3")]);
-    web.publish(
+    // Built once: the bytes the version is described by are the bytes
+    // that are handed out. Built twice, a second apart, they differ.
+    let source = support::archive("signed-demo-1.2.3", &fixture("signed-module"));
+    web.publish_as(
         "signed-demo",
         slug,
         "1.2.3",
         &fixture("signed-module"),
         Some(&signature()),
         &[],
+        source.clone(),
     );
-    let source = support::archive("signed-demo-1.2.3", &fixture("signed-module"));
     web.say(
         &format!("{P}/modules/barracuda/signed-demo/versions/1.2.3/source"),
         vec![Reply::new(200, source).slowly(ms)],
