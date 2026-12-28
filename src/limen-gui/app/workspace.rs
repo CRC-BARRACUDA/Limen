@@ -87,7 +87,96 @@ pub(crate) fn workspace_switcher(
     (to.as_ref().map(|w| &w.id) != current.map(|w| &w.id)).then_some(to)
 }
 
+/// The modules that are working now and that a move from the workspace
+/// `from` to `to` would start again or stop: `busy` are the ones working,
+/// by what each goes by. A module whose version is the same in both is
+/// not touched by the move, working or not.
+pub fn stopped_by_switch(
+    lock: &limen_registry::Lockfile,
+    from: Option<&CurrentWorkspace>,
+    to: Option<&CurrentWorkspace>,
+    busy: &[String],
+) -> Vec<String> {
+    let id = |w: Option<&CurrentWorkspace>| w.map(|w| w.id.clone());
+    let (from, to) = (id(from), id(to));
+    lock.changed_between(from.as_deref(), to.as_deref())
+        .into_iter()
+        .filter(|module| busy.contains(module))
+        .collect()
+}
+
+/// The question about a move that stops working modules: its title, and
+/// what is at stake.
+pub fn switch_question(to: Option<&CurrentWorkspace>, stopped: &[String]) -> (String, String) {
+    let name = match to {
+        Some(w) => w.name.clone(),
+        None => i18n::t("workspace.none"),
+    };
+    (
+        i18n::t("workspace.switch_title").replace("{name}", &name),
+        i18n::t("workspace.switch_text")
+            .replace("{modules}", &stopped.join(", "))
+            .replace("{name}", &name),
+    )
+}
+
 impl LimenApp {
+    /// The module tabs that are waiting on their module now, by module.
+    fn working_modules(&self) -> Vec<String> {
+        let mut working: Vec<String> = self
+            .module_pages
+            .iter()
+            .filter(|(_, page)| page.busy)
+            .map(|(name, _)| name.clone())
+            .collect();
+        if let (Some(Tab::Module(name)), true) = (self.active_tab(), self.busy) {
+            working.push(name);
+        }
+        working
+    }
+
+    /// The user picked a workspace. Each module switches to that
+    /// workspace's version, which starts it again: asked about first when
+    /// one of those is working. Any other move is made at once.
+    pub(crate) fn pick_workspace(&mut self, to: Option<CurrentWorkspace>) {
+        let lock = limen_registry::Lockfile::load(&limen_core::paths::home().join("limen.lock"))
+            .unwrap_or_default();
+        let stopped = stopped_by_switch(
+            &lock,
+            self.workspace.as_ref(),
+            to.as_ref(),
+            &self.working_modules(),
+        );
+        if stopped.is_empty() {
+            self.choose_workspace(to);
+            return;
+        }
+        self.switch_asked = switch_question(to.as_ref(), &stopped);
+        self.pending_switch = Some(to);
+    }
+
+    /// Draw the question about a move that stops working modules, and
+    /// make the move on a yes. Anything else leaves the workspace as it
+    /// is. Called every frame, so that it can fade out.
+    pub(crate) fn switch_frame(&mut self, ctx: &egui::Context) {
+        let answer = ui::confirm_dialog(
+            ctx,
+            "switch_workspace",
+            self.pending_switch.is_some(),
+            &self.switch_asked.0,
+            Some(&self.switch_asked.1),
+            &i18n::t("workspace.switch_yes"),
+            &i18n::t("confirm.cancel"),
+            self.content_rect,
+        );
+        let Some(yes) = answer else {
+            return;
+        };
+        if let (Some(to), true) = (self.pending_switch.take(), yes) {
+            self.choose_workspace(to);
+        }
+    }
+
     /// Keep up with who is signed in: their workspaces are asked for when
     /// somebody signs in, and forgotten when they sign out. Once a frame.
     pub(crate) fn follow_sign_in(&mut self) {

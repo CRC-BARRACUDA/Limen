@@ -83,6 +83,11 @@ pub struct LimenApp {
     /// Whose they were asked for, by account id: `None` while nobody is
     /// signed in.
     pub(crate) workspaces_for: Option<String>,
+    /// A workspace the user picked while a module that the move changes
+    /// is working, until they say: the workspace, and the question as it
+    /// is shown — kept while it closes.
+    pub(crate) pending_switch: Option<Option<limen_core::workspace::CurrentWorkspace>>,
+    pub(crate) switch_asked: (String, String),
     /// The organizations agreed to, as the Settings page shows them: read
     /// at the start, and again whenever the installed modules change.
     pub(crate) organizations: limen_registry::OrganizationsShown,
@@ -417,6 +422,8 @@ impl LimenApp {
             workspace: limen_core::workspace::current(),
             workspaces: Vec::new(),
             workspaces_for: None,
+            pending_switch: None,
+            switch_asked: Default::default(),
             organizations: organizations_now(),
             pending_withdraw: None,
             withdraw_title: String::new(),
@@ -1396,6 +1403,15 @@ impl LimenApp {
                     // Run from the frame, where every other pressed button is:
                     // it may still have a question or a consent to ask.
                     self.optional_resume = self.optional_done(&restarted, error);
+                }
+                // The worker has moved: the modules it sends next are the
+                // workspace's. Nothing to do here but say so.
+                Event::InWorkspace(to) => {
+                    self.push_log(format!(
+                        "[workspace] the modules run as {} has them",
+                        to.map(|w| w.name)
+                            .unwrap_or_else(|| "no workspace".to_string())
+                    ));
                 }
                 Event::ModuleUpdates(map) => {
                     self.available_updates = map;

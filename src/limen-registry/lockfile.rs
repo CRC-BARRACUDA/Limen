@@ -132,6 +132,18 @@ impl LockEntry {
             .map(String::as_str)
     }
 
+    /// What is on the disk of the version that runs in `workspace` —
+    /// `None`: with no workspace.
+    pub fn runs_in(&self, workspace: Option<&str>) -> Option<&Installed> {
+        let active = self.active_version(workspace)?;
+        self.installed.iter().find(|i| i.version == active)
+    }
+
+    /// The version that runs in `workspace`; empty when none does there.
+    pub fn version_in(&self, workspace: Option<&str>) -> &str {
+        self.active_version(workspace).unwrap_or_default()
+    }
+
     /// Every version that runs somewhere: with no workspace, or in one.
     pub fn in_use(&self) -> Vec<&str> {
         let mut all: Vec<&str> = self
@@ -154,16 +166,38 @@ impl LockEntry {
     /// back to. Any older one that runs nowhere is let go of — the caller
     /// deletes what is no longer on record. Installing the same version
     /// again lets go of nothing.
-    pub fn after(mut self, held: &LockEntry, workspace: Option<&str>) -> LockEntry {
+    ///
+    /// `here_only`: the version is the workspace's own — a private one —
+    /// and runs there only; what runs elsewhere is as it was. Otherwise
+    /// it is the same everywhere, and the workspace has no version of its
+    /// own any more.
+    pub fn after(
+        mut self,
+        held: Option<&LockEntry>,
+        workspace: Option<&str>,
+        here_only: bool,
+    ) -> LockEntry {
         let new = self.version().to_string();
         let replaced = held
-            .active_version(workspace)
+            .and_then(|held| held.active_version(workspace))
             .filter(|was| *was != new)
             .map(str::to_string);
-        self.active_in = held.active_in.clone();
+        self.active_in = held.map(|held| held.active_in.clone()).unwrap_or_default();
+        match workspace {
+            Some(id) if here_only => {
+                self.active = held.and_then(|held| held.active.clone());
+                self.active_in.insert(id.to_string(), new.clone());
+            }
+            Some(id) => {
+                self.active_in.remove(id);
+            }
+            None => {}
+        }
+        let held: &[Installed] = held
+            .map(|held| held.installed.as_slice())
+            .unwrap_or_default();
         let needed: Vec<String> = self.in_use().into_iter().map(str::to_string).collect();
         let mut installed: Vec<Installed> = held
-            .installed
             .iter()
             .filter(|i| i.version != new)
             .filter(|i| match &replaced {
@@ -510,6 +544,21 @@ impl Lockfile {
             .iter()
             .filter(|m| m.id() == id)
             .min_by_key(|m| m.rank())
+    }
+
+    /// The modules that a move from one workspace to another changes, by
+    /// what each goes by: those whose version there is another, those
+    /// that run in one of the two only. `None` is no workspace.
+    pub fn changed_between(&self, from: Option<&str>, to: Option<&str>) -> Vec<String> {
+        let mut changed: Vec<String> = self
+            .modules
+            .iter()
+            .filter(|m| m.active_version(from) != m.active_version(to))
+            .map(|m| m.id())
+            .collect();
+        changed.sort();
+        changed.dedup();
+        changed
     }
 
     /// Every module called `name`, whoever's.

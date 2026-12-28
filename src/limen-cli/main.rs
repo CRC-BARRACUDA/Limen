@@ -196,20 +196,26 @@ enum Command {
     Demo,
 }
 
-/// The registry of Limen's home, working in the workspace of this run: the
-/// one named with `--workspace`, else the current one, else none. In a
-/// workspace an organization's module is installed and updated from what
-/// its members are shown; the team's are asked for as anybody asks.
+/// The registry of Limen's home, going by the workspace of this run: the
+/// one named with `--workspace`, else the current one, else none. Of each
+/// module it is that workspace's version that is listed, checked and
+/// updated. In a workspace an organization's module is installed and
+/// updated from what its members are shown; the team's are asked for as
+/// anybody asks.
 ///
-/// Nobody is asked here unless the workspace was named for this run: the
-/// sign-in is used when an organization's module is asked for.
-fn registry_of(named: Option<&str>) -> Result<Registry> {
-    let registry = Registry::new(paths::home());
-    let config = limen_core::config::Config::load().unwrap_or_default();
-    Ok(match limen_core::workspace::member(&config, named)? {
-        Some(member) => member.working(registry),
-        None => registry,
-    })
+/// Nobody is asked here: the sign-in is used when an organization's
+/// module is asked for.
+fn registry() -> Registry {
+    limen_core::workspace::registry(paths::home())
+}
+
+/// What a line says of the version of `entry` that runs here: the
+/// version, and the digest of its files, short.
+fn runs_here(reg: &Registry, entry: &limen_registry::LockEntry) -> (String, String) {
+    match reg.runs(entry) {
+        Some(runs) => (runs.version, short_digest(&runs.digest)),
+        None => (String::new(), short_digest("")),
+    }
 }
 
 /// Tell the registry where the website is: the one place modules come
@@ -270,6 +276,20 @@ fn run() -> Result<()> {
         }
     }
     let dirs = resolve_search_dirs(&cli)?;
+    // The workspace this run works in, when it is named: every command
+    // goes by its versions. The setting's own is taken as it is; another
+    // is looked up among the user's.
+    if let Some(slug) = &cli.workspace
+        && !matches!(
+            cli.command,
+            Command::Workspace { .. } | Command::Supervise { .. }
+        )
+    {
+        set_the_website();
+        let config = Config::load().unwrap_or_default();
+        let named = limen_core::workspace::named(&config, slug)?;
+        limen_core::workspace::for_this_run(named);
+    }
 
     match &cli.command {
         Command::Supervise { connect, cwd, argv } => {
@@ -327,7 +347,7 @@ fn run() -> Result<()> {
         } => {
             no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
-            let reg = registry_of(cli.workspace.as_deref())?;
+            let reg = registry();
             // An organization's module, and the user has not said yes to
             // that organization or to that key: asked here, and installed
             // again with the answer. A module may need another
@@ -349,9 +369,7 @@ fn run() -> Result<()> {
                 let again = agreed
                     .iter()
                     .cloned()
-                    .fold(registry_of(cli.workspace.as_deref())?, |registry, yes| {
-                        registry.agreeing(yes)
-                    });
+                    .fold(registry(), |registry, yes| registry.agreeing(yes));
                 tried = again.add(reference);
             }
             .map_err(explain_unsigned)
@@ -362,13 +380,8 @@ fn run() -> Result<()> {
                 reg.modules_dir().display()
             );
             for e in &report.installed {
-                println!(
-                    "  {} v{} [{}] {}",
-                    e.full_name(),
-                    e.version(),
-                    e.source,
-                    short_digest(e.digest())
-                );
+                let (version, digest) = runs_here(&reg, e);
+                println!("  {} v{version} [{}] {digest}", e.full_name(), e.source);
             }
             for note in &report.notes {
                 println!("  {note}");
@@ -411,7 +424,7 @@ fn run() -> Result<()> {
             }
         }
         Command::List => {
-            let reg = Registry::new(paths::home());
+            let reg = registry();
             let locked = reg.list()?;
             // The user's own, put into `local/` by hand: on no record, and
             // they run.
@@ -433,7 +446,7 @@ fn run() -> Result<()> {
                     println!(
                         "{:<26} {:<9} {:<7} {:<11} {}",
                         e.full_name(),
-                        e.version(),
+                        runs_here(&reg, e).0,
                         e.source,
                         // Gone from the disk is not "modified".
                         if reg.missing(e) {
@@ -489,7 +502,7 @@ fn run() -> Result<()> {
                 // Of two with one name, which runs.
                 match &engine {
                     Some(engine) => engine.in_place().iter().for_each(|note| println!("{note}")),
-                    None => limen_registry::loadable(&paths::home())
+                    None => limen_registry::loadable(&paths::home(), reg.workspace())
                         .notes
                         .iter()
                         .for_each(|note| println!("{note}")),
@@ -499,16 +512,12 @@ fn run() -> Result<()> {
         Command::Update { name, allow_unsigned } => {
             no_allow_unsigned(*allow_unsigned)?;
             set_the_website();
-            let reg = registry_of(cli.workspace.as_deref())?;
+            let reg = registry();
             let report = reg.update(name.as_deref())?;
             println!("updated {} module(s)", report.installed.len());
             for e in &report.installed {
-                println!(
-                    "  {} v{} {}",
-                    e.full_name(),
-                    e.version(),
-                    short_digest(e.digest())
-                );
+                let (version, digest) = runs_here(&reg, e);
+                println!("  {} v{version} {digest}", e.full_name());
             }
             for note in &report.notes {
                 println!("  {note}");
@@ -526,7 +535,7 @@ fn run() -> Result<()> {
             }
         }
         Command::Remove { name } => {
-            let reg = Registry::new(paths::home());
+            let reg = registry();
             if reg.remove(name)? {
                 println!("removed {name}");
             } else {
@@ -534,7 +543,7 @@ fn run() -> Result<()> {
             }
         }
         Command::Organizations { what: None } => {
-            let shown = Registry::new(paths::home()).organizations()?;
+            let shown = registry().organizations()?;
             if shown.agreed.is_empty() {
                 println!("you have agreed to receive the modules of no organization");
             }
@@ -569,7 +578,7 @@ fn run() -> Result<()> {
         Command::Organizations {
             what: Some(OrganizationsCommand::Forget { organization }),
         } => {
-            let gone = Registry::new(paths::home()).withdraw(organization)?;
+            let gone = registry().withdraw(organization)?;
             let o = &gone.organization;
             println!(
                 "the agreement with {} ({}) is taken back: {} confirmed key(s) forgotten",
@@ -835,7 +844,7 @@ fn run() -> Result<()> {
             }
         }
         Command::Verify => {
-            let reg = Registry::new(paths::home());
+            let reg = registry();
             let items = reg.verify()?;
             if items.is_empty() {
                 println!("no installed modules to verify");

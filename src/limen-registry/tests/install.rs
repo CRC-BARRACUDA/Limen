@@ -1242,7 +1242,7 @@ fn a_local_copy_stands_beside_the_installed_module_and_runs() {
     assert_eq!(names, ["barracuda/swap", "local/swap"]);
     assert_eq!(lock.entry("swap").unwrap().source, "path", "what runs");
     assert_eq!(lock.exact("barracuda", "swap").unwrap().version(), "2.0.0");
-    let loaded = limen_registry::loadable(&home);
+    let loaded = limen_registry::loadable(&home, None);
     assert_eq!(loaded.dirs, std::slice::from_ref(&mine));
     assert_eq!(loaded.notes, ["local/swap runs in place of barracuda/swap"]);
 
@@ -1298,7 +1298,7 @@ fn a_local_copy_stands_beside_the_installed_module_and_runs() {
     assert!(reg.remove("local/swap").unwrap());
     assert!(!mine.exists() && teams.join("limen.toml").is_file());
     assert_eq!(
-        limen_registry::loadable(&home).dirs,
+        limen_registry::loadable(&home, None).dirs,
         std::slice::from_ref(&teams)
     );
     // The one module of that name now.
@@ -1319,7 +1319,7 @@ fn a_module_put_into_local_by_hand_is_not_written_over() {
     }
     std::fs::write(mine.join("notes.txt"), "mine").unwrap();
     assert_eq!(
-        limen_registry::loadable(&home).dirs,
+        limen_registry::loadable(&home, None).dirs,
         std::slice::from_ref(&mine)
     );
 
@@ -1396,7 +1396,7 @@ fn an_update_takes_away_what_an_older_limen_left_in_its_place() {
     });
     lock.save(&reg.lock_path()).unwrap();
     assert_eq!(
-        limen_registry::loadable(&home).dirs,
+        limen_registry::loadable(&home, None).dirs,
         std::slice::from_ref(&flat)
     );
     assert_eq!(
@@ -1409,7 +1409,7 @@ fn an_update_takes_away_what_an_older_limen_left_in_its_place() {
     assert_eq!(report.installed[0].version(), "1.1.0");
     let placed = reg.modules_dir().join("barracuda/stale/1.1.0");
     assert!(placed.join("limen.toml").is_file() && !flat.exists());
-    assert_eq!(limen_registry::loadable(&home).dirs, [placed]);
+    assert_eq!(limen_registry::loadable(&home, None).dirs, [placed]);
     assert_eq!(migrate(&home).unwrap(), Migration::NotNeeded);
 }
 
@@ -2637,7 +2637,7 @@ fn the_teams_module_is_installed_beside_an_organizations_of_its_name() {
     let mut ids: Vec<String> = lock.named("twin").map(|m| m.id()).collect();
     ids.sort();
     assert_eq!(ids, ["org1/twin", "org2/twin", "twin"]);
-    let loaded = limen_registry::loadable(reg.modules_dir().parent().unwrap());
+    let loaded = limen_registry::loadable(reg.modules_dir().parent().unwrap(), None);
     assert_eq!(loaded.dirs, [teams.clone(), org1.clone(), org2.clone()]);
     assert_eq!(
         loaded.owned,
@@ -2686,7 +2686,7 @@ fn the_teams_module_is_installed_beside_an_organizations_of_its_name() {
     assert_eq!(entry("org2").unwrap(), entry2);
     assert_eq!(org_files(&org2), was2);
     assert_eq!(
-        limen_registry::loadable(reg.modules_dir().parent().unwrap()).dirs,
+        limen_registry::loadable(reg.modules_dir().parent().unwrap(), None).dirs,
         [org2]
     );
 }

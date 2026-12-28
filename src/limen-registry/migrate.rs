@@ -550,8 +550,12 @@ pub struct Loadable {
 
 /// What of `<home>/modules` is loaded.
 ///
-/// Of what Limen installed, the version the lockfile says runs — never
-/// another that happens to be on the disk. Of the user's own, everything in
+/// Of what Limen installed, the version the lockfile says runs in
+/// `workspace` (`None`: with no workspace) — never another that happens to
+/// be on the disk. A module with a version of its own for the workspace
+/// runs that one; one with none runs the version that is the same
+/// everywhere; one that has neither — another workspace's private module —
+/// is not loaded here, and does not go on with that workspace's version. Of the user's own, everything in
 /// `local/`, on record or not, and what is still directly in `modules/`.
 /// With several modules that go by one name, one runs: the user's own
 /// before the team's, the team's before a repository's. An organization's
@@ -559,7 +563,7 @@ pub struct Loadable {
 ///
 /// A lockfile that cannot be read — a newer Limen's — names no version:
 /// what Limen installed is then not loaded, and it is said why.
-pub fn loadable(home: &Path) -> Loadable {
+pub fn loadable(home: &Path, workspace: Option<&str>) -> Loadable {
     let modules = home.join("modules");
     // By what the module goes by: (rank, what it is called in full, where).
     let mut by_name: BTreeMap<String, Vec<(u8, String, PathBuf)>> = BTreeMap::new();
@@ -596,7 +600,7 @@ pub fn loadable(home: &Path) -> Loadable {
     match Lockfile::load(&home.join("limen.lock")) {
         Ok(lock) => {
             for entry in &lock.modules {
-                let Some(version) = entry.active_version(None) else {
+                let Some(version) = entry.active_version(workspace) else {
                     continue;
                 };
                 let dir = version_dir(&modules, entry, version);

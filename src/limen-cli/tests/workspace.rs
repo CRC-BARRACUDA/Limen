@@ -243,7 +243,7 @@ fn a_private_module_is_installed_and_updated_in_the_workspace() {
     let version = || {
         let lock = Lockfile::load(&stand.home.join("limen.lock")).unwrap_or_default();
         lock.by_id("org1/vault-probe")
-            .map(|e| e.version().to_string())
+            .map(|e| e.version_in(Some("id-dev")).to_string())
     };
     let add = ["add", "org1/vault-probe", "--trust-key", key.fingerprint];
 
@@ -278,10 +278,11 @@ fn a_private_module_is_installed_and_updated_in_the_workspace() {
 
     // A newer version. With no workspace it is not looked for.
     publish("0.4.0");
-    let (out, said) = stand.limen(&["update"]);
+    let (out, said) = stand.limen(&["update", "org1/vault-probe"]);
     assert!(out.status.success(), "{said}");
     assert!(
-        said.contains("updated 0 module(s)") && said.contains("none is the current one"),
+        said.contains("updated 0 module(s)")
+            && said.contains("no version of it is installed for this workspace"),
         "{said}"
     );
     assert_eq!(version().as_deref(), Some("0.3.0"));
@@ -325,6 +326,49 @@ fn a_private_module_is_installed_and_updated_in_the_workspace() {
             .all(|l| l.starts_with("GET /site/api/v1/workspaces")),
         "{signed:?}"
     );
+    // The version is the workspace's: listed and loaded in Development,
+    // where it was installed, and not in Branch 1 or with no workspace —
+    // it does not go on with another workspace's version there.
+    let line = |said: &str| -> String {
+        said.lines()
+            .find(|l| l.contains("org1/vault-probe"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (out, said) = stand.limen(&["list"]);
+    assert!(
+        out.status.success() && line(&said).contains("0.4.0"),
+        "{said}"
+    );
+    let (out, said) = stand.limen(&["modules"]);
+    assert!(
+        out.status.success() && said.contains("vault-probe"),
+        "{said}"
+    );
+    let (out, said) = stand.limen(&["--workspace", "branch-1", "list"]);
+    assert!(
+        out.status.success() && !line(&said).contains("0.4.0"),
+        "{said}"
+    );
+    let (out, said) = stand.limen(&["--workspace", "branch-1", "modules"]);
+    assert!(
+        out.status.success() && !said.contains("vault-probe"),
+        "{said}"
+    );
+    let (out, _) = stand.limen(&["workspace", "use", "--none"]);
+    assert!(out.status.success());
+    let (out, said) = stand.limen(&["modules"]);
+    assert!(
+        out.status.success() && !said.contains("vault-probe"),
+        "{said}"
+    );
+    // Named for one run, with the setting on none: Development's again.
+    let (out, said) = stand.limen(&["--workspace", "dev", "modules"]);
+    assert!(
+        out.status.success() && said.contains("vault-probe"),
+        "{said}"
+    );
+    assert_eq!(version().as_deref(), Some("0.4.0"));
 }
 
 /// A module that needs another organization's: each organization is asked

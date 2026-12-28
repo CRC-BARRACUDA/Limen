@@ -1245,7 +1245,7 @@ fn what_is_put_into_modules_by_hand_goes_to_local_at_every_start() {
     assert_eq!(loaded["taken"], modules.join("local/taken"));
     assert_eq!(loaded.len(), 5);
     assert_eq!(
-        limen_registry::loadable(&home).notes,
+        limen_registry::loadable(&home, None).notes,
         ["local/taken runs in place of modules/taken"]
     );
     // The lockfile has nothing of them: they are not installed modules.

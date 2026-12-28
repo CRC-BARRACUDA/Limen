@@ -235,6 +235,9 @@ struct Resolved {
     needs: Vec<Need>,
     /// The module it is fetched for, when it is as a dependency.
     wanted_by: Option<Need>,
+    /// A private version of the current workspace: it runs there, and
+    /// nowhere else.
+    private: bool,
 }
 
 /// An organization the user agreed to, for a list: with the keys confirmed
@@ -309,6 +312,8 @@ impl Need {
 /// What is installed, as an install finds it: what runs under each name,
 /// and what those modules need of each other.
 struct Here {
+    /// The workspace whose versions are the ones that run, by its id.
+    workspace: Option<String>,
     lock: Lockfile,
     needs: Vec<Need>,
     /// The user's own modules that are on no record — put into `local/` by
@@ -395,8 +400,10 @@ impl Here {
     /// what runs under a name, or an organization's as it is on record.
     fn has(&self, id: &str) -> Option<String> {
         if id.contains('/') {
-            let entry = self.lock.by_id(id).filter(|e| e.active.is_some())?;
-            return Some(entry.version().to_string());
+            let entry = self.lock.by_id(id)?;
+            return entry
+                .active_version(self.workspace.as_deref())
+                .map(str::to_string);
         }
         self.running(id).map(|runs| runs.version)
     }
@@ -404,7 +411,11 @@ impl Here {
     /// What runs under `name`, if anything does: the user's own copy
     /// first, on record or not, as the loader takes them.
     fn running(&self, name: &str) -> Option<Runs> {
-        let recorded = self.lock.entry(name).filter(|e| e.active.is_some());
+        let here = self.workspace.as_deref();
+        let recorded = self
+            .lock
+            .entry(name)
+            .filter(|e| e.active_version(here).is_some());
         let outside = |(version, dir): &(String, String)| Runs {
             version: version.clone(),
             whose: Whose::Own,
@@ -443,7 +454,7 @@ impl Here {
             _ => Whose::Other,
         };
         Some(Runs {
-            version: entry.version().to_string(),
+            version: entry.version_in(here).to_string(),
             whose,
             full_name: entry.full_name(),
             origin: entry.origin(),
@@ -555,7 +566,13 @@ impl FromWebsite {
     /// members alone are shown is said to be `private`, and to a member
     /// only: said to anybody, it is not believed.
     fn public_of_an_organization(&self) -> bool {
-        !self.version.owner.is_team() && !(self.as_member && self.version.visibility == "private")
+        !self.version.owner.is_team() && !self.private_here()
+    }
+
+    /// An organization's version that the members of the current
+    /// workspace alone are shown.
+    fn private_here(&self) -> bool {
+        !self.version.owner.is_team() && self.as_member && self.version.visibility == "private"
     }
 }
 
@@ -608,13 +625,33 @@ impl Registry {
     /// its private versions among them. The team's modules are asked for
     /// as anybody asks, with no sign-in.
     pub fn in_workspace(
-        mut self,
+        self,
         id: &str,
         who: std::sync::Arc<dyn crate::website::SignedIn + Send + Sync>,
     ) -> Self {
+        let mut this = self.of_workspace(id);
+        this.who = Some(who);
+        this
+    }
+
+    /// Go by the versions of the workspace with this id: of each module,
+    /// the version recorded for it there — and of one with none recorded,
+    /// the version that is the same everywhere. Nobody is asked anything
+    /// by this: signed out, the workspace's versions are what they were.
+    pub fn of_workspace(mut self, id: &str) -> Self {
         self.workspace = Some(id.to_string());
-        self.who = Some(who);
         self
+    }
+
+    /// The workspace this registry goes by, by its id.
+    pub fn workspace(&self) -> Option<&str> {
+        self.workspace.as_deref()
+    }
+
+    /// What is on the disk of the version of `entry` that runs here: in
+    /// the workspace this registry goes by, or with none.
+    pub fn runs(&self, entry: &LockEntry) -> Option<Installed> {
+        entry.runs_in(self.workspace()).cloned()
     }
 
     /// The workspace this registry works in, to ask the website as one of
@@ -675,9 +712,11 @@ impl Registry {
             let theirs = listed
                 .iter()
                 .find(|m| m.name == entry.name && m.owner.slug() == Some(slug.as_str()));
+            // One with no version here is not updated here: it is added.
             if let Some(theirs) = theirs
                 && !theirs.owner.is_team()
-                && is_newer(&theirs.version, entry.version())
+                && entry.active_version(self.workspace()).is_some()
+                && is_newer(&theirs.version, entry.version_in(self.workspace()))
                 && limen_proto::needs_another_limen(theirs.limen.as_deref()).is_none()
             {
                 updates.insert(entry.id(), theirs.version.clone());
@@ -968,7 +1007,7 @@ impl Registry {
             && let Some(installed) = Lockfile::load(&self.lock_path())?
                 .named(name)
                 .find(|m| m.source == WEBSITE && m.owner == Some(LockOwner::Team))
-            && is_newer(installed.version(), &found.version)
+            && is_newer(installed.version_in(self.workspace()), &found.version)
             && !self.missing(installed)
         {
             return Ok(InstallReport {
@@ -977,7 +1016,7 @@ impl Registry {
                 notes: vec![format!(
                     "{name}: {} is installed, and the website's newest is {}, which is older: left \
                      as it is. To go back to that version: limen-cli add {name}@{}",
-                    installed.version(),
+                    installed.version_in(self.workspace()),
                     found.version,
                     found.version
                 )],
@@ -1042,7 +1081,7 @@ impl Registry {
         Some(version_dir(
             &self.modules_dir(),
             entry,
-            entry.active.as_deref()?,
+            entry.active_version(self.workspace())?,
         ))
     }
 
@@ -1274,12 +1313,13 @@ impl Registry {
         // The website gave it as the team's, with the team's signature,
         // verified when it was installed. What the website says alone makes
         // nothing official: a version that was not signed is not.
-        if entry.owner != Some(LockOwner::Team) || entry.signed_by().is_empty() {
+        let runs = entry.runs_in(self.workspace());
+        if entry.owner != Some(LockOwner::Team) || runs.is_none_or(|i| i.signed_by.is_empty()) {
             return Standing::ThirdParty;
         }
         // …and the files are still those.
         match self.dir_of(entry).map(|dir| digest_dir(&dir)) {
-            Some(Ok(now)) if now == entry.digest() => Standing::Official,
+            Some(Ok(now)) if runs.is_some_and(|i| i.digest == now) => Standing::Official,
             _ => Standing::Modified,
         }
     }
@@ -1290,20 +1330,35 @@ impl Registry {
         let lock = Lockfile::load(&self.lock_path())?;
         let mut items = Vec::with_capacity(lock.modules.len());
         for entry in &lock.modules {
-            let status = match self.dir_of(entry).filter(|dir| dir.exists()) {
-                None => VerifyStatus::Missing,
-                Some(dir) => {
-                    let actual = digest_dir(&dir)?;
-                    if actual == entry.digest() {
-                        VerifyStatus::Ok
-                    } else {
-                        VerifyStatus::Modified {
-                            expected: entry.digest().to_string(),
-                            actual,
-                        }
-                    }
-                }
+            // The version that runs here. A module with none here — a
+            // private one of another workspace — is checked as it runs
+            // there: each of its versions that runs somewhere.
+            let here: Vec<&str> = match entry.active_version(self.workspace()) {
+                Some(version) => vec![version],
+                None => entry.in_use(),
             };
+            let mut status = match here.is_empty() {
+                true => VerifyStatus::Missing,
+                false => VerifyStatus::Ok,
+            };
+            for version in here {
+                let dir = version_dir(&self.modules_dir(), entry, version);
+                let expected = entry
+                    .installed
+                    .iter()
+                    .find(|i| i.version == version)
+                    .map(|i| i.digest.clone())
+                    .unwrap_or_default();
+                if !dir.exists() {
+                    status = VerifyStatus::Missing;
+                    break;
+                }
+                let actual = digest_dir(&dir)?;
+                if actual != expected {
+                    status = VerifyStatus::Modified { expected, actual };
+                    break;
+                }
+            }
             items.push(VerifyItem {
                 name: entry.name.clone(),
                 full_name: entry.full_name(),
@@ -1476,7 +1531,7 @@ impl Registry {
         if let Some(why) = crate::website::needs_newer_limen(name, &listed.owner) {
             bail!("{why}");
         }
-        if !is_newer(&listed.version, entry.version()) {
+        if !is_newer(&listed.version, entry.version_in(self.workspace())) {
             return Ok(Newer::Nothing);
         }
         // Newer, and for another Limen than this: not an update to make.
@@ -1547,6 +1602,19 @@ impl Registry {
         let mut held: Vec<(String, SourceSpec, Pin)> = Vec::new();
         let mut away = false;
         for entry in targets {
+            // Nothing of it runs in this workspace: there is nothing here
+            // to bring up to date. It is another workspace's, and stays.
+            if entry.active_version(self.workspace()).is_none() {
+                if name.is_some() {
+                    report.notes.push(format!(
+                        "{}: no version of it is installed for this workspace; it is added \
+                         with: limen-cli add {}",
+                        entry.full_name(),
+                        entry.id()
+                    ));
+                }
+                continue;
+            }
             if away {
                 report.notes.push(format!(
                     "{}: not tried: the website cannot be asked now",
@@ -1585,7 +1653,7 @@ impl Registry {
                     }
                 };
                 let gone = self.missing(entry);
-                if !is_newer(&found.version, entry.version()) && !gone {
+                if !is_newer(&found.version, entry.version_in(self.workspace())) && !gone {
                     report.notes.push(format!("{full}: nothing newer released"));
                     continue;
                 }
@@ -1604,9 +1672,9 @@ impl Registry {
                     name: entry.name.clone(),
                     // Its files are gone and nothing is newer: the version
                     // on record again.
-                    version: match is_newer(&found.version, entry.version()) {
+                    version: match is_newer(&found.version, entry.version_in(self.workspace())) {
                         true => found.version,
-                        false => entry.version().to_string(),
+                        false => entry.version_in(self.workspace()).to_string(),
                     },
                 };
                 match self.install_from(spec, Some(pin), &catalogue) {
@@ -1660,7 +1728,7 @@ impl Registry {
                         report.notes.push(format!(
                             "{}: its files were missing; {} is fetched again",
                             entry.name,
-                            entry.version()
+                            entry.version_in(self.workspace())
                         ));
                         (
                             SourceSpec::Website {
@@ -1669,7 +1737,7 @@ impl Registry {
                             Pin::Website {
                                 owner: None,
                                 name: entry.name.clone(),
-                                version: entry.version().to_string(),
+                                version: entry.version_in(self.workspace()).to_string(),
                             },
                         )
                     }
@@ -1785,6 +1853,7 @@ impl Registry {
             .map(|held| (copies_in(&held.0), copies_in(&held.1)))
             .unwrap_or_default();
         Ok(Here {
+            workspace: self.workspace.clone(),
             lock,
             needs,
             by_hand,
@@ -2050,8 +2119,15 @@ impl Registry {
             // older ones that run nowhere go — deleted below, last. The
             // user's own is one directory; an older Limen's install was
             // kept otherwise, and nothing of it is carried over.
+            //
+            // A workspace's private version runs in that workspace, and
+            // what runs elsewhere stays; any other is the same everywhere.
+            let here = self.workspace.as_deref();
             let entry = match lock.exact(&owner, name) {
-                Some(held) if !local && held.source == WEBSITE => entry.after(held, None),
+                Some(held) if !local && held.source == WEBSITE => {
+                    entry.after(Some(held), here, r.private)
+                }
+                _ if r.private => entry.after(None, here, true),
                 _ => entry,
             };
             lock.upsert(entry.clone());
@@ -2367,6 +2443,9 @@ impl Registry {
                 organization,
                 needs: needs_of(&manifest, &id),
                 wanted_by,
+                private: from_website
+                    .as_ref()
+                    .is_some_and(|fetched| fetched.private_here()),
             },
         );
 

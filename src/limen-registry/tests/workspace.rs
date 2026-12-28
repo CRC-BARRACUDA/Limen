@@ -301,17 +301,20 @@ fn a_member_installs_and_updates_a_private_module_and_nobody_else_can() {
         Some("0.4.0")
     );
 
-    // Not for one who works in no workspace: it stays, and is said.
-    let report = Registry::new(&home)
-        .with_keys(team_keys())
-        .update(None)
-        .unwrap();
+    // Not for one who works in no workspace: a private version runs in
+    // its workspace only, so with none there is nothing of it to update —
+    // and it is said so to one who names it.
+    let nowhere = || Registry::new(&home).with_keys(team_keys());
+    let report = nowhere().update(None).unwrap();
+    assert!(report.installed.is_empty() && report.refused.is_empty());
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    let report = nowhere().update(Some("org1/vault-probe")).unwrap();
     assert!(report.installed.is_empty() && report.refused.is_empty());
     assert!(
         report
             .notes
             .iter()
-            .any(|n| n.contains("none is the current one")),
+            .any(|n| n.contains("no version of it is installed for this workspace")),
         "{:?}",
         report.notes
     );
@@ -328,7 +331,12 @@ fn a_member_installs_and_updates_a_private_module_and_nobody_else_can() {
         report.refused[0].1
     );
     let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
-    assert_eq!(lock.by_id("org1/vault-probe").unwrap().version(), "0.3.0");
+    assert_eq!(
+        lock.by_id("org1/vault-probe")
+            .unwrap()
+            .version_in(Some(DEV)),
+        "0.3.0"
+    );
 
     // The member updates.
     let report = member.update(Some("org1/vault-probe")).unwrap();
@@ -340,7 +348,12 @@ fn a_member_installs_and_updates_a_private_module_and_nobody_else_can() {
         report.refused
     );
     let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
-    assert_eq!(lock.by_id("org1/vault-probe").unwrap().version(), "0.4.0");
+    assert_eq!(
+        lock.by_id("org1/vault-probe")
+            .unwrap()
+            .version_in(Some(DEV)),
+        "0.4.0"
+    );
     assert_eq!(
         std::fs::read_to_string(home.join("modules/org1/vault-probe/0.4.0/main.py")).unwrap(),
         "# org1's vault-probe 0.4.0\n"
@@ -537,7 +550,10 @@ fn an_organizations_public_version_holds_no_native_code_whatever_it_says() {
     publish_in(&says, "private");
     agreed().add("org1/probe").unwrap();
     let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
-    assert_eq!(lock.by_id("org1/probe").unwrap().version(), "1.0.0");
+    assert_eq!(
+        lock.by_id("org1/probe").unwrap().version_in(Some(DEV)),
+        "1.0.0"
+    );
 }
 
 /// A module with these lines after its `[module]`.
@@ -603,7 +619,7 @@ fn a_dependency_on_another_owners_module_goes_by_that_owners_rules() {
         let mut all: Vec<String> = lock
             .modules
             .iter()
-            .map(|e| format!("{} {}", e.full_name(), e.version()))
+            .map(|e| format!("{} {}", e.full_name(), e.version_in(Some(DEV))))
             .collect();
         all.sort();
         all
@@ -767,4 +783,200 @@ fn a_dependency_on_another_owners_module_goes_by_that_owners_rules() {
             && no.contains("no such version of org2/ws-tool (it has 1.0.0, 1.4.0, 2.0.0)"),
         "{no}"
     );
+}
+
+const BRANCH: &str = "id-b1";
+
+/// Development runs 0.3.0 of a module and Branch 1 runs 0.2.34: each
+/// workspace has its own version on record, both are on the disk, and
+/// which is loaded is the workspace's — with nothing asked of anybody.
+#[test]
+fn each_workspace_runs_its_own_version_and_switching_downloads_nothing() {
+    let (_held, web) = site();
+    let home = tmp("ws-versions");
+    set_registry_cache_dir(home.clone());
+    website::let_organizations_through(false);
+    web.open_to_anybody();
+    web.members_only("/site/api/v1/workspaces/", "member-token");
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    let publish = |workspace: &str, version: &str| {
+        let dir = tree("ws-switch", version, "org1");
+        let signature = signed_as(&key, "org1", &dir);
+        web.publish_in(
+            workspace,
+            &org1,
+            "ws-switch",
+            version,
+            &dir,
+            Some(&signature),
+            "private",
+        );
+    };
+    publish(DEV, "0.3.0");
+    publish(BRANCH, "0.2.34");
+    // And a module of the team's, which is the same everywhere.
+    web.catalogue(&[("ws-same", "", "1.0.0")]);
+    web.release("ws-same", "", "1.0.0", &module("ws-same", "1.0.0"));
+    let in_workspace = |id: &str| member_of(&home, "member-token", &org1, &key).of_workspace(id);
+    let (dev, branch, nowhere) = (
+        in_workspace(DEV),
+        in_workspace(BRANCH),
+        Registry::new(&home).with_keys(team_keys()),
+    );
+    let loaded = |workspace: Option<&str>| -> Vec<String> {
+        let modules = home.join("modules");
+        let mut dirs: Vec<String> = loadable(&home, workspace)
+            .dirs
+            .iter()
+            .map(|dir| {
+                dir.strip_prefix(&modules)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    };
+    let entry = || {
+        let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+        lock.by_id("org1/ws-switch").cloned().unwrap()
+    };
+    let on_record = || -> Vec<String> {
+        let mut all: Vec<String> = entry()
+            .installed
+            .iter()
+            .map(|i| i.version.clone())
+            .collect();
+        all.sort();
+        all
+    };
+
+    dev.add("ws-same").unwrap();
+    dev.add("org1/ws-switch").unwrap();
+    // Installed in Development, it runs there — and nowhere else: not
+    // with no workspace, and not in Branch 1, which has no version of it.
+    assert_eq!(
+        entry().active,
+        None,
+        "no version of it is the same everywhere"
+    );
+    assert_eq!(
+        loaded(Some(DEV)),
+        ["barracuda/ws-same/1.0.0", "org1/ws-switch/0.3.0"]
+    );
+    assert_eq!(loaded(Some(BRANCH)), ["barracuda/ws-same/1.0.0"]);
+    assert_eq!(loaded(None), ["barracuda/ws-same/1.0.0"]);
+
+    // Branch 1's own: installed beside it. Development's is not touched.
+    branch.add("org1/ws-switch").unwrap();
+    assert_eq!(on_record(), ["0.2.34", "0.3.0"]);
+    assert_eq!(entry().version_in(Some(DEV)), "0.3.0");
+    assert_eq!(entry().version_in(Some(BRANCH)), "0.2.34");
+    assert_eq!(entry().version_in(None), "");
+
+    // Switching there and back: what is loaded is the workspace's, both
+    // are on the disk all along, and nobody is asked for anything.
+    let asked = web.requests("").len();
+    for _ in 0..2 {
+        assert_eq!(
+            loaded(Some(DEV)),
+            ["barracuda/ws-same/1.0.0", "org1/ws-switch/0.3.0"]
+        );
+        assert_eq!(
+            loaded(Some(BRANCH)),
+            ["barracuda/ws-same/1.0.0", "org1/ws-switch/0.2.34"]
+        );
+    }
+    assert_eq!(loaded(None), ["barracuda/ws-same/1.0.0"]);
+    assert_eq!(
+        loaded(Some("id-somewhere-else")),
+        ["barracuda/ws-same/1.0.0"]
+    );
+    // What a move changes: this module, and not the team's.
+    let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+    assert_eq!(
+        lock.changed_between(Some(DEV), Some(BRANCH)),
+        ["org1/ws-switch"]
+    );
+    assert_eq!(lock.changed_between(Some(DEV), None), ["org1/ws-switch"]);
+    assert_eq!(
+        lock.changed_between(Some(DEV), Some(DEV)),
+        Vec::<String>::new()
+    );
+    // Each registry says of the module what is so in its workspace.
+    let e = entry();
+    assert_eq!(dev.runs(&e).map(|i| i.version), Some("0.3.0".to_string()));
+    assert_eq!(
+        branch.runs(&e).map(|i| i.version),
+        Some("0.2.34".to_string())
+    );
+    assert_eq!(nowhere.runs(&e), None);
+    assert!(dev.dir_of(&e).unwrap().ends_with("org1/ws-switch/0.3.0"));
+    assert!(
+        branch
+            .dir_of(&e)
+            .unwrap()
+            .ends_with("org1/ws-switch/0.2.34")
+    );
+    assert!(nowhere.dir_of(&e).is_none() && !dev.missing(&e) && !branch.missing(&e));
+    for reg in [&dev, &branch, &nowhere] {
+        let checked = reg.verify().unwrap();
+        assert!(
+            checked.iter().all(|item| item.status == VerifyStatus::Ok),
+            "{checked:?}"
+        );
+    }
+    assert_eq!(
+        web.requests("").len(),
+        asked,
+        "nothing was asked of the website"
+    );
+
+    // An update in Branch 1 leaves Development alone. The version Branch
+    // 1 had is kept, to go back to.
+    publish(BRANCH, "0.2.35");
+    let report = branch.update(None).unwrap();
+    assert_eq!(
+        report.installed.len(),
+        1,
+        "{:?} {:?}",
+        report.notes,
+        report.refused
+    );
+    assert_eq!(entry().version_in(Some(BRANCH)), "0.2.35");
+    assert_eq!(entry().version_in(Some(DEV)), "0.3.0");
+    assert_eq!(on_record(), ["0.2.34", "0.2.35", "0.3.0"]);
+    assert_eq!(
+        loaded(Some(DEV)),
+        ["barracuda/ws-same/1.0.0", "org1/ws-switch/0.3.0"]
+    );
+    // And the next one there lets go of 0.2.34 — never of 0.3.0, which
+    // Development runs, though it is older than nothing here.
+    publish(BRANCH, "0.2.36");
+    branch.update(None).unwrap();
+    assert_eq!(on_record(), ["0.2.35", "0.2.36", "0.3.0"]);
+    assert!(!home.join("modules/org1/ws-switch/0.2.34").exists());
+    assert!(
+        home.join("modules/org1/ws-switch/0.3.0/limen.toml")
+            .is_file()
+    );
+    // Nothing newer for Development: it says so, and has what it had.
+    let report = dev.update(None).unwrap();
+    assert!(report.installed.is_empty(), "{:?}", report.notes);
+    assert_eq!(entry().version_in(Some(DEV)), "0.3.0");
+
+    // Tidying at the next start keeps every version on record.
+    dev.tidy().unwrap();
+    assert_eq!(on_record(), ["0.2.35", "0.2.36", "0.3.0"]);
+    for version in on_record() {
+        assert!(
+            home.join("modules/org1/ws-switch")
+                .join(version)
+                .join("limen.toml")
+                .is_file()
+        );
+    }
 }

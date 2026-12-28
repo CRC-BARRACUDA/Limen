@@ -258,6 +258,9 @@ pub enum Event {
     /// The update was not applied: it is not signed by the team (or by a key
     /// that is not the team's — which). Refused: the user is told, not asked.
     UpdateUnsigned { unknown_key: Option<String> },
+    /// The worker goes by this workspace's versions now — `None`: by no
+    /// workspace's — and the modules that follow are the ones it runs.
+    InWorkspace(Option<limen_core::workspace::CurrentWorkspace>),
     /// Installed git modules that have a newer release: name → latest version.
     ModuleUpdates(HashMap<String, String>),
     /// The move of an older Limen's modules has something to say: a module
@@ -369,8 +372,12 @@ impl Drop for Worker {
     }
 }
 
-fn start_engine(dirs: &[PathBuf], evt_tx: &Sender<Event>) -> Result<Engine, String> {
-    let mut engine = Engine::load(dirs).map_err(|e| format!("{e:#}"))?;
+fn start_engine(
+    dirs: &[PathBuf],
+    here: &InWorkspace,
+    evt_tx: &Sender<Event>,
+) -> Result<Engine, String> {
+    let mut engine = Engine::load_in(dirs, here.id()).map_err(|e| format!("{e:#}"))?;
     which_copies_run(&engine, evt_tx);
     // Route all host + module logs into the debug console.
     let log_tx = evt_tx.clone();
@@ -410,6 +417,9 @@ fn member_now(
 /// here, in memory, and not on the disk: it names private modules.
 #[derive(Clone, Default)]
 struct InWorkspace {
+    /// The workspace: of each module it is its version that runs. Signed
+    /// out it is still that.
+    workspace: Option<limen_core::workspace::CurrentWorkspace>,
     member: Option<limen_core::workspace::Member>,
     newer: std::sync::Arc<std::sync::Mutex<HashMap<String, String>>>,
 }
@@ -417,18 +427,35 @@ struct InWorkspace {
 impl InWorkspace {
     /// Another workspace, or another user: what the last one was shown is
     /// not this one's.
-    fn now(&mut self, member: Option<limen_core::workspace::Member>) {
+    fn now(
+        &mut self,
+        workspace: &Option<limen_core::workspace::CurrentWorkspace>,
+        member: Option<limen_core::workspace::Member>,
+    ) {
+        self.workspace = workspace.clone();
         self.member = member;
         self.newer = Default::default();
+    }
+
+    /// The workspace's id.
+    fn id(&self) -> Option<&str> {
+        self.workspace.as_ref().map(|w| w.id.as_str())
+    }
+
+    /// What of Limen's own folder is loaded in the workspace.
+    fn loadable(&self) -> limen_registry::Loadable {
+        limen_registry::loadable(&paths::home(), self.id())
     }
 
     /// The registry of Limen's home, working in the workspace when there
     /// is one.
     fn registry(&self) -> Registry {
         let registry = Registry::new(paths::home());
-        match &self.member {
-            Some(member) => member.working(registry),
-            None => registry,
+        match (&self.member, self.id()) {
+            (Some(member), _) => member.working(registry),
+            // Nobody signed in: its versions all the same.
+            (None, Some(id)) => registry.of_workspace(id),
+            (None, None) => registry,
         }
     }
 
@@ -526,13 +553,13 @@ fn running(lock: &Lockfile, registry: &Registry, engine: &Engine) -> Vec<String>
 
 /// Snapshot the installed modules and read the lockfile to mark which came from
 /// a git install (vs. manually placed).
-fn snapshot(engine: &Engine) -> ModuleSnapshot {
+fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
     let mut git_installed = Vec::new();
     let mut git_meta = std::collections::HashMap::new();
     let mut standing = HashMap::new();
     let mut update_refs = Vec::new();
     if let Ok(mut lock) = Lockfile::load(&paths::home().join("limen.lock")) {
-        let registry = Registry::new(paths::home());
+        let registry = here.registry();
         // Of several modules with one name one runs, and what is said of a
         // module is said of that one: the user's own copy is not "official"
         // for standing where the team's module is installed too.
@@ -544,13 +571,14 @@ fn snapshot(engine: &Engine) -> ModuleSnapshot {
         // What Limen installed and can update or remove: everything but a
         // local copy.
         for e in lock.modules.into_iter().filter(|e| e.source != "path") {
-            let on_disk = e.current().cloned();
-            let (branch, commit, signed_by) = on_disk
-                .map(|i| (i.branch, i.commit, i.signed_by))
+            // The version that runs in this workspace.
+            let (version, branch, commit, signed_by) = registry
+                .runs(&e)
+                .map(|i| (i.version, i.branch, i.commit, i.signed_by))
                 .unwrap_or_default();
             // Under the name the loaded module has ([`ModuleSpec::name`]).
             let id = e.id();
-            update_refs.push((id.clone(), e.repo.clone(), e.version().to_string()));
+            update_refs.push((id.clone(), e.repo.clone(), version));
             git_meta.insert(id.clone(), (branch, commit, signed_by));
             git_installed.push(id);
         }
@@ -733,12 +761,12 @@ fn install_optional(
 /// an update left behind. Said to the user only when there is something to
 /// say: a module that could not be moved or was left where it is, that Limen
 /// is run by another user than its owner, or that the move could not start.
-fn prepare_modules(evt_tx: &Sender<Event>) {
+fn prepare_modules(here: &InWorkspace, evt_tx: &Sender<Event>) {
     use limen_registry::Migration;
     match limen_registry::prepare(&paths::home()) {
-        Ok(Migration::NotNeeded) => which_runs(evt_tx),
+        Ok(Migration::NotNeeded) => which_runs(here, evt_tx),
         Ok(outcome) => {
-            which_runs(evt_tx);
+            which_runs(here, evt_tx);
             for line in outcome.lines() {
                 let _ = evt_tx.send(Event::Log(format!("[modules] {line}")));
             }
@@ -765,8 +793,8 @@ fn prepare_modules(evt_tx: &Sender<Event>) {
 
 /// Say which module runs where there are two of one name: the user's own
 /// copy, in place of the installed one.
-fn which_runs(evt_tx: &Sender<Event>) {
-    for note in limen_registry::loadable(&paths::home()).notes {
+fn which_runs(here: &InWorkspace, evt_tx: &Sender<Event>) {
+    for note in here.loadable().notes {
         let _ = evt_tx.send(Event::Log(format!("[modules] {note}")));
     }
 }
@@ -775,7 +803,7 @@ fn which_runs(evt_tx: &Sender<Event>) {
 /// settings, `./modules` — once the modules are read: which runs in place
 /// of which.
 fn which_copies_run(engine: &Engine, evt_tx: &Sender<Event>) {
-    let own = limen_registry::loadable(&paths::home()).notes;
+    let own = limen_registry::loadable(&paths::home(), engine.workspace()).notes;
     for note in engine.in_place() {
         if !own.contains(&note) {
             let _ = evt_tx.send(Event::Log(format!("[modules] {note}")));
@@ -796,7 +824,7 @@ fn reload(
     // is the slow part. So refresh the manager list from discovery *first*, then
     // start the modules: clicking Reload updates the cards immediately instead of
     // freezing on the restart.
-    let mut e = match Engine::load(dirs).map_err(|err| format!("{err:#}")) {
+    let mut e = match Engine::load_in(dirs, here.id()).map_err(|err| format!("{err:#}")) {
         Ok(e) => e,
         Err(err) => {
             let _ = evt_tx.send(Event::Fatal(err));
@@ -808,14 +836,14 @@ fn reload(
     e.set_logger(Arc::new(move |line: &str| {
         let _ = log_tx.send(Event::Log(line.to_string()));
     }));
-    let _ = evt_tx.send(Event::Modules(snapshot(&e)));
+    let _ = evt_tx.send(Event::Modules(snapshot(&e, here)));
 
     if let Err(err) = e.start().map_err(|err| format!("{err:#}")) {
         let _ = evt_tx.send(Event::Fatal(err));
         return false;
     }
     *engine = e;
-    let snap = snapshot(engine);
+    let snap = snapshot(engine, here);
     spawn_update_check(update_check_refs(&snap), false, here, evt_tx.clone());
     let _ = evt_tx.send(Event::Modules(snap));
     true
@@ -837,18 +865,18 @@ fn run(
     // the name that was asked for.
     let mut said_yes: HashMap<String, Vec<limen_registry::Agreement>> = HashMap::new();
     let mut here = InWorkspace::default();
-    here.now(member_now(&workspace, &mut session));
+    here.now(&workspace, member_now(&workspace, &mut session));
     // Before any module is loaded: what an older Limen installed is moved
     // to where this one keeps it.
-    prepare_modules(&evt_tx);
-    let mut engine = match start_engine(&dirs, &evt_tx) {
+    prepare_modules(&here, &evt_tx);
+    let mut engine = match start_engine(&dirs, &here, &evt_tx) {
         Ok(e) => e,
         Err(err) => {
             let _ = evt_tx.send(Event::Fatal(err));
             return;
         }
     };
-    let snap = snapshot(&engine);
+    let snap = snapshot(&engine, &here);
     spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
     let _ = evt_tx.send(Event::Ready(snap));
     // Bundle a portable interpreter for any already-installed scripted module
@@ -864,7 +892,7 @@ fn run(
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
             Command::Refresh => {
-                let snap = snapshot(&engine);
+                let snap = snapshot(&engine, &here);
                 spawn_update_check(update_check_refs(&snap), false, &here, evt_tx.clone());
                 let _ = evt_tx.send(Event::Modules(snap));
             }
@@ -876,23 +904,39 @@ fn run(
                 // Stopped, so that no running module holds a file that is to
                 // be renamed; started again from wherever they are now.
                 engine.shutdown();
-                prepare_modules(&evt_tx);
+                prepare_modules(&here, &evt_tx);
                 if !reload(&mut engine, &dirs, &here, &evt_tx) {
                     return;
                 }
             }
             Command::SignInChanged => {
                 session = None;
-                here.now(member_now(&workspace, &mut session));
+                here.now(&workspace, member_now(&workspace, &mut session));
                 said_yes.clear();
             }
             Command::Workspace(to) => {
+                // What is loaded, before and after: each module's version
+                // is the workspace's.
+                let was = here.loadable().dirs;
                 workspace = to;
-                here.now(member_now(&workspace, &mut session));
+                here.now(&workspace, member_now(&workspace, &mut session));
                 said_yes.clear();
+                engine.set_workspace(here.id());
+                let _ = evt_tx.send(Event::InWorkspace(workspace.clone()));
+                // Another version of a module, one more or one fewer:
+                // the modules are started again, as that workspace has
+                // them. Nothing to change: nothing is touched.
+                if here.loadable().dirs != was {
+                    for note in here.loadable().notes {
+                        let _ = evt_tx.send(Event::Log(format!("[modules] {note}")));
+                    }
+                    if !reload(&mut engine, &dirs, &here, &evt_tx) {
+                        return;
+                    }
+                }
                 // What this workspace is shown as newer, and not the last
                 // one's.
-                let snap = snapshot(&engine);
+                let snap = snapshot(&engine, &here);
                 spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
             }
             Command::ListWorkspaces => {
@@ -1080,7 +1124,7 @@ fn run(
                 {
                     error.get_or_insert(format!("{e:#}"));
                 }
-                let snap = snapshot(&engine);
+                let snap = snapshot(&engine, &here);
                 spawn_update_check(update_check_refs(&snap), false, &here, evt_tx.clone());
                 let _ = evt_tx.send(Event::Modules(snap));
                 // A module that could not start for want of an interpreter is
@@ -1101,7 +1145,7 @@ fn run(
                 if !ok {
                     // No reload on failure — re-send the snapshot so the UI clears
                     // its "installing" spinner.
-                    let _ = evt_tx.send(Event::Modules(snapshot(&engine)));
+                    let _ = evt_tx.send(Event::Modules(snapshot(&engine, &here)));
                     continue;
                 }
                 // Start the newly-installed module(s).
@@ -1121,7 +1165,7 @@ fn run(
                 }
                 if soft {
                     let error = engine.refresh(&dirs, &[]).err().map(|e| format!("{e:#}"));
-                    let _ = evt_tx.send(Event::Modules(snapshot(&engine)));
+                    let _ = evt_tx.send(Event::Modules(snapshot(&engine, &here)));
                     let _ = evt_tx.send(Event::OptionalDone {
                         restarted: std::mem::take(&mut optional_restarted),
                         error,
@@ -1159,7 +1203,7 @@ fn run(
                 }
             }
             Command::CheckModules => {
-                let snap = snapshot(&engine);
+                let snap = snapshot(&engine, &here);
                 spawn_update_check(update_check_refs(&snap), true, &here, evt_tx.clone());
             }
             Command::CheckUpdate => {

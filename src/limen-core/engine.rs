@@ -12,6 +12,8 @@ pub struct Engine {
     /// Which copy runs in place of which, among what Limen keeps itself:
     /// `local/x runs in place of barracuda/x`.
     own_notes: Vec<String>,
+    /// The workspace whose versions are the ones loaded, by its id.
+    workspace: Option<String>,
 }
 
 impl Engine {
@@ -23,8 +25,20 @@ impl Engine {
     /// are read in the order given ([`crate::Config::search_dirs`]), never
     /// by the alphabet. [`Engine::in_place`] says which runs in place of
     /// which.
+    ///
+    /// Of each installed module, the version of the workspace this run
+    /// works in ([`crate::workspace::here`]) is the one that is loaded:
+    /// see [`Engine::load_in`].
     pub fn load(search_dirs: &[PathBuf]) -> Result<Self> {
-        let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home())?;
+        let here = crate::workspace::here();
+        Self::load_in(search_dirs, here.as_ref().map(|w| w.id.as_str()))
+    }
+
+    /// [`Engine::load`], in the workspace with this id — `None`: in no
+    /// workspace. Of what Limen installed, the version recorded for that
+    /// workspace is loaded; a module with none there is not.
+    pub fn load_in(search_dirs: &[PathBuf], workspace: Option<&str>) -> Result<Self> {
+        let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home(), workspace)?;
         // Zero modules is fine — a fresh or portable install may have none yet.
         // The app starts empty rather than failing.
         let host = Host::load_chosen(&module_dirs, chosen_providers())?;
@@ -32,7 +46,19 @@ impl Engine {
             host,
             started: false,
             own_notes,
+            workspace: workspace.map(str::to_string),
         })
+    }
+
+    /// The workspace whose versions are the ones loaded, by its id.
+    pub fn workspace(&self) -> Option<&str> {
+        self.workspace.as_deref()
+    }
+
+    /// Go by another workspace's versions from the next
+    /// [`Engine::refresh`] on. What is loaded now stays as it is.
+    pub fn set_workspace(&mut self, workspace: Option<&str>) {
+        self.workspace = workspace.map(str::to_string);
     }
 
     /// Install a log sink for host + module logs (call before [`Engine::start`]).
@@ -53,7 +79,11 @@ impl Engine {
     /// leaving the running ones as they are — but for those named in `restart`,
     /// which are started again from disk. See [`Host::refresh`].
     pub fn refresh(&mut self, search_dirs: &[PathBuf], restart: &[String]) -> Result<()> {
-        let (module_dirs, own_notes) = collect_in(search_dirs, &crate::paths::home())?;
+        let (module_dirs, own_notes) = collect_in(
+            search_dirs,
+            &crate::paths::home(),
+            self.workspace.as_deref(),
+        )?;
         self.own_notes = own_notes;
         self.host.set_chosen(chosen_providers());
         self.host
@@ -186,7 +216,8 @@ pub fn collect_module_dirs_in(
     search_dirs: &[PathBuf],
     home: &std::path::Path,
 ) -> Result<Vec<PathBuf>> {
-    collect_in(search_dirs, home).map(|(dirs, _)| dirs.into_iter().map(|(dir, _)| dir).collect())
+    collect_in(search_dirs, home, None)
+        .map(|(dirs, _)| dirs.into_iter().map(|(dir, _)| dir).collect())
 }
 
 /// A module's directory, and the organization whose module it is: `None`
@@ -197,7 +228,7 @@ type Found = (PathBuf, Option<String>);
 /// module it holds: what [`limen_host::Host::load_of`] is given.
 #[doc(hidden)]
 pub fn collect_owned_in(search_dirs: &[PathBuf], home: &std::path::Path) -> Result<Vec<Found>> {
-    collect_in(search_dirs, home).map(|(dirs, _)| dirs)
+    collect_in(search_dirs, home, None).map(|(dirs, _)| dirs)
 }
 
 /// [`collect_module_dirs_in`], with what there is to say of two copies of
@@ -207,6 +238,7 @@ pub fn collect_owned_in(search_dirs: &[PathBuf], home: &std::path::Path) -> Resu
 fn collect_in(
     search_dirs: &[PathBuf],
     home: &std::path::Path,
+    workspace: Option<&str>,
 ) -> Result<(Vec<Found>, Vec<String>)> {
     let installed = home.join("modules");
     let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
@@ -236,7 +268,7 @@ fn collect_in(
             continue;
         }
         if same(root, &installed) {
-            let kept = limen_registry::loadable(home);
+            let kept = limen_registry::loadable(home, workspace);
             notes.extend(kept.notes);
             let whose = |dir: &PathBuf| {
                 kept.owned

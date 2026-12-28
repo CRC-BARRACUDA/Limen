@@ -1082,9 +1082,11 @@ impl eframe::App for LimenApp {
         if let Some(a) = account_action {
             self.account.act(a);
         }
+        // Asked about first, when a module the move changes is working.
         if let Some(to) = workspace_pick {
-            self.choose_workspace(to);
+            self.pick_workspace(to);
         }
+        self.switch_frame(ctx);
         if lang_changed {
             self.save_language();
             // Re-play the current page's staggered entrance so it animates into

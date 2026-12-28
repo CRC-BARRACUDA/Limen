@@ -113,22 +113,54 @@ pub fn not_listed(no: MemberError) -> anyhow::Error {
     }
 }
 
-/// The workspace this run works in, with the sign-in to ask in it: the one
-/// `named` for this run — looked up among the user's own on the website —
-/// or else the current one of the settings. `None`: no workspace.
-pub fn member(config: &Config, named: Option<&str>) -> Result<Option<Member>> {
+/// The workspace named for this run of the program, in place of the
+/// setting's: `limen-cli --workspace`. Unset: the setting's.
+static THIS_RUN: std::sync::RwLock<Option<CurrentWorkspace>> = std::sync::RwLock::new(None);
+
+/// This run of the program works in `workspace`, whatever the setting
+/// says: `limen-cli --workspace`. The setting is not changed.
+pub fn for_this_run(workspace: CurrentWorkspace) {
+    if let Ok(mut held) = THIS_RUN.write() {
+        *held = Some(workspace);
+    }
+}
+
+/// The workspace this run of the program works in: the one named for it
+/// ([`for_this_run`]), else the setting's ([`current`]). `None`: no
+/// workspace. It decides, of each installed module, which version runs.
+pub fn here() -> Option<CurrentWorkspace> {
+    let named = THIS_RUN.read().ok().and_then(|held| held.clone());
+    named.or_else(current)
+}
+
+/// The workspace of the user's called `slug`. The setting's own is taken
+/// as it is, and nobody is asked; another is looked up among the user's
+/// on the website, with the window's sign-in.
+pub fn named(config: &Config, slug: &str) -> Result<CurrentWorkspace> {
+    if let Some(current) = config.workspace.as_ref().filter(|w| w.slug == slug) {
+        return Ok(current.clone());
+    }
     let Some(session) = session(config) else {
-        return match named {
-            Some(slug) => bail!(
-                "--workspace {slug}: signing in is not set up for this platform (Limen has no \
-                 client id for it), so there is no workspace to work in"
-            ),
-            None => Ok(None),
-        };
+        bail!(
+            "--workspace {slug}: signing in is not set up for this platform (Limen has no \
+             client id for it), so there is no workspace to work in"
+        );
     };
-    let workspace = match named {
-        Some(slug) => Some(by_slug(session.as_ref(), slug)?),
-        None => config.workspace.clone(),
+    by_slug(session.as_ref(), slug)
+}
+
+/// The registry of the modules in `home`, going by the workspace this run
+/// works in ([`here`]): of each module, that workspace's version. With a
+/// sign-in to use, an organization's module is installed and updated from
+/// what the workspace's members are shown; nobody is asked anything here.
+pub fn registry(home: impl Into<std::path::PathBuf>) -> limen_registry::Registry {
+    let registry = limen_registry::Registry::new(home);
+    let Some(workspace) = here() else {
+        return registry;
     };
-    Ok(workspace.map(|workspace| Member { workspace, session }))
+    let config = Config::load().unwrap_or_default();
+    match session(&config) {
+        Some(session) => Member { workspace, session }.working(registry),
+        None => registry.of_workspace(&workspace.id),
+    }
 }

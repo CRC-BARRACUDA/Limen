@@ -288,7 +288,7 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
     let has = || {
         let lock = limen_registry::Lockfile::load(&home.join("limen.lock")).unwrap_or_default();
         lock.by_id("org1/secret-probe")
-            .map(|e| e.version().to_string())
+            .map(|e| e.version_in(Some("id-dev")).to_string())
     };
     worker.send(Command::AddModule {
         name: "org1/secret-probe".into(),
@@ -387,6 +387,43 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
     let lock = limen_registry::Lockfile::load(&home.join("limen.lock")).unwrap();
     assert!(lock.by_id("third/chain-panel").is_some() && lock.by_id("fourth/chain-tool").is_some());
 
+    // Each module runs the version of the workspace: what is private to
+    // Development is not loaded in another workspace, nor with none, and
+    // is loaded again on the way back — from the disk, with nothing asked
+    // of the website for it.
+    let running = |worker: &Worker, to: Option<CurrentWorkspace>| -> Vec<String> {
+        let id = to.as_ref().map(|w| w.id.clone());
+        worker.send(Command::Workspace(to));
+        wait(worker, |e| match e {
+            Event::InWorkspace(now) => (now.map(|w| w.id) == id).then_some(()),
+            _ => None,
+        });
+        worker.send(Command::Refresh);
+        let mut names: Vec<String> = wait(worker, |e| match e {
+            Event::Modules(snap) => Some(snap.specs.iter().map(|m| m.name.clone()).collect()),
+            _ => None,
+        });
+        names.sort();
+        names
+    };
+    let fetched = || web.requests("/source").len();
+    let had = fetched();
+    let theirs = [
+        "fourth/chain-tool",
+        "org1/secret-probe",
+        "third/chain-panel",
+    ];
+    assert_eq!(
+        running(&worker, Some(current("id-other", "other", "Other"))),
+        Vec::<String>::new()
+    );
+    assert_eq!(running(&worker, None), Vec::<String>::new());
+    assert_eq!(
+        running(&worker, Some(current("id-dev", "dev", "Development"))),
+        theirs
+    );
+    assert_eq!(fetched(), had, "switching downloads nothing");
+
     // Somebody else signed in: the token in memory was the last user's,
     // and is not used for them.
     worker.send(Command::SignInChanged);
@@ -414,4 +451,107 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
         "no spent token was sent"
     );
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A move between workspaces is asked about when it would stop a module
+/// that is working: one whose version is another there, or that does not
+/// run there. A working module the move does not change is no reason to
+/// ask, and neither is an idle one that it does.
+#[test]
+fn a_switch_is_asked_about_when_it_stops_a_working_module() {
+    use limen_gui::app::{stopped_by_switch, switch_question};
+    use limen_registry::{Installed, LockEntry, LockOwner, Lockfile};
+    i18n::set_locale(i18n::Lang::En);
+    let installed = |version: &str| Installed {
+        version: version.into(),
+        digest: "sha256:0".into(),
+        signed_by: String::new(),
+        fingerprint: String::new(),
+        commit: String::new(),
+        branch: String::new(),
+    };
+    let entry = |name: &str, owner: LockOwner, everywhere: Option<&str>, own: &[(&str, &str)]| {
+        let mut versions: Vec<&str> = own.iter().map(|(_, v)| *v).collect();
+        versions.extend(everywhere);
+        LockEntry {
+            name: name.into(),
+            source: "website".into(),
+            repo: String::new(),
+            path: String::new(),
+            active: everywhere.map(str::to_string),
+            owner: Some(owner),
+            active_in: own
+                .iter()
+                .map(|(w, v)| (w.to_string(), v.to_string()))
+                .collect(),
+            installed: versions.into_iter().map(installed).collect(),
+        }
+    };
+    let org1 = || LockOwner::Workspace {
+        id: "id-of-org1".into(),
+        slug: "org1".into(),
+    };
+    let lock = Lockfile {
+        modules: vec![
+            // The team's: the same everywhere.
+            entry("sysinfo", LockOwner::Team, Some("1.0.0"), &[]),
+            // Two workspaces, two versions.
+            entry(
+                "probe",
+                org1(),
+                None,
+                &[("id-dev", "0.3.0"), ("id-b1", "0.2.34")],
+            ),
+            // Development's alone.
+            entry("panel", org1(), None, &[("id-dev", "1.0.0")]),
+            // Public, and the same in both.
+            entry("public", org1(), Some("2.0.0"), &[]),
+        ],
+        ..Default::default()
+    };
+    let dev = current("id-dev", "dev", "Development");
+    let branch = current("id-b1", "branch-1", "Branch 1");
+    let busy = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+    let stopped =
+        |from: Option<&CurrentWorkspace>, to: Option<&CurrentWorkspace>, working: &[&str]| {
+            stopped_by_switch(&lock, from, to, &busy(working))
+        };
+    // Nothing working: nothing to ask about, whatever the move changes.
+    assert_eq!(
+        stopped(Some(&dev), Some(&branch), &[]),
+        Vec::<String>::new()
+    );
+    // Working, and the same in both: not touched by the move.
+    assert_eq!(
+        stopped(Some(&dev), Some(&branch), &["sysinfo", "org1/public"]),
+        Vec::<String>::new()
+    );
+    // Working, and another version there, or none: asked about, by name.
+    assert_eq!(
+        stopped(
+            Some(&dev),
+            Some(&branch),
+            &["sysinfo", "org1/probe", "org1/panel"]
+        ),
+        ["org1/panel", "org1/probe"]
+    );
+    assert_eq!(stopped(Some(&dev), None, &["org1/probe"]), ["org1/probe"]);
+    assert_eq!(
+        stopped(None, Some(&dev), &["sysinfo"]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        stopped(Some(&dev), Some(&dev), &["org1/probe"]),
+        Vec::<String>::new()
+    );
+
+    // The question names where to, and what stops.
+    let (title, text) = switch_question(Some(&branch), &busy(&["org1/panel", "org1/probe"]));
+    assert_eq!(title, "Switch to Branch 1?");
+    assert!(
+        text.starts_with("org1/panel, org1/probe: still working."),
+        "{text}"
+    );
+    let (title, _) = switch_question(None, &busy(&["org1/probe"]));
+    assert_eq!(title, "Switch to No workspace?");
 }
