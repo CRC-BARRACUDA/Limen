@@ -1044,7 +1044,9 @@ fn an_undone_revocation_offers_the_module_again_and_a_404_never_disables() {
     limen_registry::set_website(Some("http://127.0.0.1:9/site/api/v1".into()));
     nothing_read(&dev.check_revocations(Wait::No).unwrap());
     limen_registry::set_website(Some(web.site_api()));
-    assert!(!stand.home.join("revocations.json").exists());
+    // On record: that the lists were not read, and no version.
+    let record = limen_registry::Revocations::load(&stand.home).unwrap();
+    assert!(record.revoked.is_empty() && !record.not_read.is_empty());
     assert_eq!(stand.loaded(Some(DEV)), all);
 
     // Three revoked: the team's, on the list anybody is shown; org1's

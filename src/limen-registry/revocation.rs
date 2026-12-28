@@ -278,6 +278,11 @@ impl Registry {
                 }
             }
         });
+        record.not_read = lists
+            .not_read
+            .iter()
+            .map(|(from, _)| from.clone())
+            .collect();
         if record != before {
             record.save(self.home())?;
         }

@@ -621,3 +621,82 @@ fn refused_by_the_workspace_what_is_public_is_still_updated_and_installed() {
         ]
     );
 }
+
+/// A version the website no longer offers, while the lists of revoked
+/// versions cannot be read: it may have been revoked, and nobody could
+/// say so. Nothing is concluded — it is not called "no longer available
+/// to you" — and it runs. Once the list is read, it is what the list says.
+#[test]
+fn a_version_no_longer_offered_is_not_called_taken_back_while_the_lists_are_unread() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "ac-unread");
+    let dev = stand.member();
+    stand.publish("ac-own", "0.4.0");
+    stand.lists(&[("ac-own", "0.4.0"), ("ac-two", "1.0.0")]);
+    assert_eq!(dev.update(Some("org1/ac-own")).unwrap().installed.len(), 1);
+    let now = [
+        "barracuda/ac-plain/1.0.0",
+        "org1/ac-own/0.4.0",
+        "org1/ac-two/1.0.0",
+    ];
+    // 0.4.0 is revoked: the workspace is shown 0.3.0 as the newest — and
+    // the list that would say why does not answer.
+    let gone = r#"{"error":"version_not_found","error_description":"gone"}"#;
+    let own = format!("/site/api/v1/workspaces/{DEV}/modules/org1/ac-own");
+    web.put(&format!("{own}/versions/0.4.0"), 404, gone);
+    stand.publish("ac-own", "0.3.0");
+    stand.lists(&[("ac-own", "0.3.0"), ("ac-two", "1.0.0")]);
+    let list = format!("/site/api/v1/workspaces/{DEV}/revocations");
+    web.put(&list, 500, "{}");
+    let checked = dev.check_revocations(Wait::No).unwrap();
+    assert!(
+        checked
+            .not_read
+            .iter()
+            .any(|(from, _)| from == "workspace:id-dev"),
+        "{:?}",
+        checked.not_read
+    );
+    // At the check, and at an update: nothing is concluded.
+    assert_eq!(dev.workspace_updates(), Some(Default::default()));
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    let report = dev.update(None).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert_eq!(
+        note_of(&report, "org1/ac-own"),
+        "org1/ac-own: the website no longer offers 0.4.0, and what was revoked could not be \
+         read: nothing is concluded from that. It stays as it is, and runs"
+    );
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    assert_eq!(loaded(&stand.home, Some(DEV)), now);
+
+    // The list answers, and names it: revoked, in those words, and off.
+    web.revoked_in(
+        DEV,
+        &[revocation(
+            &stand.org1.owner(),
+            "ac-own",
+            "0.4.0",
+            "revoked",
+            "it leaks",
+        )],
+    );
+    let checked = dev.check_revocations(Wait::No).unwrap();
+    assert!(checked.not_read.is_empty(), "{:?}", checked.not_read);
+    assert_eq!(checked.new.len(), 1);
+    assert_eq!(stand.marks(&dev), [None, None, None]);
+    assert_eq!(
+        loadable(&stand.home, Some(DEV)).stopped,
+        [("org1/ac-own".to_string(), "0.4.0".to_string())]
+    );
+
+    // The list answers, and does not name it: taken back, as it is said.
+    web.revoked_in(DEV, &[]);
+    dev.check_revocations(Wait::No).unwrap();
+    let report = dev.update(None).unwrap();
+    assert_eq!(
+        note_of(&report, "org1/ac-own"),
+        "org1/ac-own: no longer available to you; not updated. It stays as it is, and runs"
+    );
+    assert_eq!(stand.marks(&dev), [None, Some(NotUpdated::Withdrawn), None]);
+}

@@ -102,6 +102,13 @@ impl Revoked {
 pub struct Revocations {
     #[serde(default)]
     pub revoked: Vec<Revoked>,
+    /// The lists that could not be read at the last check (`public`,
+    /// `workspace:<id>`, `keys:<id>`). While there is one, a version the
+    /// website no longer offers may have been revoked, and nobody could
+    /// say so: nothing is concluded of it — not that it was taken back
+    /// from this user either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_read: Vec<String>,
 }
 
 impl Revocations {

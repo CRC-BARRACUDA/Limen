@@ -202,6 +202,7 @@ fn a_revocations_note_is_shown_and_not_sent() {
             choice: None,
             undone: false,
         }],
+        ..Default::default()
     }
     .save(&home)
     .unwrap();

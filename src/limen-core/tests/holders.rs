@@ -256,6 +256,7 @@ fn a_revoked_holders_capability_does_not_pass_on() {
             choice: None,
             undone: false,
         }],
+        ..Default::default()
     }
     .save(&stand.home)
     .unwrap();

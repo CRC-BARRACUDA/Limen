@@ -836,7 +836,11 @@ impl Registry {
             {
                 let shown = theirs.is_some_and(|m| !is_newer(has, &m.version))
                     || self.known_revoked(&entry.id(), has).is_some();
-                self.heard_shown(&entry.id(), shown);
+                // Not shown, and what was revoked could not be read: it
+                // may be that. Nothing is concluded of it.
+                if shown || !self.revocations_unread() {
+                    self.heard_shown(&entry.id(), shown);
+                }
             }
             // One with no version here is not updated here: it is added.
             if let Some(theirs) = theirs
@@ -1425,6 +1429,21 @@ impl Registry {
         Some((updates, converted))
     }
 
+    /// Whether a list of revoked versions that speaks of this place could
+    /// not be read at the last check ([`crate::Revocations::not_read`]):
+    /// the one anybody is shown, or one of the workspace Limen works in.
+    fn revocations_unread(&self) -> bool {
+        let Ok(record) = crate::Revocations::load(&self.home) else {
+            return false;
+        };
+        record.not_read.iter().any(|from| {
+            from == "public"
+                || self
+                    .workspace()
+                    .is_some_and(|id| from.split_once(':').is_some_and(|(_, of)| of == id))
+        })
+    }
+
     /// The version of the module `id` as one on record as revoked, and
     /// not undone: it is not installed anew, and not offered as an update.
     /// What the record does not have — a version never installed here —
@@ -1990,6 +2009,15 @@ impl Registry {
                 // that version was taken back. Not so of one that was
                 // revoked — that has its own record, and its own words.
                 let taken_back = is_newer(has, &found.version) && self.revoked(entry).is_none();
+                // Or revoked, and the list that would say so could not
+                // be read: neither is concluded, and neither is said.
+                if taken_back && self.revocations_unread() {
+                    report.notes.push(format!(
+                        "{full}: the website no longer offers {has}, and what was revoked could \
+                         not be read: nothing is concluded from that. It stays as it is, and runs"
+                    ));
+                    continue;
+                }
                 self.heard_shown(&entry.id(), !taken_back);
                 if taken_back && !gone {
                     report.notes.push(stays(Withdrawn));
