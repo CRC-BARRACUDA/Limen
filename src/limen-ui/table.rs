@@ -724,12 +724,12 @@ pub fn render_interactive_table(
             let index = |y: f32| ((y - block.top()) / pitch).max(0.0);
             let first = (index(clip.top()).floor() as usize).min(n);
             let last = (index(clip.bottom()).ceil() as usize).min(n);
-            for r in first..last {
+            for (r, item) in lane.rows.iter().enumerate().take(last).skip(first) {
                 let slot = egui::Rect::from_min_size(
                     block.min + egui::vec2(0.0, pitch * r as f32),
                     egui::vec2(table_w, pitch),
                 );
-                draw(ui, slot, &lane.rows[r]);
+                draw(ui, slot, item);
             }
         } else {
             for item in &lane.rows {
