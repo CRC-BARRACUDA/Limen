@@ -26,7 +26,7 @@
           }
         },
         "platforms": [],
-        "published_at": "2026-12-28T12:31:00.506621Z"
+        "published_at": "2026-12-28T13:20:40.682795Z"
       },
       {
         "name": "sysinfo",
@@ -51,14 +51,14 @@
           }
         },
         "platforms": [],
-        "published_at": "2026-12-28T12:31:01.153108Z"
+        "published_at": "2026-12-28T13:20:41.357624Z"
       }
     ]
   },
   "headers": {
     "Cache-Control": "no-cache",
     "Content-Type": "application/json; charset=utf-8",
-    "ETag": "\"10ce6cb569d4f3e77902dac2765d8f73\""
+    "ETag": "\"5e6b28998905d995cb5f21407d13c387\""
   },
   "request": "/api/v1/modules",
   "signed_in": false,

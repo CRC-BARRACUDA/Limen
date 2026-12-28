@@ -25,20 +25,20 @@
       }
     },
     "digest": "sha256:0eef0019981d0af05df4abde60b248fd2a61a12907badea6d52b1324fca0e959",
-    "signature": "wsCpBAABCABdBYJrMlaFCRCLz3JSI4WeaDUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JnQ/u56+okfwCF+NtiYv+3FRYhBEtxPbNgDAmDsk2j6YvPclIjhZ5oAAAEGwf+MF5+JFsCxskwPH8L0MyvAF8Ia1gJJFW8yqtMlpV/V51cYdVDwOnKQ8oaLlqie6T0ZtipGQUtuigHa7rtoqz95Axs+AGB12QJZkCGESfwDnvXMxty88590CKJGeEUUz8Z/aT5PLn5+NiuRXn7+WLn+10SJqzTGkn5lpOQc6pKCNjsuigBINeURtuNTVGN6yJ9L4YkfxJ5qNlYNCyMn8CwPCUx7av0ePomPRmFJN1eedZa0e3n3s2hzx4gvaXjtKzAVv4bIP8DWsIUxHxaXSbsV0P7Ti293jbojHliwmmMYDdLBoGQnPMBLMtFkv4q7UAq7INe8/XXobHlqZTREx25ig==",
-    "signed_by": "4B713DB3600C0983B24DA3E98BCF725223859E68",
+    "signature": "wsCpBAABCABdBYJrMmIpCRDx3l8O1Ty4fDUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JnPCmZxvr8IiirYtE2SSBm9BYhBN+Rq1EjI830Jb9p6fHeXw7VPLh8AAA/0QgArnO9ckTi5bG7KIHU1IZN8jmhvSCcfcV6bMK9436WtMgZ3iM7RgN8iJ0iJv4X2wJJmTZtKIvth5+y3F4QitDzfxAZzxGwa9weDOwRfyfcfzzpAS2xa8pdIOgTDikSFvWomkbfWkVyAzkekrzhjJwxjJ+TAlSev4y8MlEx0erMyAjyaOQ+4KSbrRYXBu1tDaQx3dKYgCtbfA/1AlDAasmu32ZSeCCDBJSD2/iO4VDCrURR6fh4qxvSsYgkHa4mwHXfzLn+P0tFMqrtu/jm2uRAJfbUN2MTXyzIJZ+WMoDrUBrLI3N+76YfusbSKr0Du9O/a322C28ItEa7r1o4kovFlg==",
+    "signed_by": "DF91AB512323CDF425BF69E9F1DE5F0ED53CB87C",
     "source": {
       "url": "https://limen.test/api/v1/modules/barracuda/sysinfo/versions/2.0.0/source",
       "size": 265,
       "sha256": "0749aa9d708723d6a43dbfe4a15026654a3f1994e002930de2318667fee074b4"
     },
     "assets": [],
-    "published_at": "2026-12-28T12:31:01.153108Z"
+    "published_at": "2026-12-28T13:20:41.357624Z"
   },
   "headers": {
     "Cache-Control": "no-cache",
     "Content-Type": "application/json; charset=utf-8",
-    "ETag": "\"108f342b2b88e02bfe9c07e90f152438\""
+    "ETag": "\"5a5ad075442e97c859bf6ce0bbdb4d91\""
   },
   "request": "/api/v1/modules/barracuda/sysinfo/versions/latest",
   "signed_in": false,

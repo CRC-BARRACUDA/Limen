@@ -13,7 +13,7 @@
         "by": "platform",
         "reason": "revoked",
         "note": "It deletes files.",
-        "at": "2026-12-28T12:31:01.210667Z"
+        "at": "2026-12-28T13:20:41.407294Z"
       },
       {
         "name": "sysinfo",
@@ -26,7 +26,7 @@
         "by": "platform",
         "reason": "revoked",
         "note": "It leaks a token.",
-        "at": "2026-12-28T12:31:01.299363Z"
+        "at": "2026-12-28T13:20:41.488152Z"
       },
       {
         "name": "tool",
@@ -39,14 +39,14 @@
         "version": "1.0.0",
         "by": "publisher",
         "reason": "key_compromised",
-        "at": "2026-12-28T12:31:01.323019Z"
+        "at": "2026-12-28T13:20:41.509039Z"
       }
     ]
   },
   "headers": {
     "Cache-Control": "private, no-cache",
     "Content-Type": "application/json; charset=utf-8",
-    "ETag": "\"72c9680c30fabb0a1e2f4241fc2c6477\""
+    "ETag": "\"a0f98039b5d8a3da777cbe9ad12efef8\""
   },
   "request": "/api/v1/workspaces/00000000-0000-4000-8000-00000000c001/revocations",
   "signed_in": true,
