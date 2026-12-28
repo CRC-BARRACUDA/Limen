@@ -1147,3 +1147,169 @@ fn an_undone_revocation_offers_the_module_again_and_a_404_never_disables() {
     assert_eq!(stand.loaded(Some(DEV)), all);
     assert!(stand.record().revoked.is_empty());
 }
+
+/// Nobody is signed in. A public version of an organization's module is
+/// revoked: it is stopped by the list anybody is shown, with no token
+/// sent anywhere. Rolling back passes over an earlier version that is
+/// revoked too — the one kept on the disk — and takes the newest that is
+/// not; with none that is not, the module stays stopped.
+#[test]
+fn a_public_version_is_revoked_for_nobody_signed_in_and_rolled_back_past_a_revoked_one() {
+    let (_held, web) = site();
+    let home = tmp("rv-public");
+    set_registry_cache_dir(home.clone());
+    // Whatever another test left closed: here everything is anybody's.
+    web.open_to_anybody();
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    web.revoked(&[]);
+    let publish = |name: &str, version: &str| {
+        let theirs = tree(name, version, "org1");
+        web.publish_of(
+            &org1,
+            name,
+            version,
+            &theirs,
+            Some(&signed_as(&key, "org1", &theirs)),
+        );
+    };
+    let offers = |name: &str, versions: &[&str]| {
+        let listed: Vec<String> = versions
+            .iter()
+            .map(|version| format!(r#"{{"version":"{version}","platforms":[]}}"#))
+            .collect();
+        web.put(
+            &format!("/site/api/v1/modules/org1/{name}"),
+            200,
+            format!(
+                r#"{{"name":"{name}","owner":{},"repo":"","latest":"{}","versions":[{}]}}"#,
+                org1.owner(),
+                versions.last().unwrap(),
+                listed.join(",")
+            ),
+        );
+    };
+    let reg = || {
+        Registry::new(&home)
+            .with_keys(team_keys())
+            .agreeing(Agreement {
+                workspace_id: org1.id.clone(),
+                fingerprints: vec![key.fingerprint.to_string()],
+            })
+    };
+    let shown = |module: &str, version: &str| {
+        let all = reg().revoked_shown(true).unwrap();
+        all.into_iter()
+            .find(|s| s.revoked.module == module && s.revoked.version == version)
+            .unwrap_or_else(|| panic!("{module} {version} is not shown as revoked"))
+    };
+    let revoke = |which: &[(&str, &str)]| {
+        let lines: Vec<String> = which
+            .iter()
+            .map(|(name, version)| revocation(&org1.owner(), name, version, "revoked", ""))
+            .collect();
+        web.revoked(&lines);
+        reg().check_revocations(Wait::No).unwrap()
+    };
+
+    // Three versions of one, two of another; the last of each runs, and
+    // the one before it is kept on the disk.
+    for (name, versions) in [
+        ("pub-open", &["1.0.0", "1.1.0", "1.2.0"][..]),
+        ("pub-only", &["1.0.0", "1.1.0"][..]),
+    ] {
+        publish(name, versions[0]);
+        reg().add(&format!("org1/{name}")).unwrap();
+        for version in &versions[1..] {
+            publish(name, version);
+            let report = reg().update(Some(&format!("org1/{name}"))).unwrap();
+            assert_eq!(report.installed.len(), 1, "{:?}", report.notes);
+        }
+        offers(name, versions);
+    }
+    assert_eq!(
+        loaded(&home, None),
+        ["org1/pub-only/1.1.0", "org1/pub-open/1.2.0"]
+    );
+    assert!(home.join("modules/org1/pub-open/1.1.0").is_dir());
+    assert!(!home.join("modules/org1/pub-open/1.0.0").exists());
+
+    // Revoked: stopped, the other module is not. The version before it
+    // is on the disk, and is what rolling back would take.
+    assert_eq!(revoke(&[("pub-open", "1.2.0")]).new.len(), 1);
+    assert_eq!(loaded(&home, None), ["org1/pub-only/1.1.0"]);
+    let asked = shown("org1/pub-open", "1.2.0");
+    assert!(asked.here && asked.revoked.unanswered());
+    assert_eq!(asked.runs_in, [None]);
+    assert_eq!(
+        asked.roll_back,
+        Some(RollBackTo {
+            version: "1.1.0".into(),
+            on_disk: true
+        })
+    );
+
+    // The one before it is revoked too: it is not what is rolled back
+    // to, on the disk as it is. The newest that is not revoked is.
+    assert_eq!(
+        revoke(&[("pub-open", "1.2.0"), ("pub-open", "1.1.0")])
+            .new
+            .len(),
+        1
+    );
+    assert_eq!(
+        shown("org1/pub-open", "1.2.0").roll_back,
+        Some(RollBackTo {
+            version: "1.0.0".into(),
+            on_disk: false
+        })
+    );
+    let answered = reg()
+        .answer_revoked("org1/pub-open", "1.2.0", Answer::RollBack)
+        .unwrap();
+    assert_eq!(answered.rolled_back, [(None, "1.0.0".to_string())]);
+    assert!(answered.left.is_empty() && !answered.removed);
+    assert_eq!(
+        loaded(&home, None),
+        ["org1/pub-only/1.1.0", "org1/pub-open/1.0.0"]
+    );
+    // An update does not bring a revoked version back, and fails nothing.
+    let report = reg().update(Some("org1/pub-open")).unwrap();
+    assert!(report.installed.is_empty() && report.refused.is_empty());
+    assert_eq!(
+        loaded(&home, None),
+        ["org1/pub-only/1.1.0", "org1/pub-open/1.0.0"]
+    );
+    for version in ["1.1.0", "1.2.0"] {
+        let no = reg().add(&format!("org1/pub-open@{version}")).unwrap_err();
+        assert!(format!("{no:#}").contains("it was revoked"), "{no:#}");
+    }
+
+    // Every version there is of the other is revoked: nothing to roll
+    // back to. It stays installed and stopped, and that is said.
+    let all = [
+        ("pub-open", "1.2.0"),
+        ("pub-open", "1.1.0"),
+        ("pub-only", "1.1.0"),
+        ("pub-only", "1.0.0"),
+    ];
+    assert_eq!(revoke(&all).new.len(), 2);
+    assert_eq!(loaded(&home, None), ["org1/pub-open/1.0.0"]);
+    assert_eq!(shown("org1/pub-only", "1.1.0").roll_back, None);
+    let answered = reg()
+        .answer_revoked("org1/pub-only", "1.1.0", Answer::RollBack)
+        .unwrap();
+    assert!(answered.rolled_back.is_empty());
+    assert_eq!(answered.left, [None]);
+    assert_eq!(loaded(&home, None), ["org1/pub-open/1.0.0"]);
+    assert!(home.join("modules/org1/pub-only/1.1.0").is_dir());
+
+    // Nobody was signed in, and nothing of these was asked as somebody.
+    assert!(
+        web.requests("/pub-o")
+            .iter()
+            .all(|head| !head.contains("Authorization")),
+        "no sign-in was sent"
+    );
+}
