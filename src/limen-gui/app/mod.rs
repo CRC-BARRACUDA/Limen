@@ -122,6 +122,8 @@ pub struct LimenApp {
     pub(crate) stopped: HashMap<String, limen_registry::Revoked>,
     /// The modules that run and are not updated: access to them ended.
     pub(crate) not_updated: HashMap<String, limen_registry::NotUpdated>,
+    /// The organizations' public modules → where each is reported.
+    pub(crate) report_pages: HashMap<String, String>,
     /// The revoked versions that are installed, as the worker last told
     /// them; the question that is up, kept while it closes; the offer to
     /// finish a roll back here, with its words; and what the user put
@@ -465,6 +467,7 @@ impl LimenApp {
             failed: HashMap::new(),
             stopped: HashMap::new(),
             not_updated: HashMap::new(),
+            report_pages: HashMap::new(),
             revoked: Vec::new(),
             revocation: None,
             revocation_open: false,
@@ -1348,6 +1351,7 @@ impl LimenApp {
                     self.failed = snap.failed;
                     self.stopped = snap.stopped;
                     self.not_updated = snap.not_updated;
+                    self.report_pages = snap.report;
                     // Installed or removed: under which workspaces
                     // modules are may have changed.
                     self.keep_unlisted();

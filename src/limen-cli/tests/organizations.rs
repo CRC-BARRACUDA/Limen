@@ -539,6 +539,38 @@ fn with_no_sign_in_it_is_installed_after_agreeing_once() {
     assert!(out.status.success(), "{said}");
     assert_eq!(version("next").as_deref(), Some("0.1.0"));
 
+    // The website's list says the publisher is gone: an update says so
+    // and fails nothing, and the list marks the module. It stays.
+    web.put(
+        "/site/api/v1/modules",
+        200,
+        format!(
+            r#"{{"modules":[{{"name":"shut","owner":{},"version":"1.1.0","visibility":"public","language":"python"}}]}}"#,
+            org1.owner().replacen('{', r#"{"gone":true,"#, 1)
+        ),
+    );
+    web.put(
+        "/site/api/v1/modules/org1/shut/versions/latest",
+        404,
+        r#"{"error":"module_not_found","error_description":"No such module."}"#,
+    );
+    let gone = "the publisher no longer exists; there will be no updates";
+    let (out, said) = limen(web, &home, &["update", "org1/shut"]);
+    assert!(
+        out.status.success() && said.contains(&format!("org1/shut: {gone}")),
+        "{said}"
+    );
+    let (out, said) = limen(web, &home, &["list"]);
+    let line = said
+        .lines()
+        .find(|l| l.starts_with("org1/shut "))
+        .unwrap_or_default();
+    assert!(
+        out.status.success() && line.contains(&format!("[{gone}]")),
+        "{said}"
+    );
+    assert_eq!(version("shut").as_deref(), Some("1.1.0"));
+
     assert!(
         web.requests("/org1/")
             .iter()

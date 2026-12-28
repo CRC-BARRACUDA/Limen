@@ -654,6 +654,106 @@ fn with_no_sign_in_an_organizations_public_module_is_installed_after_agreeing_on
     );
 }
 
+/// The organization that published an installed module is gone: the
+/// module stays and runs, is marked "the publisher no longer exists",
+/// and an update says so and fails nothing. A public module has a page
+/// on the website where it is reported; Limen asks nothing there.
+#[test]
+fn a_gone_publisher_is_said_and_the_module_runs_on() {
+    let (_held, web, reg) = start("org-gone");
+    let home = home_of(&reg);
+    let org1 = Org::new("org1", "Org One");
+    let key = Signer::new("org1");
+    web.keys_of(&org1, &[(&key, "active")]);
+    web.revoked(&[]);
+    let theirs = tree("left", "1.0.0", "org1");
+    web.publish_of(
+        &org1,
+        "left",
+        "1.0.0",
+        &theirs,
+        Some(&signed_as(&key, "org1", &theirs)),
+    );
+    let listed = |gone: bool| {
+        let owner = match gone {
+            true => org1.owner().replacen('{', r#"{"gone":true,"#, 1),
+            false => org1.owner(),
+        };
+        web.put(
+            "/site/api/v1/modules",
+            200,
+            format!(
+                r#"{{"modules":[{{"name":"left","owner":{owner},"version":"1.0.0","visibility":"public","language":"python"}}]}}"#
+            ),
+        );
+        limen_registry::list_modules(Wait::Yes).unwrap()
+    };
+    registry(&home)
+        .agreeing(yes(&org1, &[&key]))
+        .add("org1/left")
+        .unwrap();
+    let entry = || {
+        let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+        lock.by_id("org1/left").unwrap().clone()
+    };
+
+    // Its page, where it is reported: on the website, by owner and name.
+    let page = registry(&home).report_page(&entry()).unwrap();
+    assert_eq!(
+        page,
+        format!(
+            "{}/modules/org1/left",
+            web.site_api().replace("/api/v1", "")
+        )
+    );
+    assert_eq!(limen_registry::module_page("org1", "../left"), None);
+
+    // The publisher is there: nothing is said of the module.
+    assert!(!listed(false)[0].owner.as_ref().unwrap().gone);
+    assert!(!registry(&home).publisher_gone(&entry()));
+    assert_eq!(registry(&home).not_updated(&entry()), None);
+
+    // Gone, by the website's list: marked, with nobody signed in and in
+    // no workspace; it runs as it did.
+    assert!(listed(true)[0].owner.as_ref().unwrap().gone);
+    assert!(
+        web.asked("").iter().all(|path| !path.ends_with("/report")),
+        "Limen reports nothing itself"
+    );
+    for reg in [registry(&home), registry(&home).signed_in(Arc::new(Nobody))] {
+        assert!(reg.publisher_gone(&entry()));
+        assert_eq!(reg.not_updated(&entry()), Some(NotUpdated::PublisherGone));
+    }
+    assert!(
+        loadable(&home, None)
+            .dirs
+            .iter()
+            .any(|dir| dir.ends_with("org1/left/1.0.0"))
+    );
+    // An update: said, in the same words, and not a failure — whether
+    // the website still has the module or not.
+    let said = "org1/left: the publisher no longer exists; there will be no updates. It stays \
+                as it is, and runs";
+    web.put(
+        "/site/api/v1/modules/org1/left/versions/latest",
+        200,
+        web.document("/site/api/v1/modules/org1/left/versions/1.0.0")
+            .replacen(r#""owner":{"#, r#""owner":{"gone":true,"#, 1),
+    );
+    let report = registry(&home).update(Some("org1/left")).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert_eq!(report.notes, [said]);
+    web.put(
+        "/site/api/v1/modules/org1/left/versions/latest",
+        404,
+        r#"{"error":"module_not_found","error_description":"No such module."}"#,
+    );
+    let report = registry(&home).update(Some("org1/left")).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert_eq!(report.notes, [said]);
+    assert_eq!(entry().version(), "1.0.0");
+}
+
 struct Nobody;
 
 impl website::SignedIn for Nobody {

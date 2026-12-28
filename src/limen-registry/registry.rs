@@ -1791,7 +1791,7 @@ impl Registry {
                 let stays = |why: crate::NotUpdated| {
                     format!("{full}: {}. It stays as it is, and runs", why.why())
                 };
-                use crate::NotUpdated::{NoAccess, SignedOut, Withdrawn};
+                use crate::NotUpdated::{NoAccess, PublisherGone, SignedOut, Withdrawn};
                 let private = self
                     .workspace()
                     .is_some_and(|id| entry.active_in.contains_key(id));
@@ -1815,6 +1815,19 @@ impl Registry {
                 };
                 let found = match asked {
                     Ok(found) => found,
+                    // Its publisher no longer exists: said as that,
+                    // whatever the website has left of the module. The
+                    // list of modules says it; it is read once more, for
+                    // what it says now.
+                    Err(MemberError::Web(WebError::Missing { .. }))
+                        if {
+                            let _ = crate::website::catalogue(Wait::Yes);
+                            self.publisher_gone(entry)
+                        } =>
+                    {
+                        report.notes.push(stays(PublisherGone));
+                        continue;
+                    }
                     Err(MemberError::Web(WebError::Missing { .. })) => {
                         self.heard_shown(&entry.id(), false);
                         report.notes.push(match self.member() {
@@ -1856,7 +1869,16 @@ impl Registry {
                     continue;
                 }
                 if !is_newer(&found.version, has) && !gone {
-                    report.notes.push(format!("{full}: nothing newer released"));
+                    // Nothing newer, and there will be none: the website
+                    // says of the module that its publisher is gone.
+                    let no_more = matches!(
+                        found.owner,
+                        crate::website::Owner::Workspace { gone: true, .. }
+                    );
+                    report.notes.push(match no_more {
+                        true => stays(PublisherGone),
+                        false => format!("{full}: nothing newer released"),
+                    });
                     continue;
                 }
                 if let Some(why) = limen_proto::needs_another_limen(found.limen.as_deref()) {

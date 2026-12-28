@@ -673,11 +673,17 @@ fn the_worker_asks_for_the_workspaces_with_the_windows_sign_in() {
             .revoked
             .is_empty()
     );
-    // The mark, in the user's words.
+    // The mark, in the user's words. A publisher that is gone is said
+    // by its own name, not as "not updated".
     let (said, why) = limen_gui::app::not_updated_said(NotUpdated::NoAccess);
     assert!(
         !said.contains("module.") && !why.contains("module."),
         "{said}: {why}"
+    );
+    let (gone, why_gone) = limen_gui::app::not_updated_said(NotUpdated::PublisherGone);
+    assert!(
+        !gone.contains("module.") && !why_gone.contains("module.") && gone != said,
+        "{gone}: {why_gone}"
     );
     // The website away says nothing of it: the mark stays as it was.
     limen_registry::set_website(Some("http://127.0.0.1:9/site/api/v1".into()));

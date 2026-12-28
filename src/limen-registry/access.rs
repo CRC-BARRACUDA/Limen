@@ -44,6 +44,8 @@ pub enum NotUpdated {
     /// The workspace is no longer shown the module, or the version of it
     /// that is installed: its owner took it back.
     Withdrawn,
+    /// The organization that published it no longer exists.
+    PublisherGone,
 }
 
 impl NotUpdated {
@@ -55,6 +57,7 @@ impl NotUpdated {
                 "you no longer have access to the workspace it came through; not updated"
             }
             NotUpdated::Withdrawn => "no longer available to you; not updated",
+            NotUpdated::PublisherGone => "the publisher no longer exists; there will be no updates",
         }
     }
 }
@@ -243,18 +246,62 @@ impl Registry {
         listed(self.home(), list, self.workspace());
     }
 
-    /// Why the version of `entry` that runs here is not updated: it came
-    /// through the workspace this registry goes by, and the user's access
-    /// to it ended in one of the three ways. `None`: it is updated as any
-    /// module — or it is not this workspace's own version, or it was
+    /// Whether the organization that published `entry` no longer
+    /// exists, by the list of modules the website gave last: it says so
+    /// of every module of theirs. Nobody is asked. Never so of the
+    /// team's module, of the user's own, or with no list on the disk.
+    pub fn publisher_gone(&self, entry: &LockEntry) -> bool {
+        use crate::lockfile::LockOwner;
+        use crate::website::Owner;
+        let Some(theirs) = entry.organization() else {
+            return false;
+        };
+        let known = match &entry.owner {
+            Some(LockOwner::Workspace { id, .. }) => id.as_str(),
+            _ => "",
+        };
+        crate::website::remembered_catalogue()
+            .iter()
+            .any(|listed| match &listed.owner {
+                Owner::Workspace { id, slug, gone, .. } => {
+                    *gone && (*slug == theirs || (!known.is_empty() && id == known))
+                }
+                _ => false,
+            })
+    }
+
+    /// The page of `entry` on the website, where it is reported: of an
+    /// organization's module whose version here is one anybody is shown.
+    /// Not of the team's or the user's own, and not of a version that is
+    /// this workspace's own — that has no page for anybody.
+    pub fn report_page(&self, entry: &LockEntry) -> Option<String> {
+        let slug = entry.organization()?;
+        let own = self
+            .workspace()
+            .is_some_and(|id| entry.active_in.contains_key(id));
+        (!own)
+            .then(|| crate::website::module_page(&slug, &entry.name))
+            .flatten()
+    }
+
+    /// Why the version of `entry` that runs here is not updated: its
+    /// publisher no longer exists; or it came through the workspace this
+    /// registry goes by, and the user's access to it ended in one of the
+    /// three ways. `None`: it is updated as any module — or it was
     /// revoked, which is said in its own words.
     ///
     /// Nobody is asked: it is what the website last said, and whether
     /// somebody is signed in.
     pub fn not_updated(&self, entry: &LockEntry) -> Option<NotUpdated> {
-        let id = self.workspace()?;
         entry.organization()?;
-        if !entry.active_in.contains_key(id) || self.revoked(entry).is_some() {
+        if self.revoked(entry).is_some() {
+            return None;
+        }
+        if self.publisher_gone(entry) {
+            return Some(NotUpdated::PublisherGone);
+        }
+        let id = self.workspace()?;
+        if !entry.active_in.contains_key(id) {
             return None;
         }
         if !self.who().is_some_and(|who| who.signed_in()) {

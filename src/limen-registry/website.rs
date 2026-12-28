@@ -1144,6 +1144,19 @@ pub fn remembered_team_modules() -> Vec<CatalogueEntry> {
         .collect()
 }
 
+/// The page of an organization's module on the website, for the user to
+/// open in a browser: where its publisher is shown, and where a module
+/// is reported. Limen opens nothing itself and sends nothing there.
+/// `None`: the website's address is not set, or these are not names.
+pub fn module_page(owner: &str, name: &str) -> Option<String> {
+    let api = api()?;
+    let site = api.trim_end_matches('/');
+    let site = site.strip_suffix("/api/v1").unwrap_or(site);
+    plain("owner", owner).ok()?;
+    plain("module", name).ok()?;
+    Some(format!("{site}/modules/{owner}/{name}"))
+}
+
 /// The catalogue as it was last read, from what is kept on the disk: no
 /// request is made. Empty when the website is not to be asked, or has never
 /// answered.

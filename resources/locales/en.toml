@@ -121,6 +121,8 @@ mark_private = "private"
 by_organization = "by {name}"
 organization_hint = "Published by {name} ({slug}), not by the Limen team. Its signature is checked against {name}'s own keys on install."
 organization_gone = "The organization that published it no longer exists. It gets no updates."
+report = "Report ↗"
+report_hint = "Report this module on its page on the Limen website: {url}. Limen opens the page and sends nothing itself."
 private_hint = "A private version: shown to the members of {workspace}, not to everybody."
 private_hint_plain = "A private version: shown to the members of a workspace, not to everybody."
 
@@ -192,6 +194,8 @@ not_updated = "Not updated"
 not_updated_signed_out = "Sign in to check for updates. The module works as it is."
 not_updated_no_access = "You no longer have access to the workspace this module came through. It works as it is, and is not updated."
 not_updated_withdrawn = "No longer available to you; not updated. The module works as it is."
+publisher_gone = "Publisher no longer exists"
+publisher_gone_why = "The publisher no longer exists; there will be no updates. The module works as it is."
 
 [dev]
 tab_dev_mode = "Dev mode"

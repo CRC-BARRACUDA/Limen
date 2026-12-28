@@ -34,6 +34,10 @@ pub struct ModuleSnapshot {
     /// the user's access to them ended — signed out, removed from the
     /// workspace, taken back. Nothing is wrong with them.
     pub not_updated: HashMap<String, limen_registry::NotUpdated>,
+    /// The organizations' modules whose version here is one anybody is
+    /// shown, by what each goes by → its page on the website, where it
+    /// is reported.
+    pub report: HashMap<String, String>,
     /// name → what Limen says of it (official, modified, third-party,
     /// local) and where it was installed from. Worked out here: it reads
     /// each module's files.
@@ -644,6 +648,7 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
     let mut git_meta = std::collections::HashMap::new();
     let mut standing = HashMap::new();
     let mut not_updated = HashMap::new();
+    let mut report = HashMap::new();
     let mut update_refs = Vec::new();
     if let Ok(mut lock) = Lockfile::load(&paths::home().join("limen.lock")) {
         let registry = here.registry();
@@ -656,6 +661,9 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
             standing.insert(e.id(), (registry.standing(e), e.origin()));
             if let Some(why) = registry.not_updated(e) {
                 not_updated.insert(e.id(), why);
+            }
+            if let Some(page) = registry.report_page(e) {
+                report.insert(e.id(), page);
             }
         }
         // What Limen installed and can update or remove: everything but a
@@ -722,6 +730,7 @@ fn snapshot(engine: &Engine, here: &InWorkspace) -> ModuleSnapshot {
         failed,
         stopped,
         not_updated,
+        report,
         trusted,
         update_refs,
         loaded: engine.capabilities(),

@@ -35,6 +35,13 @@ pub fn not_updated_said(why: limen_registry::NotUpdated) -> (String, String) {
         NotUpdated::SignedOut => "module.not_updated_signed_out",
         NotUpdated::NoAccess => "module.not_updated_no_access",
         NotUpdated::Withdrawn => "module.not_updated_withdrawn",
+        // Not of the user's access: said by its own name.
+        NotUpdated::PublisherGone => {
+            return (
+                i18n::t("module.publisher_gone"),
+                i18n::t("module.publisher_gone_why"),
+            );
+        }
     };
     (i18n::t("module.not_updated"), i18n::t(key))
 }

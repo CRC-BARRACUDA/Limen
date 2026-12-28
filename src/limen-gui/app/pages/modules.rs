@@ -40,6 +40,9 @@ pub(crate) fn modules_page(
     git_meta: &HashMap<String, (String, String, String)>,
     standing: &HashMap<String, (limen_registry::Standing, String)>,
     marks: &HashMap<String, (String, String)>,
+    // An organization's public module → its page on the website, where
+    // it is reported.
+    report: &HashMap<String, String>,
     available_updates: &HashMap<String, String>,
     remote: &[RemoteModule],
     remote_loading: bool,
@@ -230,6 +233,7 @@ pub(crate) fn modules_page(
                     git_meta.get(&m.name),
                     standing.get(&m.name),
                     marks.get(&m.name),
+                    report.get(&m.name).map(String::as_str),
                     // Asked again against the version installed now. The list
                     // is filled by background checks that may land out of
                     // order: one begun before an update can answer after it,
@@ -323,6 +327,9 @@ pub(crate) fn module_card(
     // this is the only sign of it on the card — or it is not updated,
     // because the user's access to it ended.
     mark: Option<&(String, String)>,
+    // Its page on the website, when it is an organization's public
+    // module: where it is reported. Limen itself sends nothing.
+    report: Option<&str>,
     latest: Option<&str>,
     installing: &Option<String>,
     installing_runtime: &Option<String>,
@@ -358,6 +365,7 @@ pub(crate) fn module_card(
                 let panic_lbl = i18n::t(inactive.map_or("module.show_panic", Inactive::show_key));
                 let remove_lbl = i18n::t("modules.remove");
                 let github_lbl = i18n::t("modules.github");
+                let report_lbl = i18n::t("modules.report");
                 let update_lbl = (from_git && latest.is_some()).then(|| match latest {
                     Some(v) => format!("{} {v}", i18n::t("modules.update")),
                     None => i18n::t("modules.update"),
@@ -618,6 +626,9 @@ pub(crate) fn module_card(
                                 o.open_url = Some(egui::OpenUrl::new_tab(repo_url(repo)));
                             });
                         }
+                        if let Some(page) = report {
+                            report_button(ui, &report_lbl, bw, page);
+                        }
                     },
                 );
             });
@@ -640,6 +651,26 @@ fn button_size(ui: &egui::Ui, labels: &[&str]) -> egui::Vec2 {
         })
         .fold(0.0_f32, f32::max);
     egui::vec2(widest + 40.0, ui.spacing().interact_size.y)
+}
+
+/// "Report": the module's page on the website is opened in the browser,
+/// and the report is made there. Limen sends nothing.
+fn report_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2, page: &str) {
+    let hint = i18n::t("modules.report_hint").replace("{url}", page);
+    if ui::outline_button(ui, label, size)
+        .on_hover_text(hint)
+        .clicked()
+    {
+        ui.output_mut(|o| o.open_url = Some(egui::OpenUrl::new_tab(page)));
+    }
+}
+
+/// The page where a module on offer is reported: an organization's, and
+/// one that anybody is shown. Not the team's, and not a private version.
+pub fn report_page(module: &RemoteModule) -> Option<String> {
+    let owner = module.owner.as_ref().filter(|_| !module.private)?;
+    let name = module.name.rsplit('/').next()?;
+    limen_registry::module_page(&owner.slug, name)
 }
 
 /// Whose a module in the list is, when it is an organization's: its name.
@@ -700,7 +731,9 @@ pub(crate) fn available_card(
                 // text beside it gets what is left.
                 let install_lbl = i18n::t("modules.install");
                 let github_lbl = i18n::t("modules.github");
-                let bw = button_size(ui, &[&install_lbl, &github_lbl]);
+                let report_lbl = i18n::t("modules.report");
+                let report = report_page(r);
+                let bw = button_size(ui, &[&install_lbl, &github_lbl, &report_lbl]);
                 let right_w = bw.x.max(112.0);
                 let spacing = ui.spacing().item_spacing.x;
                 let left_w = (ui.available_width() - right_w - spacing).max(200.0);
@@ -728,6 +761,13 @@ pub(crate) fn available_card(
                             match &r.owner {
                                 None => mark_badge_pending(ui, true),
                                 Some(owner) => owner_badge(ui, owner),
+                            }
+                            // Its publisher is gone: said on the card,
+                            // not only under the pointer.
+                            if r.owner.as_ref().is_some_and(|owner| owner.gone) {
+                                ui.scope(|ui| warn_badge(ui, &i18n::t("module.publisher_gone")))
+                                    .response
+                                    .on_hover_text(i18n::t("modules.organization_gone"));
                             }
                             // Private: shown to this workspace's members.
                             if r.private {
@@ -815,6 +855,9 @@ pub(crate) fn available_card(
                         if !r.url.is_empty() && ui::outline_button(ui, &github_lbl, bw).clicked() {
                             let url = r.url.clone();
                             ui.output_mut(|o| o.open_url = Some(egui::OpenUrl::new_tab(url)));
+                        }
+                        if let Some(page) = &report {
+                            report_button(ui, &report_lbl, bw, page);
                         }
                     },
                 );
@@ -923,6 +966,7 @@ mod entrance {
                         &mods,
                         &HashMap::new(),
                         &HashSet::new(),
+                        &HashMap::new(),
                         &HashMap::new(),
                         &HashMap::new(),
                         &HashMap::new(),
@@ -1077,6 +1121,7 @@ mod no_answer {
                     &[],
                     &HashMap::new(),
                     &HashSet::new(),
+                    &HashMap::new(),
                     &HashMap::new(),
                     &HashMap::new(),
                     &HashMap::new(),
@@ -1259,6 +1304,64 @@ mod no_answer {
             assert!(!is_official(Some(&of(other))));
         }
         assert!(!is_official(None));
+    }
+
+    /// A module whose publisher is gone is marked as that on its card;
+    /// an organization's public module has "Report", which leads to its
+    /// page on the website — the team's has none, nor a private version.
+    #[test]
+    fn a_gone_publisher_is_marked_and_a_public_module_is_reported_on_its_page() {
+        let ctx = egui::Context::default();
+        ui::apply_theme(&ctx);
+        limen_registry::set_website(Some("https://limen.example/api/v1/".into()));
+        let of = |name: &str, gone: bool, private: bool| RemoteModule {
+            name: name.into(),
+            owner: Some(limen_registry::RemoteOwner {
+                slug: "org1".into(),
+                name: "Org One".into(),
+                gone,
+            }),
+            private,
+            ..listed(name)
+        };
+        let (open, gone, private) = (
+            of("org1/open", false, false),
+            of("org1/left", true, false),
+            of("org1/inner", false, true),
+        );
+        assert_eq!(
+            report_page(&open).as_deref(),
+            Some("https://limen.example/modules/org1/open")
+        );
+        assert_eq!(
+            report_page(&gone).as_deref(),
+            Some("https://limen.example/modules/org1/left")
+        );
+        assert_eq!(report_page(&private), None);
+        assert_eq!(report_page(&listed("alpha")), None);
+
+        let mark = i18n::t("module.publisher_gone");
+        let report = i18n::t("modules.report");
+        for key in [&mark, &report, &i18n::t("modules.report_hint")] {
+            assert!(!key.starts_with("module"), "{key}");
+        }
+        let count = |remote: &[RemoteModule], text: &str| {
+            let _ = frame(&ctx, remote, &None, false, false, vec![]);
+            let page = frame(&ctx, remote, &None, false, false, vec![]);
+            let wanted = text.to_uppercase();
+            let found = page
+                .texts
+                .iter()
+                .filter(|(t, _)| t.to_uppercase() == wanted);
+            found.count()
+        };
+        // The team's: neither. The organization's that anybody is shown:
+        // reported, and marked when its publisher is gone. A private
+        // version: not reported.
+        let team = [listed("alpha")];
+        assert_eq!((count(&team, &mark), count(&team, &report)), (0, 0));
+        let theirs = [listed("alpha"), open, gone, private];
+        assert_eq!((count(&theirs, &mark), count(&theirs, &report)), (1, 2));
     }
 
     /// "Try again" asks again — once, and not while the answer is awaited.
