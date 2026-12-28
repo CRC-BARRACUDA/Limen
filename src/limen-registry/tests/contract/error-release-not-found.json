@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "release_not_found",
+    "error_description": "No such Limen release."
+  },
+  "headers": {
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json; charset=utf-8"
+  },
+  "request": "/api/v1/limen/releases/9.9.9",
+  "signed_in": false,
+  "status": 404
+}

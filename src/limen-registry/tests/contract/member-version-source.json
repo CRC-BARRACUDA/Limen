@@ -1,0 +1,11 @@
+{
+  "body_file": "member-version.tar.gz",
+  "headers": {
+    "Cache-Control": "private, max-age=31536000, immutable",
+    "Content-Type": "application/gzip",
+    "ETag": "\"fedc41af68e21e1b00448b4b25c53cce0fa152f9fe195de3826f0001a41372d8\""
+  },
+  "request": "/api/v1/workspaces/00000000-0000-4000-8000-00000000c001/modules/red/probe/versions/1.1.0/source",
+  "signed_in": true,
+  "status": 200
+}

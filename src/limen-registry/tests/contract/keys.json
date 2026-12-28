@@ -1,0 +1,31 @@
+{
+  "body": {
+    "keys": [
+      {
+        "fingerprint": "AC016E2A69A27575D8D5BDF5D8E51322A03DEE56",
+        "key_user_id": "Red Signer \u003cred@example.test\u003e",
+        "state": "active",
+        "armored": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxsBNBGsyVoMBCAC5HKkjG5DkR001/cuIBNBNg1vxZ2w4SNpxSHems/NS3lOSUcr4\npNpa5CXx1A0yKh7X4Ll9FrQ3r0/d8WBSHkJOUqLZujS/yupE6ZW81AfDLmmKHfUl\neNWgRBKDzL7XpK0xf6Egr778nAGYI1pMIsenZbQyrES59X0Cr5UdALLZkV6fmMwe\nVfg2M/YaYYnfOFFFrUpVcnMq4NU9OkNKN4NwF2H3a2mYGm0xwgE4vhedydA/PPrF\ntYCkkfcVf1/G5qBfvv5xbGkE4H5+IICHE7vyRgQ8BSrVmZmFHKVs3yHxqUwz6RWR\nNyVnDzisInPqvZ+CrJi2WTQqXBKYJZx9TwApABEBAAHNHVJlZCBTaWduZXIgPHJl\nZEBleGFtcGxlLnRlc3Q+wsC7BBMBCABvBYJrMlaDAgsHCRDY5RMioD3uVjUUAAAA\nAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3Jn9Z2QxG5v6EaA/CW09Lh8\nMQIVCAIWAAIZAQKbAwIeARYhBKwBbipponV12NW99djlEyKgPe5WAABvhwf/Y1Mv\nO7Tbkj3dHGUFUhmnV/2ReskQreiIFX9bT/3MXd2KY0sWgpIjgWkXBY7qGHgFmxro\nRjYZofuZuTRhg0Vae8k+lbpPS3mivX+YVjRcXCx2cWBLM3ULcyuLba+rZZ4uxYAV\nJixtJxkRoY4/cvJguEW+hRc2t7z4srqkxENCceOG/ugow6gBZJcXE9FEQPyYUBZt\n53F2gA+wEGAbCannEFAxOTBEPAKxnGQRpRYqJ6Wr4cXP0Rqz8z+HtGLHH1Zwo6dT\n/CO4Thbc5vA1HgL0Jq85+RehaIk0BvpfeJana+X3xVwVvDrDVcgp1R6SOgq6rHtV\neSWTP/hxaLo4+w1yOs7ATQRrMlaDAQgAvlrpieIRg1ycKPyZ14TvcCDP7YJOakDT\nXcEnwZyhuv8+ip0nnIuVTnItnPOKz9HacWzrvIdTbmEIGQTXMvKFIrWkhiMzmkKq\nXXAQ3B8xU1ISBBq1Xniha1yVNUFLbJwgx42wyhjZmTZ2gLLCiSib9mLhepURoRg4\ndvkkuRh6L8hkFycBG5dvQma1CLxv3INKXD3QpdvqfAWxMNQAsCjWmMilC60tHOPI\nQSRGr4UsSeZp6cmndgnM4TTacpVB6Ct/5fZXOhmDOxBCOQmJvF2yzOjLYbti3du0\nC6HzKiB549yNKEWKuu9yuCkzeR9cG0Qesr7/XVmmkpic46/wX/CM0QARAQABwsCs\nBBgBCABgBYJrMlaDCRDY5RMioD3uVjUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5v\ncGVucGdwanMub3Jnhuv3D+Z4HGfIhYSP/XTQsgKbDBYhBKwBbipponV12NW99djl\nEyKgPe5WAAAIjgf/ZIMo4qK1JcGZVA+RaY4BC7msGsyiYo3hUMQjJAQApddLL508\n8TSSrVlEDoMlOWhtzpn5UJzhwAqWu3uTFHgMYceiiUccd9hi6hL251stmeKk9fv/\nav9LuEangXWlucmsbJxzInia+v1xGo6Y1Cb9nZwtekAmdTNxL+xoy83nxlkidUgb\np4WLCtRI3MJqa31HQSkm5ZTMEETeM6sqEBfL4xle0qhSBn6BTsQSaJ4wlTfrqqpZ\nOl7Amu7cx3N8I/zhQCmbWl9WFucvLx3sUCxTnQS0OhV4cWrIysE2VORuFJPYb933\nBW+TZaLxikTzzGlH9o47nSL9lAEhY8AfycNdwQ==\n=fUGb\n-----END PGP PUBLIC KEY BLOCK-----",
+        "added_at": "2026-12-28T12:30:59.99553Z",
+        "revoked_at": null
+      },
+      {
+        "fingerprint": "48496BB01EB32F5AAB73F7667CB0A9B997A80253",
+        "key_user_id": "Red Signer \u003cred@example.test\u003e",
+        "state": "compromised",
+        "armored": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxsBNBGsyVoQBCADDowDkwEBZnolQOqFIAug7McONwUZsr/aubVDKDqpThn5WcjsH\nmOBwWrJQ3McOH4cPYE5TzWbo89SpQ1loxbwWPg+IWyWTdSy3yJ7qjuc/L7uGYIlw\nVdghJ0h1xkiGyE2pb1FnghSksjmcwy26UX6eQ8PGNsewZ/6GnRDNq4wsNPKNrwPB\nJHe59C7OAVCdBecsS2JGZc0nAli/iwM5FUooPa25tymjRanalzPaXWgnOoVwFwN7\nz2aeme8e8W2lDJhp3hydaCjcoEGOt8hrAmQ+z6eCKCQeOBFluM5eU2knEvqQrfQF\n8N32Fhu2hLafenslb4EjwzCODpDXghBHxZ9BABEBAAHNHVJlZCBTaWduZXIgPHJl\nZEBleGFtcGxlLnRlc3Q+wsC7BBMBCABvBYJrMlaEAgsHCRB8sKm5l6gCUzUUAAAA\nAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JnLjkoy3wUh0cKpyjn29r/\nIQIVCAIWAAIZAQKbAwIeARYhBEhJa7Aesy9aq3P3ZnywqbmXqAJTAAAT4gf6A+nu\n8kerwsLfWd8+7H9Nym7Wy/CYNUDeFHklvT3inUYgztDjR4iXqiKv9oJ0DYAFcHO2\nhKl/z3GIELGV6qLPSbr64j3J55FlwiaOyTiZfJLIIBxPiMEg+1c6hqwBS1KsJLrL\nkvKGO9i8Zqp+cwQDCfUBE9iNr7niQxI7vBV594T6cj03FtdTmvDL9nVRVKTIaqnS\nncPZ7yYjCJxsGxZ6I3w8KXe5/I6gwzbC5NttsHU9/+d+gNqMPPrqWyC2bCAOwmn6\nM8dQVUsiEmbYuNz6cjVkCHr41WpAwm0CdI/bICW86TH04Z3ErN+zmiSOcyZ9FrZg\nMZpr5GRV4olRRVsPOM7ATQRrMlaEAQgAxWZg6auD9pM6CrDbBC10zOBJKz8AWKHI\nkCo4W8cReHaY+zRYBn3lr61pvfldiWtuRh+vMNhMMtwoj2Bbj3hfkSo613QdXsdP\n9ks0mF5pUXkFBbMigvohm8knAcM4Sl4/Nr7eDK4hstRUksRbKlTAcUgWU8nXzPHR\n2mbOKdnztxjqjafxzzpL4EnlZA5o1ygBgqwvXSjU/8A6dDk0ibbqHsHksVQimhGM\n6Pab2mzat4nLamwrMPieb9a2BVIeQGLotSjKWulsZ168IOjn7RZmLEsdz5f0x2RT\nZ8aUDa4dzKbTMmwmX+O4vPBpW7/dPb3xsvA5R7Hr6C7JHuoKRCLemQARAQABwsCs\nBBgBCABgBYJrMlaECRB8sKm5l6gCUzUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5v\ncGVucGdwanMub3JnnUWAO1bN4iVIKhYwGMpAKAKbDBYhBEhJa7Aesy9aq3P3Znyw\nqbmXqAJTAAA2vQf+MRPI8B7sNBF+h0YYLYRoAKZr7z89nz/8ww9I50wSifp5DoWH\nzMigcSuaimsSwtxM+9thhjWB0QNJAo6KEyLtQ22WCuEYfvaPx/iQCaWHGFeG3vWA\nEklJU3Yls5uWNn6I2EPvL9uC04OmuzmlBJVR6IJPO+FazyY+1xV0AOEHgSCWHXuZ\nrmJyWdbFxqNb9w06Tyk+MgWPPciXW/gAf5Zjd5D64KTBQJ492/5ccKlR+BDkQnGn\nvAipF6vyfLeI3sJJgLsYSFPVphLYEpjwvpTAUM2SADyE289XbmbI/c3M1EijyZJ2\nLUa3A7WKqUzt0RBNT2rDhRso6nxNPYaDt4c7yA==\n=9FFS\n-----END PGP PUBLIC KEY BLOCK-----",
+        "added_at": "2026-12-28T12:31:00.105835Z",
+        "revoked_at": "2026-12-28T12:31:01.323019Z"
+      }
+    ],
+    "workspace_id": "00000000-0000-4000-8000-00000000c001"
+  },
+  "headers": {
+    "Cache-Control": "no-cache",
+    "Content-Type": "application/json; charset=utf-8",
+    "ETag": "\"0115e0b3245887d286bb6feda15bcc2c\""
+  },
+  "request": "/api/v1/workspaces/00000000-0000-4000-8000-00000000c001/keys",
+  "signed_in": false,
+  "status": 200
+}

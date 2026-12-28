@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "asset_not_found",
+    "error_description": "No such file for this version."
+  },
+  "headers": {
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json; charset=utf-8"
+  },
+  "request": "/api/v1/modules/barracuda/sysinfo/versions/2.0.0/assets/none.so",
+  "signed_in": false,
+  "status": 404
+}

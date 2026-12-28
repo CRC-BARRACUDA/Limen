@@ -1,0 +1,39 @@
+{
+  "body": {
+    "version": "0.40.0",
+    "notes": "",
+    "assets": [
+      {
+        "filename": "Limen-0.40.0-linux-x86_64.tar.gz",
+        "os": "linux",
+        "arch": "x86_64",
+        "kind": "archive",
+        "url": "https://limen.test/api/v1/limen/releases/0.40.0/assets/Limen-0.40.0-linux-x86_64.tar.gz",
+        "size": 49,
+        "sha256": "57cca0fbe7f33ebb4860673fd33e97bf39c36db1cdfec80b07ef4d184aaebd96",
+        "signature": "wsCpBAABCABdBYJrMlaFCRCLz3JSI4WeaDUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JnissvuQJZE1D2UWDujzE0sBYhBEtxPbNgDAmDsk2j6YvPclIjhZ5oAAB1Wgf7B1HDx+UVNyESPpcMDH1n2lwdD+IvlKAq33N2Jb8kZ4mllV6pvo/OLIY/mUfR8UKTNgj9eD3JpGHPxL5dPWLTTJ1Mmxq5ZZEuNca/L1Z0pUo2ZojB68x4JODYi1eBGEAPaDY6HtwmsgQnKkQURiPfUaQQqoCd+qempK4OD51sWQ346o5MbAHNSH67Fi66SVMdVLk4kAVTNBYoZaVhLPKnXpM2NG0KvahOF5yWthdG5KPDsWZw09I1d8MkSc/kgiXEZgwUk5+XHxqrGh9egWNYR9fIpRiksM20NUGh3Qw8/+mSwqkQ319CninbQ99D12LRXgNLaSDE3Y4QNRO7xxLe1A==",
+        "release_signature": "wsCpBAABCABdBYJrMlaFCRCLz3JSI4WeaDUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3Jno1+Cf8aIiyzE/Vq6k7mkShYhBEtxPbNgDAmDsk2j6YvPclIjhZ5oAADqpwf/UFsh9dJ2R2cQaUHw1Nfx1d4PSmRaexbUR7+e9fKm5AAAn+wDStO4JnfYB5dYWg8nHhfZv1RWh/CWMULbv9q7Y0MM3uEhYNepavp8vfNmeuvW/eUZ7Ff06/2TPWJwJb8+QTvYRAuUgPR5u9DY/qQQYu7Cv435Ak68LhcYvGpoF7NUJXzZC2GZoeajDKEpsuyUVpn+WAGijjsOu+ZdLL47wQbxEpf5QngR5wvoddE/iMl5ibdVcsiAunHc2bnww3EQ/ANi1boMu0rgrIttDbLpR5RIpNM+32nKfLXYwOx1Yk53KLF+RuTw55vsSe11B+9zu7YNSsi/3yZL1xwoGd+USA=="
+      },
+      {
+        "filename": "Limen-0.40.0-windows-x86_64.exe",
+        "os": "windows",
+        "arch": "x86_64",
+        "kind": "binary",
+        "url": "https://limen.test/api/v1/limen/releases/0.40.0/assets/Limen-0.40.0-windows-x86_64.exe",
+        "size": 48,
+        "sha256": "5e6dc14eae54ab7a3091cf6014a8d2e6125644ba3c9d4c1176ec0279de947065",
+        "signature": "wsCpBAABCABdBYJrMlaFCRCLz3JSI4WeaDUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JnfKYcRvIhJXUMfSQOXUWUzBYhBEtxPbNgDAmDsk2j6YvPclIjhZ5oAAC9nQgAl7eoaP6TuwqB6cFOYnim/RrX6b4sNCQJ/lDGxLg/MLwZKSJniE/PzrAbrsGXDpbpjdunH7O8DksReQDZKMwHETE+jLTTaFl5P3h+NWHP/9+VuFu7I6F/Tdu4nTht5Xhz4pGQOWkty+xqDR0IklcOYFQrKfMXalob18IKtYPQoD0BKne46Y714ijaSWT99Ag8M4oLS7yp3UCM6ioS+LYJzHKeIiKsmitfoDdQMiYqpJ94B/gR+b88FdvI8WSe9cbEJltZcy7OChQR3UBTb1czISJjk69Ir2hGkpmzDZmRm8Myd2TNPDsgLu97oWY9worQaK3m3pH40UVSoT1dSX1JuQ==",
+        "release_signature": "wsCpBAABCABdBYJrMlaFCRCLz3JSI4WeaDUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3Jn0naWyZOCwHgoVOgWQ/WNxxYhBEtxPbNgDAmDsk2j6YvPclIjhZ5oAADsnwf/TitL0XlrWsCYTpHw9ObFAuDS7doODpE62SaO4IbJYlIVgmt2hDbl/q6hl7n4qtqVYf8OPor6H23iIJ6fi2Jx9VGkw/Dv4fS6ZIfsp/aJFur7YwG1WjD/ukM6pZ3s5K56844JCcawBu8b4v6hbT96PUZEOZ8zj7V4edeub7buc8Y8ULjJz84x1PEBmG9VrEz+BPpf679dtJ42QIRmV85sXmwBXsTeNrZzy7GzWxSacyCQVX/UxjyPbyFN7iyORNSjl0AVUGW0BAFZFNaADtn0l50HPHZrQtQRYfexUKUNGPgUrfw6JVLOMcJTFLLJ3lF0/T5IugFLsdvfcws4E+Vj0w=="
+      }
+    ],
+    "published_at": "2026-12-28T12:31:01.425197Z"
+  },
+  "headers": {
+    "Cache-Control": "no-cache",
+    "Content-Type": "application/json; charset=utf-8",
+    "ETag": "\"f35af55ce2a3f38081c78d30f018bd18\""
+  },
+  "request": "/api/v1/limen/releases/0.40.0",
+  "signed_in": false,
+  "status": 200
+}

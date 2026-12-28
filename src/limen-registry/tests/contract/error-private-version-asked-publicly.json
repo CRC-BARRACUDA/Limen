@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "version_not_found",
+    "error_description": "No such version of this module."
+  },
+  "headers": {
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json; charset=utf-8"
+  },
+  "request": "/api/v1/modules/red/probe/versions/1.1.0",
+  "signed_in": false,
+  "status": 404
+}

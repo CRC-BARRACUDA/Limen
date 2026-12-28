@@ -1,0 +1,47 @@
+{
+  "body": {
+    "name": "probe",
+    "owner": {
+      "kind": "workspace",
+      "id": "00000000-0000-4000-8000-00000000c001",
+      "slug": "red",
+      "name": "Red Team"
+    },
+    "version": "1.1.0",
+    "visibility": "private",
+    "manifest_toml": "[module]\nname = \"probe\"\ndisplay_name = \"Script\"\nversion = \"1.1.0\"\nlanguage = \"python\"\nentry = \"main.py\"\ndescription = \"A script.\"\n\n[provides]\ncapabilities = [\"script.run\"]\n\n",
+    "manifest": {
+      "module": {
+        "name": "probe",
+        "entry": "main.py",
+        "version": "1.1.0",
+        "language": "python",
+        "description": "A script.",
+        "display_name": "Script"
+      },
+      "provides": {
+        "capabilities": [
+          "script.run"
+        ]
+      }
+    },
+    "digest": "sha256:042ccd75f0387499343d05b22e04b232e7c36d5c5bcf3ce1ce3995d69e3117c5",
+    "signature": "wsCpBAABCABdBYJrMlaECRDY5RMioD3uVjUUAAAAAAAcABBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3JnNzxI3EIktzlRpIQvLHw1ehYhBKwBbipponV12NW99djlEyKgPe5WAADmoQf/Zh86bT91R1gLGp59khAaB+nCNnrWjcGQkG7hlA5VJGLqYzbFJujSKMtqwBoKnRMVLEtzJ/WrsE4BBAcnHhJC0mVubzpDBXYMjIdLrei0AkKf/MMh2Vs2e/KMTINHiuiK/lTN0I029t1QKn1VhguDBpBKkJ+Et0gOAu1AZJ11/Y51s32bgKFhnXpakAqm6SLjdKWwS+VwIfdpCh0pCUJuR0bF9Kf5ESwo/qhvcnL1Ar4UPe7Tb4J6gnJkEATA8DAPkMkvjd67Tp3CheCF7R84UHnmEd5yxbxFRR/x1EyRcP457kcwEVNbNL9wjZVHpi2pba4gTFUrk3UyyRUm75erjw==",
+    "signed_by": "AC016E2A69A27575D8D5BDF5D8E51322A03DEE56",
+    "source": {
+      "url": "https://limen.test/api/v1/workspaces/00000000-0000-4000-8000-00000000c001/modules/red/probe/versions/1.1.0/source",
+      "size": 264,
+      "sha256": "fedc41af68e21e1b00448b4b25c53cce0fa152f9fe195de3826f0001a41372d8"
+    },
+    "assets": [],
+    "published_at": "2026-12-28T12:31:00.708871Z"
+  },
+  "headers": {
+    "Cache-Control": "private, no-cache",
+    "Content-Type": "application/json; charset=utf-8",
+    "ETag": "\"1975a3caee8843ec724ce370b30029c7\""
+  },
+  "request": "/api/v1/workspaces/00000000-0000-4000-8000-00000000c001/modules/red/probe/versions/1.1.0",
+  "signed_in": true,
+  "status": 200
+}

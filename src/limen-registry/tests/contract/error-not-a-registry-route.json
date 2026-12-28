@@ -1,0 +1,9 @@
+{
+  "body_text": "404 page not found\n",
+  "headers": {
+    "Content-Type": "text/plain; charset=utf-8"
+  },
+  "request": "/api/v1/nothing-here",
+  "signed_in": false,
+  "status": 404
+}

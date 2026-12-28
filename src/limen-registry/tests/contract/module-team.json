@@ -1,0 +1,28 @@
+{
+  "body": {
+    "latest": "2.0.0",
+    "name": "sysinfo",
+    "owner": {
+      "kind": "team",
+      "slug": "barracuda",
+      "name": "Barracuda"
+    },
+    "repo": "",
+    "versions": [
+      {
+        "version": "2.0.0",
+        "visibility": "public",
+        "platforms": [],
+        "published_at": "2026-12-28T12:31:01.153108Z"
+      }
+    ]
+  },
+  "headers": {
+    "Cache-Control": "no-cache",
+    "Content-Type": "application/json; charset=utf-8",
+    "ETag": "\"e9eb1e9ca9d04a1c66b1ebc8f43e4510\""
+  },
+  "request": "/api/v1/modules/barracuda/sysinfo",
+  "signed_in": false,
+  "status": 200
+}

@@ -1,0 +1,29 @@
+{
+  "body": {
+    "latest": "1.0.0",
+    "name": "probe",
+    "owner": {
+      "kind": "workspace",
+      "id": "00000000-0000-4000-8000-00000000c001",
+      "slug": "red",
+      "name": "Red Team"
+    },
+    "repo": "",
+    "versions": [
+      {
+        "version": "1.0.0",
+        "visibility": "public",
+        "platforms": [],
+        "published_at": "2026-12-28T12:31:00.506621Z"
+      }
+    ]
+  },
+  "headers": {
+    "Cache-Control": "no-cache",
+    "Content-Type": "application/json; charset=utf-8",
+    "ETag": "\"99946db7d9b5c17094974329bf82cdd0\""
+  },
+  "request": "/api/v1/modules/red/probe",
+  "signed_in": false,
+  "status": 200
+}

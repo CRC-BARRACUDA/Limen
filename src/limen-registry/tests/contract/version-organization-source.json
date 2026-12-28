@@ -1,0 +1,11 @@
+{
+  "body_file": "version-organization.tar.gz",
+  "headers": {
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "Content-Type": "application/gzip",
+    "ETag": "\"9e4ab234d130f3941f590bb162289d9629c4e27cd4b627976b179b0f1dad86d7\""
+  },
+  "request": "/api/v1/modules/red/probe/versions/1.0.0/source",
+  "signed_in": false,
+  "status": 200
+}

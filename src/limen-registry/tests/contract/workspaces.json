@@ -1,0 +1,19 @@
+{
+  "body": {
+    "workspaces": [
+      {
+        "id": "00000000-0000-4000-8000-00000000c001",
+        "name": "Red Team",
+        "slug": "red",
+        "role": "admin"
+      }
+    ]
+  },
+  "headers": {
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json; charset=utf-8"
+  },
+  "request": "/api/v1/workspaces",
+  "signed_in": true,
+  "status": 200
+}

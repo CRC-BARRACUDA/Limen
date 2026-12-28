@@ -1,0 +1,54 @@
+{
+  "body": {
+    "revocations": [
+      {
+        "name": "probe",
+        "owner": {
+          "kind": "workspace",
+          "id": "00000000-0000-4000-8000-00000000c001",
+          "slug": "red",
+          "name": "Red Team"
+        },
+        "version": "0.9.0",
+        "by": "platform",
+        "reason": "revoked",
+        "note": "It deletes files.",
+        "at": "2026-12-28T12:31:01.210667Z"
+      },
+      {
+        "name": "sysinfo",
+        "owner": {
+          "kind": "team",
+          "slug": "barracuda",
+          "name": "Barracuda"
+        },
+        "version": "1.9.0",
+        "by": "platform",
+        "reason": "revoked",
+        "note": "It leaks a token.",
+        "at": "2026-12-28T12:31:01.299363Z"
+      },
+      {
+        "name": "tool",
+        "owner": {
+          "kind": "workspace",
+          "id": "00000000-0000-4000-8000-00000000c001",
+          "slug": "red",
+          "name": "Red Team"
+        },
+        "version": "1.0.0",
+        "by": "publisher",
+        "reason": "key_compromised",
+        "at": "2026-12-28T12:31:01.323019Z"
+      }
+    ]
+  },
+  "headers": {
+    "Cache-Control": "private, no-cache",
+    "Content-Type": "application/json; charset=utf-8",
+    "ETag": "\"72c9680c30fabb0a1e2f4241fc2c6477\""
+  },
+  "request": "/api/v1/workspaces/00000000-0000-4000-8000-00000000c001/revocations",
+  "signed_in": true,
+  "status": 200
+}

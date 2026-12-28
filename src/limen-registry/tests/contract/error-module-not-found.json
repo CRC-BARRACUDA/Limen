@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "module_not_found",
+    "error_description": "No such module."
+  },
+  "headers": {
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json; charset=utf-8"
+  },
+  "request": "/api/v1/modules/red/nothing",
+  "signed_in": false,
+  "status": 404
+}

@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "workspace_not_found",
+    "error_description": "No such workspace."
+  },
+  "headers": {
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json; charset=utf-8"
+  },
+  "request": "/api/v1/workspaces/00000000-0000-4000-8000-00000000c001/modules",
+  "signed_in": true,
+  "status": 404
+}
