@@ -18,6 +18,26 @@ use limen_core::{paths, Config, Engine};
 use limen_registry::{digest_dir, Registry, TrustStore, VerifyStatus};
 use serde_json::{json, Value};
 
+// Everything this program says goes through `limen_proto::printable`: a
+// module's name, a permission it asks for, an error the website sent are
+// somebody else's words, and an escape sequence in them is shown, never
+// sent to the terminal — in the list of what is asked to be approved first
+// of all. These two stand in for the standard macros in all that follows,
+// so that a line added later cannot go round it.
+macro_rules! println {
+    () => {
+        ::std::println!()
+    };
+    ($($arg:tt)*) => {
+        ::std::println!("{}", limen_proto::printable(&::std::format!($($arg)*)))
+    };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        ::std::eprintln!("{}", limen_proto::printable(&::std::format!($($arg)*)))
+    };
+}
+
 #[derive(Parser)]
 #[command(name = "limen", version, about = "Limen — modular ops console")]
 struct Cli {
@@ -392,26 +412,6 @@ fn set_the_website() {
     // by the catalogue as it was last had, here as in the window.
     limen_registry::set_registry_cache_dir(paths::home());
     limen_registry::set_website(Config::load().unwrap_or_default().website_api());
-}
-
-// Everything this program says goes through `limen_proto::printable`: a
-// module's name, a permission it asks for, an error the website sent are
-// somebody else's words, and an escape sequence in them is shown, never
-// sent to the terminal — in the list of what is asked to be approved first
-// of all. These two stand in for the standard macros in all that follows,
-// so that a line added later cannot go round it.
-macro_rules! println {
-    () => {
-        ::std::println!()
-    };
-    ($($arg:tt)*) => {
-        ::std::println!("{}", limen_proto::printable(&::std::format!($($arg)*)))
-    };
-}
-macro_rules! eprintln {
-    ($($arg:tt)*) => {
-        ::std::eprintln!("{}", limen_proto::printable(&::std::format!($($arg)*)))
-    };
 }
 
 fn main() -> std::process::ExitCode {

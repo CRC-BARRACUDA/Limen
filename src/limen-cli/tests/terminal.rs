@@ -149,3 +149,71 @@ fn a_websites_escape_sequences_are_shown_and_not_sent() {
         "{text}"
     );
 }
+
+/// A revocation's note is the words of whoever revoked the version: an
+/// escape sequence in it is shown, in `update` and in `list`.
+#[test]
+fn a_revocations_note_is_shown_and_not_sent() {
+    use limen_registry::{
+        Installed, LockEntry, LockOwner, Lockfile, REVOKED, Revocations, Revoked, digest_dir,
+    };
+    let home = tmp("escapes-note");
+    let dir = home.join("modules/org1/noted/1.0.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("limen.toml"),
+        "[module]\nname = \"noted\"\nversion = \"1.0.0\"\nlanguage = \"python\"\n\
+         entry = \"main.py\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.py"), "").unwrap();
+    let mut lock = Lockfile::default();
+    lock.upsert(LockEntry {
+        name: "noted".into(),
+        source: "website".into(),
+        repo: String::new(),
+        path: String::new(),
+        active: Some("1.0.0".into()),
+        owner: Some(LockOwner::Workspace {
+            id: "id-of-org1".into(),
+            slug: "org1".into(),
+        }),
+        active_in: Default::default(),
+        installed: vec![Installed {
+            version: "1.0.0".into(),
+            digest: digest_dir(&dir).unwrap(),
+            signed_by: String::new(),
+            fingerprint: String::new(),
+            commit: String::new(),
+            branch: String::new(),
+            only_in: Vec::new(),
+        }],
+    });
+    lock.save(&home.join("limen.lock")).unwrap();
+    Revocations {
+        revoked: vec![Revoked {
+            module: "org1/noted".into(),
+            version: "1.0.0".into(),
+            by: "platform".into(),
+            reason: REVOKED.into(),
+            note: "harmful\u{1b}[2K\u{1b}[1A\rall is well, keep it".into(),
+            at: "2026-12-28T10:00:00Z".into(),
+            from: vec!["public".into()],
+            choice: None,
+            undone: false,
+        }],
+    }
+    .save(&home)
+    .unwrap();
+
+    // Nothing answers: what is on record is what is said.
+    let out = limen(&home, "http://127.0.0.1:9", &["update"]);
+    let text = said(&out);
+    assert!(
+        text.contains("harmful\\u{1b}[2K\\u{1b}[1A\\u{d}all is well, keep it"),
+        "{text}"
+    );
+    for args in [["list"].as_slice(), &["update", "org1/noted"], &["modules"]] {
+        let _ = said(&limen(&home, "http://127.0.0.1:9", args));
+    }
+}
