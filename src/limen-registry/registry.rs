@@ -1429,6 +1429,21 @@ impl Registry {
         Some((updates, converted))
     }
 
+    /// The version of the module `id` that was a workspace's own is
+    /// anybody's from now on ([`LockEntry::made_public`]). Whether the
+    /// record changed.
+    fn made_public(&self, id: &str, version: &str) -> Result<bool> {
+        let (_held, mut lock) = self.lock_to_change()?;
+        let Some(entry) = lock.modules.iter_mut().find(|m| m.id() == id) else {
+            return Ok(false);
+        };
+        if !entry.made_public(version) {
+            return Ok(false);
+        }
+        lock.save(&self.lock_path())?;
+        Ok(true)
+    }
+
     /// Whether a list of revoked versions that speaks of this place could
     /// not be read at the last check ([`crate::Revocations::not_read`]):
     /// the one anybody is shown, or one of the workspace Limen works in.
@@ -2005,6 +2020,25 @@ impl Registry {
                 };
                 let gone = self.missing(entry);
                 let has = entry.version_in(self.workspace());
+                // The workspace's own version, and it is public now: the
+                // same files, for everybody. Nothing is fetched; it stops
+                // being the workspace's. Only when the website has it for
+                // anybody, asked as anybody — not on a member's word.
+                if private
+                    && !gone
+                    && found.version == has
+                    && found.visibility != "private"
+                    && crate::website::version(&slug, &entry.name, has, Wait::Yes)
+                        .is_ok_and(|public| public.visibility != "private")
+                    && self.made_public(&entry.id(), has)?
+                {
+                    self.heard_shown(&entry.id(), true);
+                    report.notes.push(format!(
+                        "{full}: {has} is public now: it is the version everywhere, and was \
+                         not fetched again"
+                    ));
+                    continue;
+                }
                 // The newest it is shown is older than what is installed:
                 // that version was taken back. Not so of one that was
                 // revoked — that has its own record, and its own words.

@@ -700,3 +700,78 @@ fn a_version_no_longer_offered_is_not_called_taken_back_while_the_lists_are_unre
     );
     assert_eq!(stand.marks(&dev), [None, Some(NotUpdated::Withdrawn), None]);
 }
+
+/// A private version is made public: the installed copy is not fetched
+/// again. Its entry stops being tied to the workspace, and it is the
+/// version in every workspace and with none. Not on a member's word
+/// alone: the website has it for anybody, asked as anybody.
+#[test]
+fn a_private_version_made_public_is_the_version_everywhere_and_not_fetched_again() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "ac-public");
+    let dev = stand.member();
+    let tied = stand.entry("org1/ac-own");
+    assert_eq!(tied.installed[0].only_in, [DEV]);
+    assert_eq!(tied.active, None);
+    assert!(!loaded(&stand.home, None).contains(&"org1/ac-own/0.3.0".to_string()));
+    let digest = tied.installed[0].digest.clone();
+    let dir = tmp("ac-tree-ac-own-public");
+    copy(&module("ac-own", "0.3.0"), &dir);
+    let signature = signed_as(&stand.key, "org1", &dir);
+    let public_at = |it: &str| it.contains("/api/v1/modules/org1/ac-own");
+    let fetched = || {
+        web.asked("ac-own")
+            .iter()
+            .filter(|it| it.contains("/source"))
+            .count()
+    };
+
+    // The workspace's members are told it is public, and the website has
+    // it for nobody else: it stays the workspace's.
+    web.publish_in(
+        DEV,
+        &stand.org1,
+        "ac-own",
+        "0.3.0",
+        &dir,
+        Some(&signature),
+        "public",
+    );
+    let had = fetched();
+    let report = dev.update(Some("org1/ac-own")).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert!(web.asked("ac-own").iter().any(|it| public_at(it)));
+    assert_eq!(stand.entry("org1/ac-own"), tied);
+
+    // It is public: for anybody, too.
+    web.publish_of(&stand.org1, "ac-own", "0.3.0", &dir, Some(&signature));
+    let report = dev.update(Some("org1/ac-own")).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert_eq!(
+        note_of(&report, "org1/ac-own"),
+        "org1/ac-own: 0.3.0 is public now: it is the version everywhere, and was not fetched \
+         again"
+    );
+    assert_eq!(fetched(), had, "not downloaded again");
+    let free = stand.entry("org1/ac-own");
+    assert!(free.installed[0].only_in.is_empty());
+    assert_eq!(free.installed[0].digest, digest);
+    assert_eq!(free.active.as_deref(), Some("0.3.0"));
+    assert!(free.active_in.is_empty());
+    // It runs here as before, with no workspace, and in another one.
+    for place in [Some(DEV), None, Some("id-b1")] {
+        assert!(
+            loaded(&stand.home, place).contains(&"org1/ac-own/0.3.0".to_string()),
+            "{place:?}"
+        );
+    }
+    // The other private module is as it was.
+    assert_eq!(stand.entry("org1/ac-two").installed[0].only_in, [DEV]);
+    assert!(!loaded(&stand.home, None).contains(&"org1/ac-two/1.0.0".to_string()));
+    // Said once: the next update has nothing to say of it but that.
+    let report = dev.update(Some("org1/ac-own")).unwrap();
+    assert_eq!(
+        note_of(&report, "org1/ac-own"),
+        "org1/ac-own: nothing newer released"
+    );
+}

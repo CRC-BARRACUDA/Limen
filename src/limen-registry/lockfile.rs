@@ -249,6 +249,32 @@ impl LockEntry {
         self
     }
 
+    /// `version`, a workspace's own until now, is anybody's: it is no
+    /// longer tied to the workspaces it came through. Where nothing newer
+    /// runs with no workspace, it is the version there — and so in every
+    /// workspace that ran it, which has no version of its own any more.
+    /// A workspace that runs another version of its own keeps that.
+    /// Whether anything changed.
+    pub fn made_public(&mut self, version: &str) -> bool {
+        let Some(installed) = self
+            .installed
+            .iter_mut()
+            .find(|i| i.version == version && !i.only_in.is_empty())
+        else {
+            return false;
+        };
+        installed.only_in.clear();
+        let newer_runs = self
+            .active
+            .as_deref()
+            .is_some_and(|runs| limen_proto::is_newer(runs, version));
+        if !newer_runs {
+            self.active = Some(version.to_string());
+            self.active_in.retain(|_, runs| runs != version);
+        }
+        true
+    }
+
     /// What is on the disk of the version that runs with no workspace.
     pub fn current(&self) -> Option<&Installed> {
         let active = self.active.as_deref()?;
