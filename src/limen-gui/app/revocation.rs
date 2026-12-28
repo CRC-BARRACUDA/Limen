@@ -26,6 +26,11 @@ pub enum RevocationNeeds {
 
 /// Which of the two, if either.
 pub fn revocation_needs(shown: &RevokedShown) -> Option<RevocationNeeds> {
+    // One that is only kept beside the version that runs — it runs
+    // nowhere — is nothing to ask about: it is not rolled back to.
+    if shown.runs_in.is_empty() {
+        return None;
+    }
     if shown.revoked.unanswered() {
         return Some(RevocationNeeds::Answer);
     }

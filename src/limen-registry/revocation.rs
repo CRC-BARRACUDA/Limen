@@ -103,9 +103,15 @@ impl Lists {
 /// Whether the owner a list names is the owner of `entry`: the team for
 /// the team's module, a workspace — by its id, never by a name — for an
 /// organization's. The user's own module is nobody's on any list.
+///
+/// The team's module is the team's however it came here: from the
+/// website, or by an older Limen from one of the team's repositories.
 fn same_owner(entry: &LockEntry, listed: &Owner) -> bool {
     match (&entry.owner, listed) {
         (Some(LockOwner::Team), Owner::Team) => true,
+        (None, Owner::Team) => {
+            entry.source == crate::lockfile::GIT && crate::release::is_team_repo(&entry.repo)
+        }
         (Some(LockOwner::Workspace { id, .. }), Owner::Workspace { id: theirs, .. }) => {
             id.eq_ignore_ascii_case(theirs)
         }

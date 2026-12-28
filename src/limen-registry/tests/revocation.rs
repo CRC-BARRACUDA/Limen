@@ -815,3 +815,162 @@ fn removing_leaves_the_workspaces_that_run_another_version() {
     assert!(stand.record().of(&id, "0.2.34").is_none());
     assert_eq!(stand.loaded(Some(BRANCH)), ["barracuda/plain/1.0.0"]);
 }
+
+/// The team's own modules can be revoked too: on the list anybody is
+/// shown, with nobody signed in and no workspace. Such a module is the
+/// same version everywhere, and is stopped everywhere. The user's own
+/// module is on nobody's list, whatever it is called.
+#[test]
+fn the_teams_own_module_is_revoked_like_any_other() {
+    let (_held, web) = site();
+    let home = tmp("rt");
+    set_registry_cache_dir(home.clone());
+    website::let_organizations_through(false);
+    web.open_to_anybody();
+    web.revoked(&[]);
+    let nobody = Registry::new(&home).with_keys(team_keys());
+    // The team's module, updated twice: 1.2.0 runs, 1.1.0 is kept.
+    team_releases(web, "rt-plain", &["1.0.0"]);
+    nobody.add("rt-plain").unwrap();
+    for versions in [&["1.0.0", "1.1.0"][..], &["1.0.0", "1.1.0", "1.2.0"][..]] {
+        team_releases(web, "rt-plain", versions);
+        assert_eq!(nobody.update(Some("rt-plain")).unwrap().installed.len(), 1);
+    }
+    // The user's own module, and two an older Limen installed from a
+    // repository: the team's, and a stranger's.
+    nobody
+        .add(&module("rt-mine", "1.0.0").display().to_string())
+        .unwrap();
+    let from_repo = |name: &str, repo: &str, owner: &str| {
+        let dir = home.join("modules").join(owner).join(name).join("0.5.0");
+        copy(&module(name, "0.5.0"), &dir);
+        let mut lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+        lock.upsert(LockEntry {
+            name: name.into(),
+            source: "git".into(),
+            repo: repo.into(),
+            path: String::new(),
+            active: Some("0.5.0".into()),
+            owner: None,
+            active_in: Default::default(),
+            installed: vec![Installed {
+                version: "0.5.0".into(),
+                digest: digest_dir(&dir).unwrap(),
+                signed_by: String::new(),
+                fingerprint: String::new(),
+                commit: "abc1234".into(),
+                branch: "v0.5.0".into(),
+                only_in: Vec::new(),
+            }],
+        });
+        lock.save(&home.join("limen.lock")).unwrap();
+    };
+    from_repo("rt-old", "CRC-BARRACUDA/rt-old", "barracuda");
+    from_repo("rt-odd", "somebody/rt-odd", "github");
+    let all = [
+        "barracuda/rt-old/0.5.0",
+        "barracuda/rt-plain/1.2.0",
+        "github/rt-odd/0.5.0",
+        "local/rt-mine",
+    ];
+    assert_eq!(loaded(&home, None), all);
+
+    // Nobody signed in, no workspace's version, no organization's
+    // module: the one list anybody is shown is all there is to ask for.
+    let checked = nobody.check_revocations(Wait::No).unwrap();
+    assert_eq!(checked.asked, ["public"]);
+    assert!(checked.new.is_empty() && checked.not_read.is_empty());
+
+    // The team's versions are revoked — the one that runs and the one
+    // kept beside it — and so are, by name, modules that are not the
+    // team's here: the user's own, and a stranger's from a repository.
+    web.revoked(&[
+        revocation(
+            TEAM,
+            "rt-plain",
+            "1.2.0",
+            "revoked",
+            "it sends what it reads elsewhere",
+        ),
+        revocation(TEAM, "rt-plain", "1.1.0", "revoked", ""),
+        revocation(TEAM, "rt-old", "0.5.0", "revoked", ""),
+        revocation(TEAM, "rt-mine", "1.0.0", "revoked", ""),
+        revocation(TEAM, "rt-odd", "0.5.0", "revoked", ""),
+    ]);
+    let checked = nobody.check_revocations(Wait::No).unwrap();
+    let mut found: Vec<String> = checked
+        .new
+        .iter()
+        .map(|r| format!("{} {}", r.module, r.version))
+        .collect();
+    found.sort();
+    assert_eq!(found, ["rt-old 0.5.0", "rt-plain 1.1.0", "rt-plain 1.2.0"]);
+    assert!(
+        checked
+            .new
+            .iter()
+            .all(|r| r.by == "platform" && r.from == ["public"])
+    );
+    // Stopped with no workspace and in every workspace: it is the same
+    // version everywhere.
+    assert_eq!(
+        loaded(&home, None),
+        ["github/rt-odd/0.5.0", "local/rt-mine"]
+    );
+    assert_eq!(
+        loaded(&home, Some(DEV)),
+        ["github/rt-odd/0.5.0", "local/rt-mine"]
+    );
+    let told = nobody.revoked_shown(false).unwrap();
+    let of = |version: &str| {
+        told.iter()
+            .find(|s| s.revoked.module == "rt-plain" && s.revoked.version == version)
+            .unwrap()
+    };
+    assert_eq!(of("1.2.0").runs_in, [None]);
+    assert!(of("1.2.0").here);
+    // The version kept beside it runs nowhere, and is not one to roll
+    // back to: it is revoked itself.
+    assert!(of("1.1.0").runs_in.is_empty() && !of("1.1.0").here);
+    assert_eq!(of("1.2.0").roll_back, None);
+    // The website has an earlier one that is not revoked.
+    let told = nobody.revoked_shown(true).unwrap();
+    let running = told
+        .iter()
+        .find(|s| s.revoked.module == "rt-plain" && s.revoked.version == "1.2.0")
+        .unwrap();
+    assert_eq!(
+        running.roll_back,
+        Some(RollBackTo {
+            version: "1.0.0".into(),
+            on_disk: false
+        })
+    );
+    let answered = nobody
+        .answer_revoked("rt-plain", "1.2.0", Answer::RollBack)
+        .unwrap();
+    assert_eq!(answered.rolled_back, [(None, "1.0.0".to_string())]);
+    assert!(answered.left.is_empty());
+    assert_eq!(
+        loaded(&home, None),
+        [
+            "barracuda/rt-plain/1.0.0",
+            "github/rt-odd/0.5.0",
+            "local/rt-mine"
+        ]
+    );
+    assert_eq!(loaded(&home, Some(DEV)), loaded(&home, None));
+    // What it rolled back to is the team's, as signed.
+    let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+    assert_eq!(
+        nobody.standing(lock.by_id("rt-plain").unwrap()),
+        Standing::Official
+    );
+    // Not updated back to a revoked version, should the website's
+    // catalogue still name it.
+    let report = nobody.update(Some("rt-plain")).unwrap();
+    assert!(report.installed.is_empty(), "{:?}", report.notes);
+    assert_eq!(lock.by_id("rt-plain").unwrap().version(), "1.0.0");
+    let lock = Lockfile::load(&home.join("limen.lock")).unwrap();
+    assert_eq!(lock.by_id("rt-plain").unwrap().version(), "1.0.0");
+}

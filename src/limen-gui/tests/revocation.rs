@@ -170,6 +170,11 @@ fn a_revoked_version_is_asked_about_once() {
         one.revoked.choice = Some(choice);
         assert_eq!(revocation_needs(&one), None);
     }
+    // Kept beside the version that runs, and run nowhere: not asked about.
+    let mut beside = shown("org1/probe", "0.2.0", REVOKED, "");
+    beside.runs_in = Vec::new();
+    beside.here = false;
+    assert_eq!(revocation_needs(&beside), None);
     // Rolled back elsewhere, and here still to be: offered here, when
     // there is something to roll back to.
     one.revoked.choice = Some(Choice::RollBack);
