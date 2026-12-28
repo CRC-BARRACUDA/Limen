@@ -499,3 +499,125 @@ fn removed_from_the_workspace_its_modules_run_and_are_marked() {
     dev.heard_workspaces(&mine[1..]);
     assert!(!stand.record().unwrap().contains("Development"));
 }
+
+/// A workspace that refuses the user stops nothing that is for everybody:
+/// an organization's public module is updated and installed there as it
+/// is for somebody signed out, and the update fails nothing. The
+/// workspace's own versions stay as they are, each said once.
+#[test]
+fn refused_by_the_workspace_what_is_public_is_still_updated_and_installed() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "ac-public");
+    let dev = stand.member();
+    // org1 has a module for everybody too, and one that needs it.
+    let public = |name: &str, version: &str, needs: Option<&str>| {
+        let dir = tmp(&format!("ac-tree-{name}-{version}"));
+        copy(&module(name, version), &dir);
+        if let Some(needs) = needs {
+            let manifest = std::fs::read_to_string(dir.join("limen.toml")).unwrap();
+            std::fs::write(
+                dir.join("limen.toml"),
+                format!("{manifest}\n[dependencies]\n\"{needs}\" = \"*\"\n"),
+            )
+            .unwrap();
+        }
+        let signature = signed_as(&stand.key, "org1", &dir);
+        // Anybody is shown it, and Development's members among them.
+        web.publish_of(&stand.org1, name, version, &dir, Some(&signature));
+        web.publish_in(
+            DEV,
+            &stand.org1,
+            name,
+            version,
+            &dir,
+            Some(&signature),
+            "public",
+        );
+    };
+    public("ac-open", "1.0.0", None);
+    dev.add("org1/ac-open").unwrap();
+    assert_eq!(stand.entry("org1/ac-open").version_in(Some(DEV)), "1.0.0");
+    public("ac-open", "1.1.0", None);
+    stand.publish("ac-own", "0.4.0");
+    // An organization with a public module shows its keys to anybody;
+    // what is Development's is for its members.
+    web.open_to_anybody();
+    web.members_only(&format!("/site/api/v1/workspaces/{DEV}/"), "member-token");
+
+    let cases: [(Arc<dyn SignedIn + Send + Sync>, &str); 2] = [
+        // No longer a member: "no such workspace for you".
+        (
+            Arc::new(Bearer("somebody-else")),
+            "you no longer have access to the workspace it came through; not updated",
+        ),
+        // The sign-in is no longer taken, nor renewed.
+        (Arc::new(Expired), "sign in to check for updates"),
+    ];
+    for (who, why) in cases {
+        let who = stand.as_who(who);
+        let before = stand
+            .entry("org1/ac-open")
+            .version_in(Some(DEV))
+            .to_string();
+        let report = who.update(None).unwrap();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        match before.as_str() {
+            "1.0.0" => assert_eq!(
+                report.installed.iter().map(|e| e.id()).collect::<Vec<_>>(),
+                ["org1/ac-open"]
+            ),
+            _ => assert_eq!(
+                note_of(&report, "org1/ac-open"),
+                "org1/ac-open: nothing newer released"
+            ),
+        }
+        assert_eq!(stand.entry("org1/ac-open").version_in(Some(DEV)), "1.1.0");
+        for own in ["org1/ac-own", "org1/ac-two"] {
+            assert_eq!(
+                note_of(&report, own),
+                format!("{own}: {why}. It stays as it is, and runs")
+            );
+        }
+        assert_eq!(stand.entry("org1/ac-own").version_in(Some(DEV)), "0.3.0");
+        // The one by its name, too.
+        let report = who.update(Some("org1/ac-open")).unwrap();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+
+    // Installed there, with what it needs; the workspace's own is not.
+    public("ac-needs", "1.0.0", Some("org1/ac-dep"));
+    public("ac-dep", "2.0.0", None);
+    web.put(
+        "/site/api/v1/modules/org1/ac-dep",
+        200,
+        format!(
+            r#"{{"name":"ac-dep","owner":{},"repo":"","latest":"2.0.0","versions":[{{"version":"2.0.0","platforms":[]}}]}}"#,
+            stand.org1.owner()
+        ),
+    );
+    let dev = stand.as_who(Arc::new(Bearer("somebody-else")));
+    let report = dev.add("org1/ac-needs").unwrap();
+    let mut installed: Vec<String> = report.installed.iter().map(|e| e.id()).collect();
+    installed.sort();
+    assert_eq!(installed, ["org1/ac-dep", "org1/ac-needs"]);
+    let no = dev.add("org1/ac-own@0.4.0").unwrap_err();
+    assert!(format!("{no:#}").contains("access ended"), "{no:#}");
+    // Nothing of the public route carried the sign-in.
+    assert!(
+        web.requests("/api/v1/modules/org1/ac-")
+            .iter()
+            .all(|r| !r.to_lowercase().contains("authorization")),
+        "the sign-in went with a request anybody makes"
+    );
+    assert_eq!(
+        loaded(&stand.home, Some(DEV)),
+        [
+            "barracuda/ac-plain/1.0.0",
+            "org1/ac-dep/2.0.0",
+            "org1/ac-needs/1.0.0",
+            "org1/ac-open/1.1.0",
+            "org1/ac-own/0.3.0",
+            "org1/ac-two/1.0.0",
+        ]
+    );
+}

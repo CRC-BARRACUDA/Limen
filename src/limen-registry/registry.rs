@@ -605,9 +605,16 @@ pub struct Registry {
     workspace: Option<String>,
     /// What the user said yes to, for this install.
     agreed: Vec<crate::signing::Agreement>,
+    /// The workspace refused this user — [`REFUSED_NO_ACCESS`],
+    /// [`REFUSED_SIGNED_OUT`] — and nothing more is asked as its member:
+    /// see [`Registry::refusal`].
+    refused: std::sync::atomic::AtomicU8,
     /// This registry's own directory under `.tmp`: see [`Registry::temp_root`].
     temp: String,
 }
+
+const REFUSED_NO_ACCESS: u8 = 1;
+const REFUSED_SIGNED_OUT: u8 = 2;
 
 impl Registry {
     pub fn new(home: impl Into<PathBuf>) -> Self {
@@ -622,6 +629,7 @@ impl Registry {
             who: None,
             workspace: None,
             agreed: Vec::new(),
+            refused: Default::default(),
             temp,
         }
     }
@@ -706,10 +714,47 @@ impl Registry {
         // Signed out there is nobody to ask as: what is asked is asked as
         // anybody asks, and the workspace's own versions stay as they are.
         let who = self.who.as_deref().filter(|who| who.signed_in())?;
+        // And refused there, the same: the public part is unaffected.
+        if self.refused().is_some() {
+            return None;
+        }
         Some(crate::website::Member {
             workspace: self.workspace.as_deref()?,
             who,
         })
+    }
+
+    /// Whether `no` is the workspace refusing this user — they are no
+    /// longer a member of it, or the sign-in is not taken. From then on
+    /// this registry asks as anybody asks ([`Registry::member`] is
+    /// `None`): what is public is installed and updated as it is for
+    /// somebody signed out, and the workspace's own versions stay as they
+    /// are. An outage is not this.
+    fn refusal(&self, no: &crate::website::MemberError) -> bool {
+        use crate::website::MemberError::{AccessEnded, NotSignedIn, SignedOut};
+        let which = match no {
+            AccessEnded => REFUSED_NO_ACCESS,
+            NotSignedIn(_) | SignedOut => REFUSED_SIGNED_OUT,
+            _ => return false,
+        };
+        self.refused.store(which, Ordering::SeqCst);
+        true
+    }
+
+    /// A refusal lasts for the one install or update it was heard in: the
+    /// next asks the workspace again — the user may be a member again.
+    fn asks_anew(&self) {
+        self.refused.store(0, Ordering::SeqCst);
+    }
+
+    /// Why nothing is asked as a member of the workspace any more, when
+    /// it refused ([`Registry::refusal`]).
+    fn refused(&self) -> Option<crate::NotUpdated> {
+        match self.refused.load(Ordering::SeqCst) {
+            REFUSED_NO_ACCESS => Some(crate::NotUpdated::NoAccess),
+            REFUSED_SIGNED_OUT => Some(crate::NotUpdated::SignedOut),
+            _ => None,
+        }
     }
 
     /// A version of an organization's module: what the current workspace
@@ -725,6 +770,14 @@ impl Registry {
         let asked = match self.member() {
             Some(member) => website::version_in(&member, owner, name, version),
             None => website::version(owner, name, version, Wait::Yes).map_err(MemberError::Web),
+        };
+        // The workspace refuses this user: what anybody is shown of it.
+        // With nothing public of it, the refusal is what is said.
+        let asked = match asked {
+            Err(no) if self.refusal(&no) => {
+                website::version(owner, name, version, Wait::Yes).map_err(|_| no)
+            }
+            other => other,
         };
         match asked {
             Ok(found) => Ok(found),
@@ -750,6 +803,7 @@ impl Registry {
     /// is shown a newer version of: what each goes by → that version.
     /// `None` with no workspace, or when the website did not say.
     pub fn workspace_updates(&self) -> Option<std::collections::HashMap<String, String>> {
+        self.asks_anew();
         let member = self.member()?;
         let listed = crate::website::catalogue_in(&member);
         // Access to the workspace ended, or it is there: heard here, at
@@ -846,6 +900,11 @@ impl Registry {
         let asked = match self.member() {
             Some(member) => website::module_in(&member, owner, name),
             None => website::module(owner, name, Wait::Yes).map_err(MemberError::Web),
+        };
+        // Refused in the workspace: what anybody is shown of it.
+        let asked = match asked {
+            Err(no) if self.refusal(&no) => website::module(owner, name, Wait::Yes).map_err(|_| no),
+            other => other,
         };
         match asked {
             Ok(found) => Ok(Some(found)),
@@ -1009,6 +1068,7 @@ impl Registry {
     /// error names the catalogue's module that lives there, if the website
     /// knows one.
     pub fn add(&self, reference: &str) -> Result<InstallReport> {
+        self.asks_anew();
         // Nothing named, or a version of nothing.
         let reference = reference.trim();
         if reference.is_empty() || reference.starts_with('@') {
@@ -1721,6 +1781,7 @@ impl Registry {
     /// asked at all, the ones not yet tried are named as that. An error is
     /// only what kept the update from starting.
     pub fn update(&self, name: Option<&str>) -> Result<InstallReport> {
+        self.asks_anew();
         let mut lock = Lockfile::load(&self.lock_path())?;
         // Before anything is asked of anybody.
         Self::moved(&lock)?;
@@ -1799,6 +1860,12 @@ impl Registry {
                     report.notes.push(stays(SignedOut));
                     continue;
                 }
+                // The workspace already refused, for a module before this
+                // one: its own version here is not asked about again.
+                if private && let Some(why) = self.refused() {
+                    report.notes.push(stays(why));
+                    continue;
+                }
                 // In a workspace, what its members are shown of it — its
                 // private versions among them. With none, or signed out,
                 // what anybody is: its public versions.
@@ -1812,6 +1879,17 @@ impl Registry {
                     }
                     None => crate::website::version(&slug, &entry.name, "latest", Wait::Yes)
                         .map_err(MemberError::Web),
+                };
+                // The workspace refuses this user — no longer a member,
+                // the sign-in not taken: the public part is unaffected. A
+                // version for everybody is updated as it is for somebody
+                // signed out; the workspace's own stays, below.
+                let asked = match asked {
+                    Err(no) if self.refusal(&no) && !private => {
+                        crate::website::version(&slug, &entry.name, "latest", Wait::Yes)
+                            .map_err(MemberError::Web)
+                    }
+                    other => other,
                 };
                 let found = match asked {
                     Ok(found) => found,
@@ -3079,7 +3157,6 @@ impl Registry {
         use crate::website::{self, Wait};
         // The team's as anybody asks; an organization's as the current
         // workspace is shown it, when there is one.
-        let member = owner.and(self.member());
         let found = match owner {
             Some(asked) => self.version_of(asked, name, version)?,
             None => {
@@ -3112,6 +3189,9 @@ impl Registry {
         }
         // Before a byte of it is downloaded.
         not_for_this_limen(&found.name, &found.version, found.limen.as_deref())?;
+        // As it was found: as a member of the workspace, or — with none,
+        // or refused there — as anybody.
+        let member = owner.and(self.member());
         let parent = dest.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         let archive = parent.join(format!(
