@@ -59,6 +59,11 @@ impl ModuleConnection {
         for (k, v) in env {
             cmd.env(k, v);
         }
+        // An API key given to `limen-cli` is Limen's to ask the website
+        // with, and no module's. It is taken out of Limen's own
+        // environment at the start; a host started some other way does
+        // not hand it over either.
+        cmd.env_remove("LIMEN_TOKEN");
         // Capture stderr so a module's logs (and tracebacks) reach the logger.
         // `no_console` keeps a console-subsystem module (e.g. python.exe) from
         // flashing a console window when the GUI spawns it on Windows.

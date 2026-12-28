@@ -186,6 +186,22 @@ limen-cli demo                 run the cross-language, cross-transport demo (nee
                                which are in the source tree, not in an installed Limen)
 ```
 
+On a machine with no window and no keychain — a server, a CI job — give
+`limen-cli` a personal API key of the platform in `LIMEN_TOKEN`:
+
+```
+LIMEN_TOKEN=apt_... limen-cli --workspace dev update
+```
+
+When it is set, `limen-cli` asks the website with it instead of the sign-in in
+the keychain, and does not open the keychain; `limen-cli workspace` says which
+of the two is used. The key is sent only to the website's `/api/v1/workspaces…`,
+never along a redirect. It is never written to disk, printed or put on a
+command line, and it is removed from the environment of every module and
+program Limen starts. It is not renewed: when the website refuses it, replace
+it. An empty or malformed key is an error; Limen does not fall back to the
+keychain. The window does not use it.
+
 ## Writing a module
 
 A module is a directory with a `limen.toml` manifest plus an entry point. Minimal

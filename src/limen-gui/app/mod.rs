@@ -1380,6 +1380,8 @@ impl LimenApp {
                         MemberError::NotSignedIn(_) | MemberError::SignedOut => {
                             "workspace.signed_out"
                         }
+                        // Not the window's: it never asks with a key.
+                        MemberError::KeyRefused => "workspace.not_listed",
                         MemberError::Web(_) => "workspace.not_listed",
                     };
                     let text = i18n::t(key).replace("{name}", &workspace);

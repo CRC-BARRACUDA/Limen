@@ -753,8 +753,11 @@ impl std::error::Error for NoSession {}
 /// is for the website's `/workspaces…` and nothing else
 /// (`limen_registry::website::member_as`).
 pub struct Session {
-    platform: Platform,
+    /// `None`: an API key is asked with, and no platform is.
+    platform: Option<Platform>,
     tokens: Mutex<Option<Tokens>>,
+    /// The API key asked with in place of a sign-in ([`api_key`]).
+    key: Option<ApiKey>,
 }
 
 impl Session {
@@ -762,16 +765,33 @@ impl Session {
     /// first token asked for is got by a refresh.
     pub fn from_keychain(platform: Platform) -> Self {
         Self {
-            platform,
+            platform: Some(platform),
             tokens: Mutex::new(None),
+            key: None,
         }
+    }
+
+    /// An API key of the platform in place of a sign-in: the keychain is
+    /// never opened, the platform is never asked, and nothing is renewed.
+    pub fn with_key(key: ApiKey) -> Self {
+        Self {
+            platform: None,
+            tokens: Mutex::new(None),
+            key: Some(key),
+        }
+    }
+
+    /// Whether an API key is asked with, and not a sign-in.
+    pub fn by_key(&self) -> bool {
+        self.key.is_some()
     }
 
     /// A sign-in this Limen already has the tokens of.
     pub fn holding(platform: Platform, tokens: Tokens) -> Self {
         Self {
-            platform,
+            platform: Some(platform),
             tokens: Mutex::new(Some(tokens)),
+            key: None,
         }
     }
 
@@ -781,6 +801,14 @@ impl Session {
     /// A refresh is made in turn with every other Limen on this home, with
     /// the keychain's token as it is at that moment ([`renew`]).
     pub fn access(&self, fresh: bool) -> Result<String, NoSession> {
+        // The key is what it is: never renewed, and the keychain is not
+        // looked into.
+        if let Some(key) = &self.key {
+            return Ok(key.0.clone());
+        }
+        let Some(p) = &self.platform else {
+            return Err(NoSession::NotSignedIn);
+        };
         let mut held = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
         if !fresh
             && let Some(t) = held.as_ref()
@@ -789,7 +817,6 @@ impl Session {
             return Ok(t.access_token.clone());
         }
         let mine = held.as_ref().and_then(|t| t.refresh_token.clone());
-        let p = &self.platform;
         let _turn = turn().map_err(|e| NoSession::Unreachable(e.to_string()))?;
         // No keychain is only the end of it when nothing is in memory.
         if mine.is_none() {
@@ -839,12 +866,104 @@ impl limen_registry::SignedIn for Session {
     }
 
     fn renewed(&self) -> Result<String, limen_registry::MemberError> {
+        if self.key.is_some() {
+            return Err(limen_registry::MemberError::KeyRefused);
+        }
         Ok(self.access(true)?)
     }
 
-    /// The tokens are in memory, or the keychain holds the sign-in.
+    /// The tokens are in memory, or the keychain holds the sign-in — or
+    /// an API key is asked with, and the keychain is not looked into.
     fn signed_in(&self) -> bool {
+        if self.key.is_some() {
+            return true;
+        }
         let held = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        held.is_some() || matches!(kept(&self.platform), Ok(Some(_)))
+        held.is_some()
+            || self
+                .platform
+                .as_ref()
+                .is_some_and(|p| matches!(kept(p), Ok(Some(_))))
     }
+
+    fn renews(&self) -> bool {
+        self.key.is_none()
+    }
+}
+
+/// The environment variable a personal API key of the platform is given
+/// in, for a machine with no window and no keychain.
+pub const API_KEY_VAR: &str = "LIMEN_TOKEN";
+
+/// A personal API key of the platform (`apt_…`). It is held in memory
+/// only, and has no way to be printed: not `Debug`, not `Display`.
+#[derive(Clone)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    /// `text` as a key: `apt_` and then letters and digits, as the
+    /// platform makes them. The error never repeats what was given.
+    pub fn parse(text: &str) -> Result<ApiKey, String> {
+        let unset = format!(
+            "Unset {API_KEY_VAR} to use the sign-in made in Limen's window. Nothing was asked \
+             of the website, and the keychain was not opened"
+        );
+        if text.is_empty() {
+            return Err(format!("{API_KEY_VAR} is set and is empty. {unset}"));
+        }
+        let body = text.strip_prefix("apt_").unwrap_or_default();
+        let well_made =
+            (32..=128).contains(&body.len()) && body.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !well_made {
+            return Err(format!(
+                "{API_KEY_VAR} is not an API key of the platform: a key is apt_ and then 32 to \
+                 128 letters and digits, with nothing before or after it ({} characters were \
+                 given). {unset}",
+                text.chars().count()
+            ));
+        }
+        Ok(ApiKey(text.to_string()))
+    }
+}
+
+/// The API key this run asks with, once [`take_api_key`] found one.
+static API_KEY: std::sync::OnceLock<ApiKey> = std::sync::OnceLock::new();
+
+/// The API key this run of `limen-cli` asks with, if it was given one.
+pub fn api_key() -> Option<ApiKey> {
+    API_KEY.get().cloned()
+}
+
+/// Take the API key out of the environment, for this run to ask with:
+/// `limen-cli`, first thing. From then on the variable is not in this
+/// process's environment, so no module and no program Limen starts is
+/// handed it. `Ok(false)`: none was given. Empty or malformed is an error
+/// — never a silent fall back to the keychain — and it is removed all the
+/// same.
+///
+/// # Safety
+/// It changes the environment: called before any thread is started.
+pub unsafe fn take_api_key() -> Result<bool, String> {
+    let given = std::env::var_os(API_KEY_VAR);
+    // SAFETY: the caller's — nothing else reads the environment yet.
+    unsafe { std::env::remove_var(API_KEY_VAR) };
+    let Some(given) = given else {
+        return Ok(false);
+    };
+    let key = match given.to_str() {
+        Some(text) => ApiKey::parse(text)?,
+        None => ApiKey::parse("?")?,
+    };
+    let _ = API_KEY.set(key);
+    Ok(true)
+}
+
+/// Remove the API key from the environment without using it: the window,
+/// which signs in itself. What it starts is not handed the key.
+///
+/// # Safety
+/// It changes the environment: called before any thread is started.
+pub unsafe fn drop_api_key() {
+    // SAFETY: the caller's.
+    unsafe { std::env::remove_var(API_KEY_VAR) };
 }

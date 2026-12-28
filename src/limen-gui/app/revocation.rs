@@ -33,6 +33,7 @@ pub fn not_updated_said(why: limen_registry::NotUpdated) -> (String, String) {
     use limen_registry::NotUpdated;
     let key = match why {
         NotUpdated::SignedOut => "module.not_updated_signed_out",
+        NotUpdated::KeyRefused => "module.not_updated_key_refused",
         NotUpdated::NoAccess => "module.not_updated_no_access",
         NotUpdated::Withdrawn => "module.not_updated_withdrawn",
         // Not of the user's access: said by its own name.

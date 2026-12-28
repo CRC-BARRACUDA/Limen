@@ -93,6 +93,10 @@ fn supervise_instead() -> Option<i32> {
 }
 
 fn main() -> eframe::Result<()> {
+    // The window signs in itself: an API key given to `limen-cli` in the
+    // environment is not used here, and is not handed to what is started.
+    // SAFETY: first thing, with no thread started yet.
+    unsafe { limen_core::account::drop_api_key() };
     // Before the window, the translator, or anything needing a display.
     if let Some(code) = supervise_instead() {
         std::process::exit(code);

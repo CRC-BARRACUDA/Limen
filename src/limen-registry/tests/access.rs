@@ -775,3 +775,55 @@ fn a_private_version_made_public_is_the_version_everywhere_and_not_fetched_again
         "org1/ac-own: nothing newer released"
     );
 }
+
+/// An API key in place of a sign-in: nothing renews it.
+struct Key(&'static str);
+
+impl SignedIn for Key {
+    fn token(&self) -> Result<String, MemberError> {
+        Ok(self.0.to_string())
+    }
+    fn renewed(&self) -> Result<String, MemberError> {
+        panic!("a key is not renewed")
+    }
+    fn renews(&self) -> bool {
+        false
+    }
+}
+
+/// Asked with an API key, and the website answers `401`: the key was
+/// refused. It is said as that — not "sign in" — and asked once: a key is
+/// not renewed. The module stays and runs.
+#[test]
+fn a_refused_key_is_not_renewed_and_the_module_stays() {
+    let (_held, web) = site();
+    let stand = Stand::new(web, "ac-key");
+    let dev = stand.as_who(Arc::new(Key("member-token")));
+    let latest = format!("/site/api/v1/workspaces/{DEV}/modules/org1/ac-own/versions/latest");
+    web.put(
+        &latest,
+        401,
+        r#"{"error":"unauthorized","error_description":"sign in"}"#,
+    );
+    let before = web.asked(&latest).len();
+    let report = dev.update(Some("org1/ac-own")).unwrap();
+    assert!(report.refused.is_empty() && report.installed.is_empty());
+    assert_eq!(
+        note_of(&report, "org1/ac-own"),
+        "org1/ac-own: the website refused the API key in LIMEN_TOKEN; not updated. It stays as \
+         it is, and runs"
+    );
+    assert_eq!(web.asked(&latest).len(), before + 1, "asked once");
+    assert_eq!(loaded(&stand.home, Some(DEV)), ALL);
+    // The workspaces' list, the same way.
+    web.put("/site/api/v1/workspaces", 401, "{}");
+    assert_eq!(
+        limen_registry::website::workspaces(&Key("member-token")),
+        Err(MemberError::KeyRefused)
+    );
+    assert_eq!(
+        MemberError::KeyRefused.to_string(),
+        "the website refused the API key in LIMEN_TOKEN: it was revoked, has expired, or is \
+         not a key of this platform. Nothing was changed"
+    );
+}

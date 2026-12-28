@@ -147,6 +147,9 @@ enum Command {
     /// has them, and which is the current one. `workspace use <WORKSPACE>`
     /// changes it. It is asked with the sign-in made in Limen's window,
     /// taken from the system keychain: limen-cli has no sign-in of its own.
+    /// On a machine with no window and no keychain, set LIMEN_TOKEN to a
+    /// personal API key of the platform (apt_...): it is asked with that
+    /// instead, and the keychain is not opened.
     Workspace {
         #[command(subcommand)]
         what: Option<WorkspaceCommand>,
@@ -493,7 +496,15 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> Result<()> {
+    // First of all, with no thread started yet: an API key given in the
+    // environment is taken out of it. This run asks with it; nothing this
+    // run starts — a module, curl, gpg — is handed it.
+    // SAFETY: nothing else runs yet.
+    let key = unsafe { limen_core::account::take_api_key() };
     let cli = Cli::parse();
+    if let Err(why) = key {
+        bail!("{why}");
+    }
     // Before anything looks at the modules: what an older Limen installed
     // is moved to where this one keeps it. Not from `supervise`, which runs
     // one command for another Limen, as an administrator: it touches
@@ -880,6 +891,14 @@ fn run() -> Result<()> {
                      (platform_client_id in the settings). Nothing was asked"
                 );
             };
+            // Said before anything is asked: which of the two is used.
+            match session.by_key() {
+                true => println!(
+                    "asking with the API key in LIMEN_TOKEN; the sign-in in the keychain is not \
+                     used, and the keychain is not opened"
+                ),
+                false => println!("asking with the sign-in made in Limen's window"),
+            }
             let list = limen_core::workspace::mine(session.as_ref())
                 .map_err(limen_core::workspace::not_listed)?;
             // Those that modules are installed under and that are not

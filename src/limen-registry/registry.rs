@@ -623,6 +623,8 @@ pub struct Registry {
 
 const REFUSED_NO_ACCESS: u8 = 1;
 const REFUSED_SIGNED_OUT: u8 = 2;
+/// The workspace refused the API key Limen asks with.
+const REFUSED_KEY: u8 = 3;
 
 impl Registry {
     pub fn new(home: impl Into<PathBuf>) -> Self {
@@ -739,10 +741,11 @@ impl Registry {
     /// somebody signed out, and the workspace's own versions stay as they
     /// are. An outage is not this.
     fn refusal(&self, no: &crate::website::MemberError) -> bool {
-        use crate::website::MemberError::{AccessEnded, NotSignedIn, SignedOut};
+        use crate::website::MemberError::{AccessEnded, KeyRefused, NotSignedIn, SignedOut};
         let which = match no {
             AccessEnded => REFUSED_NO_ACCESS,
             NotSignedIn(_) | SignedOut => REFUSED_SIGNED_OUT,
+            KeyRefused => REFUSED_KEY,
             _ => return false,
         };
         self.refused.store(which, Ordering::SeqCst);
@@ -761,6 +764,7 @@ impl Registry {
         match self.refused.load(Ordering::SeqCst) {
             REFUSED_NO_ACCESS => Some(crate::NotUpdated::NoAccess),
             REFUSED_SIGNED_OUT => Some(crate::NotUpdated::SignedOut),
+            REFUSED_KEY => Some(crate::NotUpdated::KeyRefused),
             _ => None,
         }
     }
@@ -2009,6 +2013,10 @@ impl Registry {
                     }
                     Err(MemberError::NotSignedIn(_) | MemberError::SignedOut) if private => {
                         report.notes.push(stays(SignedOut));
+                        continue;
+                    }
+                    Err(MemberError::KeyRefused) if private => {
+                        report.notes.push(stays(crate::NotUpdated::KeyRefused));
                         continue;
                     }
                     Err(no) => {

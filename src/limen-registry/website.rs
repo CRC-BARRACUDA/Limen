@@ -233,6 +233,10 @@ pub enum MemberError {
     /// fresh one either — or the platform no longer renews the sign-in.
     /// The user signs in again.
     SignedOut,
+    /// `401`, asked with an API key in place of a sign-in
+    /// (`LIMEN_TOKEN`): the website does not take the key. There is
+    /// nothing to renew and nobody to sign in: the key is replaced.
+    KeyRefused,
     /// `404 workspace_not_found`: there is no such workspace for this user
     /// any more — it is gone, or they are no longer a member of it. Access
     /// ended; it is not "no such module", and not an outage.
@@ -254,6 +258,11 @@ impl std::fmt::Display for MemberError {
                     "signed out: the sign-in is no longer accepted. Sign in again in Limen's window"
                 )
             }
+            MemberError::KeyRefused => write!(
+                f,
+                "the website refused the API key in LIMEN_TOKEN: it was revoked, has expired, \
+                 or is not a key of this platform. Nothing was changed"
+            ),
             MemberError::AccessEnded => write!(
                 f,
                 "the website: there is no such workspace for this user any more (access ended)"
@@ -289,6 +298,11 @@ pub trait SignedIn {
     fn signed_in(&self) -> bool {
         true
     }
+    /// Whether a refused token can be renewed. Not an API key: it is what
+    /// it is, and a `401` is the end of it ([`MemberError::KeyRefused`]).
+    fn renews(&self) -> bool {
+        true
+    }
 }
 
 /// [`member`], asked as `who`. A `401` is answered by refreshing the
@@ -307,6 +321,7 @@ fn member_as_to(
     to_file: Option<&Path>,
 ) -> Result<Vec<u8>, MemberError> {
     match member_to(under, &who.token()?, to_file) {
+        Err(MemberError::SignedOut) if !who.renews() => Err(MemberError::KeyRefused),
         Err(MemberError::SignedOut) => member_to(under, &who.renewed()?, to_file),
         answer => answer,
     }

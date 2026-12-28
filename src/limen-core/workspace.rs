@@ -49,7 +49,14 @@ impl Member {
 /// The sign-in made in Limen's window, from the keychain: `None` when
 /// signing in is not set up for this platform. Nothing is asked of anybody
 /// until a token is.
+///
+/// With an API key given to this run (`LIMEN_TOKEN`, `limen-cli` only),
+/// that is asked with instead: the keychain is not opened, and the
+/// platform's client id is not needed.
 pub fn session(config: &Config) -> Option<Arc<Session>> {
+    if let Some(key) = crate::account::api_key() {
+        return Some(Arc::new(Session::with_key(key)));
+    }
     Platform::from_config(config).map(|p| Arc::new(Session::from_keychain(p)))
 }
 
@@ -159,7 +166,8 @@ pub fn not_listed(no: MemberError) -> anyhow::Error {
     match no {
         MemberError::NotSignedIn(why) => anyhow::anyhow!(
             "limen-cli has no sign-in of its own and uses the one made in Limen's window: \
-             {why}. Nothing was asked of the website"
+             {why}. Nothing was asked of the website. On a machine with no window, set \
+             LIMEN_TOKEN to a personal API key of the platform"
         ),
         MemberError::Web(WebError::Unavailable(why)) => anyhow::anyhow!(
             "the website is unavailable: {why}. Nothing was changed, and the sign-in is \

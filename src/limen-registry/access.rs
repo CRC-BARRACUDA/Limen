@@ -38,6 +38,8 @@ pub enum NotUpdated {
     /// Nobody is signed in: the website is not asked about a workspace's
     /// modules.
     SignedOut,
+    /// The API key Limen asks with (`LIMEN_TOKEN`) was refused.
+    KeyRefused,
     /// The user is no longer a member of the workspace the version came
     /// through, or the workspace is gone.
     NoAccess,
@@ -53,6 +55,7 @@ impl NotUpdated {
     pub fn why(self) -> &'static str {
         match self {
             NotUpdated::SignedOut => "sign in to check for updates",
+            NotUpdated::KeyRefused => "the website refused the API key in LIMEN_TOKEN; not updated",
             NotUpdated::NoAccess => {
                 "you no longer have access to the workspace it came through; not updated"
             }
